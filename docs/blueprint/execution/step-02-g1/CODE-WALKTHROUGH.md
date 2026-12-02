@@ -28,6 +28,52 @@ PostgreSQL（Docker 独立数据卷）
 
 上面是示意目录，真实位置由 NOODLE_KNOWLEDGE_ROOT 和 NOODLE_DATA_DIR 决定。PostgreSQL 自己管理表的磁盘存储，程序通过连接访问它，不手工维护所谓“每张表一个 JSON 文件”。Docker 数据卷保存数据库数据；停止容器不等于删除数据卷，也不等于已经做好备份。
 
+
+Docker 是运行环境，PostgreSQL 是其中运行的数据库软件。当前 Python 后端运行在 Windows，通过本机端口15432连接容器内5432端口的 PostgreSQL。原件及快照仍由 Python 在本机读写，不放进数据库容器。
+
+~~~text
+请求 → api.py → service.py
+                 ├─ 读取本地原件 / 保存本地快照
+                 └─ SQLAlchemy + psycopg → PostgreSQL（Docker 中）
+~~~
+
+SQL 是操作数据库的语言。SQLAlchemy 帮 Python 构造和执行数据库操作；psycopg 是实际与 PostgreSQL 通信的驱动；Alembic 记录并执行建表及后续表结构变化。这些工具分工不同，不是装了 Docker 就会自动登记资料。
+
+### Docker 和 PostgreSQL 怎样使用
+
+常规 Docker Desktop 可用时，在仓库根目录执行以下命令。它们分别启动数据库、查看状态和停止数据库；本轮只读查看状态，没有重新执行启动或停止。
+
+~~~powershell
+docker compose -f compose.g1.yml up -d db
+docker compose -f compose.g1.yml ps
+docker compose -f compose.g1.yml stop db
+~~~
+
+compose.g1.yml 是启动说明：image 指软件镜像；db 是服务名；127.0.0.1:15432:5432 表示将本机端口映射到容器数据库端口；volumes 将数据库内容保存到独立数据卷。停止容器保留数据，数据卷也不等于备份。[Docker 启动说明](https://docs.docker.com/reference/cli/docker/compose/up/)、[停止说明](https://docs.docker.com/reference/cli/docker/compose/stop/)。
+
+本机工具执行因已有客户端配置访问受限，使用单独的空客户端配置并指定 Linux 引擎，具体情形已记在 REPORT；上面仍是普通 Docker 环境的标准命令。
+
+数据库启动后，按 backend/README 执行 alembic upgrade head，才会创建业务表。需要手工查看数据时，可进入数据库的命令行工具 psql：
+
+~~~powershell
+docker compose -f compose.g1.yml exec db psql -U noodlekb -d noodlekb_dev
+~~~
+
+这里 exec 是在已运行容器内执行命令；-U 指定数据库用户，-d 指定数据库名。psql 是客户端，PostgreSQL 是响应查询的数据库服务。[Docker exec 说明](https://docs.docker.com/reference/cli/docker/compose/exec/)。
+
+进入后可输入：
+
+~~~sql
+SELECT file_id, relative_path, observed_revision_id FROM files;
+SELECT revision_id, file_id, snapshot_ref FROM file_revisions;
+~~~
+
+SELECT 是读取记录；FROM 指从哪张表读取。应用接入时还会执行 INSERT 新增记录和 UPDATE 修改当前指针，这些由业务代码通过 SQLAlchemy 发出，不需要用户每接入一份资料就手写 SQL。[SQLAlchemy 官方入门](https://docs.sqlalchemy.org/en/20/orm/quickstart.html)。
+
+实际代码的 session.scalar(select(SourceFile).where(SourceFile.path_key == path_key)) 表示“在 files 中按规范化路径找一条资料”。session.add 后由 flush 发送新增；给 file.observed_revision_id 赋值后，由后续 flush/提交发送更新。create_engine 创建连接管理对象，实际用连接时才与数据库通信。
+
+数据库里还会看到 alembic_version，它是迁移工具记录建表进度的小表；它与四张业务表不是同一用途。Python 服务关闭再打开，不会因此删除这些记录。
+
 ## 3. 四张表的实际字段怎样理解
 
 数据结构定义在 [models.py](../../../../backend/src/noodlekb/models.py)。SQLAlchemy 把 Python 类对应到数据库表：一个 SourceFile 对象对应 files 表的一行。
@@ -41,36 +87,35 @@ PostgreSQL（Docker 独立数据卷）
 
 file_id、revision_id 等实际由 uuid4 生成，当前以 String(36) 保存；内容 SHA256 是64个十六进制字符。编号用于身份，哈希用于比较内容，不互相替代。headings 和 locator 使用 PostgreSQL JSONB，可在表的一列里保存结构化列表或对象。
 
-下面是假设一份 Markdown 第一次接入后的关键字段示意，F1/R1/V1/A1/H1 都是教学简称；这不是程序另外落地的 JSON 文件，完整表还含状态、大小和时间等字段。
+前面用 JSON 演示 files 和 file_revisions 的两行记录，容易让人误以为系统创建了两个 JSON 文件。实际没有创建这两个文件。这里改用表格呈现数据库记录；F1、R1 等仍是教学简称。
+
+files 中的一行：
+
+| file_id | relative_path | observed_revision_id | visibility |
+| --- | --- | --- | --- |
+| F1 | svm.md | R1 | PRIVATE |
+
+file_revisions 中的一行：
+
+| revision_id | file_id | content_sha256 | snapshot_ref |
+| --- | --- | --- | --- |
+| R1 | F1 | H1 | snapshots/H1.md |
+
+headings 是英文 heading 的复数，在这里表示“从 Markdown 提取出的标题结构列表”，由 parse_markdown 生成，供读取章节及位置使用，不是 AI 总结。比如原文第3行是 ## 间隔，第4行是正文，其中一个元素可写成：
 
 ~~~json
-{
-  "files的一行": {
-    "file_id": "F1", "relative_path": "svm.md",
-    "path_key": "svm.md", "observed_revision_id": "R1", "visibility": "PRIVATE"
-  },
-  "file_revisions的一行": {
-    "revision_id": "R1", "file_id": "F1",
-    "content_sha256": "H1", "snapshot_ref": "snapshots/H1.md"
-  },
-  "parsed_views的一行": {
-    "view_id": "V1", "revision_id": "R1", "parse_profile_hash": "当前解析规则的指纹",
-    "title": "SVM学习", "headings": [
-      {"level": 2, "title": "间隔", "line_start": 3, "line_end": 4, "section_path": ["SVM学习", "间隔"]}
-    ]
-  },
-  "evidence_anchors的一行": {
-    "anchor_id": "A1", "view_id": "V1", "revision_id": "R1",
-    "locator": {"line_start": 3, "line_end": 4, "section_path": ["SVM学习", "间隔"]}
-  }
-}
+{"level": 2, "title": "间隔", "line_start": 3, "line_end": 4, "section_path": ["SVM学习", "间隔"]}
 ~~~
 
-示例只展示一个小节及其书签，实际还可保存其他标题及对应位置。原文修改并重新接入后，files 的当前指针变为 R2；R1、V1、A1 仍保留，快照 H1 不被新版覆盖。
+level=2 对应两个 #，title 是标题文字，line_start/line_end 是从1开始的行范围，section_path 是它所属的标题层级。这个 JSON 示例表示数据库一列里的结构，仍不是独立文件。API 请求和响应也使用 JSON，这是数据传输格式，不能与磁盘文件或数据库整张表混为一谈。
+
+上述展示资料、版本和一个小节，其他标题及书签同样有各自记录。原文修改并重新接入后，files 的当前指针变为 R2；R1、V1、A1 仍保留，快照 H1 不被新版覆盖。
 
 数据库的主键是每行的唯一编号；外键要求它指向的记录存在。当前 path_key 唯一，避免同一路径重复登记；revision_id 与 parse_profile_hash 的组合唯一，避免同一版本、同一规则重复存解析结果。外键还不足以说明全部业务含义，读取代码仍须检查 R1 是否属于 F1。
 
 ## 4. 保存流程：先定位真实代码，再理解每个判断
+
+sync_markdown 是本项目自己写的 Python 方法，名字可理解为‘接入或更新一份 Markdown’；不是 Python、Docker 或 PostgreSQL 自带命令。service.sync_markdown("svm.md") 的参数是相对路径，处理后返回文件和版本等信息。当前是单向接入，不自动生成笔记、向量或同步外部编辑。
 
 入口是 [api.py](../../../../backend/src/noodlekb/api.py) 的 POST /v1/sync-markdown，接收 relative_path。require_owner 检查本人凭证，然后调用 [service.py](../../../../backend/src/noodlekb/service.py) 的 sync_markdown。
 
@@ -162,3 +207,33 @@ settings.py 从进程环境读取配置，.env 由启动命令加载，不由它
 | 异步解析发布与外发 | 未接入 | 固定版本快照作为输入、发布前复核输入；首次云调用时验证拒绝授权零请求 |
 
 下一轮建议先细化一份 SVM 课件 PDF 的接入和定位，并为慢解析建立最小持久任务链路；再根据结果补目录同步及其他 G1 验收项。现在只说明方向，不自动开始编码。切片、Embedding、混合检索、RAG、Web 阅读和只读 MCP 联通属于 G2；主动整理、笔记生成和写回恢复属于 G3，不混入 G1 的完成判定。
+
+## 10. 字段有无冗余：本次审查的实际结论
+
+这些是设计审查结论与建议，不表示本轮已修改模型或执行数据库迁移。三张主要业务表各有职责，但不能据此断言现有每个字段和第四张表都必需。
+
+| 字段或结构 | 当前是否重复 | 为什么有它，怎样看待 |
+| --- | --- | --- |
+| relative_path / path_key | path_key 可以从路径计算 | 前者保存展示路径，后者用于 Windows 规范化查找和唯一约束，当前保留合理；需由同一入口产生 |
+| file_id / revision_id / content_sha256 | 含义不同 | 分别表示资料、一次内容修订、内容指纹；不应合并 |
+| files.status / parsed_views.status | 当前确实重复 | file.status 直接复制 view.status，列表读取方便；没有证据证明必须保存副本，可以改为读取当前视图的状态；若保留需明确是摘要并同事务更新 |
+| headings 的位置 / evidence_anchors.locator | 当前确实重复 | 同一组行范围和章节路径保存两遍，而当前还没有按书签读取的消费者；应在实际引用接入时确定位置的唯一保存处，可让目录引用书签，或在需要独立书签前只保留 headings |
+| evidence_anchors.revision_id | 可经 view_id 查询得到 | 当前可以精简；若保留，两份关系必须一致，不能仅以查询方便为由重复保存 |
+| content_sha256 / snapshot_ref | 当前路径含哈希，但含义不同 | 指纹说明预期内容，引用说明存储位置；建议保留，不通过拆路径来获取校验值 |
+
+一个具体约束缺口：现有两个独立外键只保证 view_id 指向的解析结果存在、revision_id 指向的版本存在，不保证二者相配。假如 V1 属于 R1，数据库仍可能接受书签写 V1 和 R2，只要各自记录都存在。现有 sync_markdown 用同一个版本变量保持一致，尚无证据表明实际出现错误；当前回读也没有消费该书签。
+
+我倾向于删除书签中可推导的版本列，通过 view_id 查所属版本；只有真实需求证明需要重复列时，才进一步设计组合约束。状态副本和双份位置也要随实际消费者收敛，不能为了现有代码已写就宣称完全必要。本轮只提出建议，不趁复盘顺带变更数据库。
+
+## 11. 用本轮实际查询理解“数据怎样存在”
+
+2026-12-03，只读查询自建 guide.md 的记录，编号缩为前8位：
+
+| 相对路径 | 文件编号 | 版本编号 | 内容指纹 | 字节数 | 是否当前版本 |
+| --- | --- | --- | --- | --- | --- |
+| guide.md | 04b3ccbc | 74256286 | 5b2fd726 | 630 | 否 |
+| guide.md | 04b3ccbc | e735d76e | 55051d13 | 687 | 是 |
+
+同一个文件有两条版本记录，数据库保留它们之间的关系；不同快照保存相应字节。表格来自两张表的关联查询，不是又生成了一份 JSON 数据文件。容器在查询时处于健康运行状态；本轮没有启动后端、重新摄入或修改资料。
+
+本次用户继续追问设计目的、冗余、Docker/PostgreSQL 用法、JSON、headings、文件职责及 sync_markdown。正文已补上述基础说明；下一步仍先复盘，尚无用户确认已理解。
