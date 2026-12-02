@@ -17,7 +17,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
   → 原子知识点分别生成、校验
   → 按章组装多篇 Markdown
   → Web 对照阅读、编辑与引用问答
-  → 公开笔记导航图、MCP 双宿主复用
+  → 公开笔记导航图、三个 Agent 共用资料服务
 ~~~
 
 整理与索引可以独立执行，以上是使用主线，不是强制所有文件都经历的门禁。
@@ -27,7 +27,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 | 事项 | 本版采用的设计 |
 | --- | --- |
 | Inbox | 保留可选00_inbox投递缓冲，默认PRIVATE仅OWNER Web可见可检索；外部默认不可访问，确认公开后才共享 |
-| 首批格式 | Markdown、TXT、PDF；Word/DOCX 后置 |
+| 首批格式 | 仅 Markdown、PDF；TXT、Word/DOCX 后置 |
 | 笔记关系 | 一份原文对应多篇章节/阅读单元笔记；每篇记录唯一原文、实际修订与范围 |
 | 原子笔记 | 完整单知识点单元保存在内部，可独立生成/校验/重试；多个单元组装为章节 Markdown |
 | 元数据 | 笔记支持范围与状态过滤；内部/Web 可查原子元数据及生成修订的有序清单，不另做原子 MCP 工具 |
@@ -36,7 +36,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 | Agent | 自主性用于整理和按阅读目标拆分/补读/生成，显式循环与领域工具分离 |
 | 图谱 | MVP 必交付轻量导航图：Source/Note/TopicHub；源自/主题/显式双链，PG 普通表可重建 |
 | 公开范围 | 图默认仅 SHARED 笔记及公开端点；private 可按授权检索，但不自动进入此图 |
-| 多宿主 | MCP 为主要接口，两真实宿主连接同一 daemon；宿主规划时服务端不二次规划 |
+| 多宿主 | Codex、Antigravity、DeepSeek Harness；MCP 为主，必要薄适配共用同一 daemon，不二次规划 |
 | 写入 | 原件正文只读，同卷移动不覆盖；笔记编辑有版本保护、幂等及恢复对账 |
 | 首版规模 | 单服务实例、单后台消费者；不提前做多 Worker、完整第二协议或复杂索引热切换 |
 
@@ -66,7 +66,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 5. 下一步实施入口
 
-实施计划单独放在 [execution/](./execution/README.md)，不增加第06份主文档。[独立仓库建立](./execution/step-00-repository-bootstrap/REPORT.md) 已交付，本轮 [设计收敛](./execution/design-refinement-2026-12-02/REPORT.md) 后先共同复盘；[Step 01 / G0](./execution/step-01-g0/PLAN.md) 是后续准备计划，尚未执行。其他阶段每步结束后再细化。
+实施计划单独放在 [execution/](./execution/README.md)，不增加第06份主文档。[独立仓库建立](./execution/step-00-repository-bootstrap/REPORT.md) 已交付，本轮 [设计收敛](./execution/design-refinement-2026-12-02/REPORT.md) 后先共同复盘；[Step 01 / G0](./execution/step-01-g0/REPORT.md) 已完成本轮准备，待共同复盘。其他阶段每步结束后再细化。
 
 新仓库根 AGENTS.md 已指向本目录，教学、最小验证和先复盘要求继续适用。旧代码路径仅表示来源，见 [旧工程参考说明](../LEGACY_REFERENCES.md)。不要把参考路径当成本仓库已有的实现。
 
@@ -76,7 +76,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 6. 当前事实与证据入口
 
-当前为独立仓库骨架。未建立新数据库、未运行模型或 PDF 解析、未执行 MCP 宿主联调、未实施 G0。所有产品效果指标待真实阶段报告产生，旧四份 PDF 的历史成绩不移作新系统结果。
+当前为独立仓库骨架，G0 进展以执行报告为准。未建立新数据库、未运行模型生成、未实现产品 PDF 解析管道或执行真实宿主联调。所有产品效果指标待阶段报告产生，旧四份 PDF 的历史成绩不移作新系统结果。
 
 仓库建立见 [首次实施报告](./execution/step-00-repository-bootstrap/REPORT.md)，本轮修改见 [设计收敛报告](./execution/design-refinement-2026-12-02/REPORT.md)，公开维护与版本安排见 [发布方案](../OPEN_SOURCE_AND_RELEASE.md)。当前检查以对应版本脚本实际输出为准，不复用旧文稿交付时的计数。
 

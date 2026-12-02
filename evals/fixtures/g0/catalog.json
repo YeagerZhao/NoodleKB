@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-02",
+  "formats": [
+    "md",
+    "pdf"
+  ],
+  "public_samples": [
+    {
+      "id": "public-01",
+      "path": "source/guide.md",
+      "format": "md",
+      "bytes": 630,
+      "sha256": "5b2fd72615f2e3f346b7af119d824d71065b6d26893c5eba39644fc16134660c",
+      "redistribute": true,
+      "expected": "readable"
+    },
+    {
+      "id": "public-02",
+      "path": "copy/guide.md",
+      "format": "md",
+      "bytes": 630,
+      "sha256": "5b2fd72615f2e3f346b7af119d824d71065b6d26893c5eba39644fc16134660c",
+      "redistribute": true,
+      "expected": "readable"
+    },
+    {
+      "id": "public-03",
+      "path": "notes/chapter-01.md",
+      "format": "md",
+      "bytes": 337,
+      "sha256": "d8ced3aec52946881cdbb2855cf4b686f767c551eb2c12c1f971753329c33ea9",
+      "redistribute": true,
+      "expected": "readable"
+    },
+    {
+      "id": "public-04",
+      "path": "notes/chapter-02.md",
+      "format": "md",
+      "bytes": 314,
+      "sha256": "9ecfc35b638ba82510489017e69c20ee89200c23aff9743074bb0e6ed521e0be",
+      "redistribute": true,
+      "expected": "readable"
+    },
+    {
+      "id": "public-05",
+      "path": "edge/empty.md",
+      "format": "md",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "redistribute": true,
+      "expected": "empty-markdown"
+    },
+    {
+      "id": "public-06",
+      "path": "source/reading-guide.pdf",
+      "format": "pdf",
+      "bytes": 4039,
+      "sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+      "redistribute": true,
+      "expected": "readable"
+    },
+    {
+      "id": "public-07",
+      "path": "edge/broken.pdf",
+      "format": "pdf",
+      "bytes": 50,
+      "sha256": "dde1b4b15ebd7b403490017a18b7f571e653abae8fd434ff1d4d6228f27fe7e0",
+      "redistribute": true,
+      "expected": "malformed-pdf"
+    }
+  ],
+  "local_samples": [
+    {
+      "id": "local-pdf-svm",
+      "format": "pdf",
+      "role": "course",
+      "redistribute": false
+    },
+    {
+      "id": "local-pdf-paper",
+      "format": "pdf",
+      "role": "paper",
+      "redistribute": false
+    },
+    {
+      "id": "local-pdf-book",
+      "format": "pdf",
+      "role": "book",
+      "redistribute": false
+    },
+    {
+      "id": "local-md-retro",
+      "format": "md",
+      "role": "personal-markdown",
+      "redistribute": false
+    },
+    {
+      "id": "local-md-transcript",
+      "format": "md",
+      "role": "personal-markdown",
+      "redistribute": false
+    }
+  ],
+  "note": "Local paths, private headings and hashes are kept only in the ignored local manifest."
+}

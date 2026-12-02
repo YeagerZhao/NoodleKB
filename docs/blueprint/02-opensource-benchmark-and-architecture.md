@@ -38,7 +38,7 @@
 flowchart TB
     WEB["React 工作台"] --> QA["固定问答管道：一次搜索、确定性回读、一次生成"]
     WEB --> AGENT["一个内部 LangGraph 运行时：整理与阅读单元规划/生成"]
-    HOST["两个真实桌面宿主：各自负责规划"] --> MCP["薄 MCP 适配层"]
+    HOST["Codex / Antigravity / DeepSeek Harness：各自负责规划"] --> MCP["薄 MCP 适配层"]
     CLI["最小维护 CLI"] --> CORE["统一领域服务"]
     QA --> CORE
     AGENT --> BUILD["阅读单元规划、内部知识点原子、章节组装"]
@@ -49,7 +49,7 @@ flowchart TB
     AUTH --> WRITE["单写入者与文件操作账本"]
     AUTH --> RETRIEVAL["词法、向量与 RRF"]
     CORE --> JOB["单后台消费者与持久任务"]
-    JOB --> PARSE["三格式解析、切片、索引"]
+    JOB --> PARSE["Markdown/PDF 解析、切片、索引"]
     SYNC --> DISK["原件、笔记、内部快照"]
     WRITE --> DISK
     WRITE --> PG["PostgreSQL：关系、索引、任务、操作与图谱关联表"]
@@ -62,7 +62,8 @@ flowchart TB
 - **Web 问答**走固定管道。没有模型自主二次搜索、查询改写循环或独立检索 Agent；Agentic RAG 在 MVP 后评估。
 - **Web 整理与笔记**可以按目标选择必要读取、调整计划、请求澄清或停止，使用同一套领域工具。可挂起审批，但不新增多个角色。
 - **外部宿主**读取指南后自行规划，直接调用工具。search/read/place_file/save_note 不暗中启动另一套模型规划；索引所需 Embedding 另行计量。
-- **MCP 传输**按两个真实宿主验证结果先选一种：都支持 Streamable HTTP 时连接同一后端；采用 stdio 时，每个宿主只启动转发到同一后端的薄代理。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+- **三个接入对象**为 Codex、Antigravity、DeepSeek Harness，均使用同一 daemon 和领域服务。G0 已在旧安装包核对到 DSH MCP 客户端的 HTTP/stdio 分支；三方的首个共同候选为本机 Streamable HTTP，G2 分别做只读连接验证，尚不能称已接通。旧 HTTP Provider 是另一种接入，可作必要的薄兼容，不另外维护知识库。
+- **MCP 传输**按兼容性先选一种：Streamable HTTP 共连同一后端，或 stdio 薄代理转发到同一后端。DSH 的必要适配也不复制索引或业务逻辑，不维护所有传输组合。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
 
 ## 3. 用户资料、内部原子与主流程
 
@@ -70,7 +71,7 @@ flowchart TB
 
 | 对象 | 保存与索引方式 | 不能混淆的地方 |
 | --- | --- | --- |
-| 原件 SOURCE | 用户拥有的 MD/TXT/PDF，内容修订保存不可变快照 | 文件改名不改变身份；同内容两个副本仍可有不同身份 |
+| 原件 SOURCE | 用户拥有的 Markdown/PDF，内容修订保存不可变快照 | 文件改名不改变身份；同内容两个副本仍可有不同身份 |
 | 解析视图 | 原件某修订的文本、结构及定位，保存在内部目录/表；由它生成 SOURCE 检索块 | 是原件的机器可读视图，不另算一份独立知识 |
 | 单源精读笔记 NOTE | 一份原件可有多篇概览/章节笔记；每篇 Markdown 绑定其实际源修订、阅读范围和锚点，可检索 | 来源归属可校验；正文是否忠实仍要评测，不能靠外键证明 |
 | 独立经验记录 NOTE | 显式标 STANDALONE 的用户或 Agent 沉淀，可检索 | 不伪造原文绑定，不自动捕获所有会话 |
@@ -207,7 +208,7 @@ erDiagram
 | files | file_id、relative_path、layer、visibility、observed_revision_id、indexed_revision_id、status、withdrawn_at、last_sync_at | 根目录内规范化路径唯一；稳定身份不由路径或内容哈希直接替代 |
 | file_revisions | 通用：revision_id、file_id、content_sha256、snapshot_ref、created_at、敏感性标签；笔记专属：bound_source_revision_id、source_scope、body_origin、derived_from_note_revision_id、assembly_manifest | 修订不可变；同一文件同字节重复同步不新增内容修订；笔记专属字段按类型校验，内部生成清单按序持久化；快照引用仅由服务回读 |
 | parsed_views | view_id、revision_id、parse_profile_hash、internal_output_ref、parse_status | revision_id + parse_profile_hash 唯一，输出必须对应已保存字节 |
-| evidence_anchors | anchor_id、view_id、revision_id、locator | PDF 页及可用坐标；MD/TXT 节、行/字符区间；同一锚点只属于指定修订 |
+| evidence_anchors | anchor_id、view_id、revision_id、locator | PDF 页及可用坐标；Markdown 节、行/字符区间；同一锚点只属于指定修订 |
 | knowledge_chunks | chunk_id、view_id、revision_id、layer、text、locator、lexical、embedding、index_profile_hash | 普通关联索引 + 词法 GIN；向量维度与 profile 一致，先不要求 ANN |
 | notes_meta | note_file_id、note_kind、source_file_id、reading_unit_key、title、topics、sync_status | SOURCE_BOUND 必须有一个 source_file_id；同一原件允许多篇笔记，该字段不唯一；STANDALONE 不造源绑定 |
 | note_section_anchors | note_revision_id、note_section_key、source_anchor_id | 表达笔记小节到原文证据，不是原子匹配；只指向本笔记实际绑定源修订的合法锚点；未知映射不伪造 |
@@ -357,4 +358,4 @@ PRIVATE→SHARED 是可见性变更，必须在归位提案中列明 OWNER 将�
 
 解析、建索引、检索、生成和文件提交分别计时计费。图谱、笔记或解析产物不能给自身效果自证；用 [03 阶段评测](./03-refactor-keep-drop-and-roadmap.md) 的冻结样例判断，保留负结果。
 
-Agentic RAG、DOCX、实时监听、复杂重排/近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。
+TXT、DOCX、Agentic RAG、实时监听、复杂重排/近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。

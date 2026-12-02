@@ -11,12 +11,12 @@
 | 独立 MVP 需求、架构、决策和验收蓝图 | 已建立 |
 | 本地 Git、忽略规则、协作与发布说明 | 已建立 |
 | 文档检查脚本与 CI 配置 | 已建立；远端 CI 尚未运行 |
-| MD/TXT/PDF 摄入、混合检索与引用回读 | 规划中 |
+| Markdown/PDF 摄入、混合检索与引用回读 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |
-| MCP 双桌面宿主共享、授权与恢复 | 规划中 |
+| Codex / Antigravity / DSH 共用知识库、授权与恢复 | 规划中 |
 
-Word/DOCX、Agentic RAG、实时监听、复杂重排和多 Worker 不属于首版。轻量图谱属于 MVP，但只从共享笔记生成 Source、Note、TopicHub 及源自、主题、显式双链关系。
+TXT、Word/DOCX、Agentic RAG、实时监听、复杂重排和多 Worker 不属于首版。轻量图谱属于 MVP，但只从共享笔记生成 Source、Note、TopicHub 及源自、主题、显式双链关系。
 
 ## 产品主线
 
@@ -56,9 +56,9 @@ git log --oneline -5
 
 ## 开发与发布节奏
 
-当前完成仓库基础并收敛设计，交付后先复盘；G0 样例准备尚未执行。后续按实际结果推进：G1 接入与修订 → G2 检索阅读及只读 MCP → G3 整理、原子与章节生成 → G4 导航图、双宿主及可发布 MVP。
+当前已完成 G0 准备，尚无应用实现；G0 样例和准备报告已交付，待共同复盘。后续按实际结果推进：G1 接入与修订 → G2 检索阅读及只读 MCP → G3 整理、原子与章节生成 → G4 导航图、三方及可发布 MVP。
 
-G2 提前验证两个宿主只读兼容；G3 从不依赖模型的笔记保存/编辑开始，再接内部生成与自主整理。G0 前最后修复见 [记录](docs/blueprint/execution/PRE-G0-FIXES-2026-12-02.md)。
+G2 提前验证三个接入对象只读兼容；G3 从不依赖模型的笔记保存/编辑开始，再接内部生成与自主整理。G0 实际结果见 [实施报告](docs/blueprint/execution/step-01-g0/REPORT.md)。G0 前最后修复见 [记录](docs/blueprint/execution/PRE-G0-FIXES-2026-12-02.md)。
 
 应用第一次可试用后再考虑预览版本；MVP 验收通过后才发布 v0.1.0。当前未创建远端、未 push、未创建发布标签或 GitHub Release。
 
