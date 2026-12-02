@@ -1,0 +1,54 @@
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.netrc
+.npmrc
+
+# User knowledge and runtime artifacts: public fixtures belong in evals/fixtures
+/knowledge/
+/00_inbox/
+/sources/
+/notes/
+/data/
+/uploads/
+/exports/
+/output/
+/.local/
+/.local-only/
+/.runtime/
+.noodle/
+*.db
+*.db-*
+*.sqlite*
+*.log
+
+# Dependencies, builds, caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.cache/
+dist/
+build/
+coverage/
+.coverage*
+htmlcov/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini

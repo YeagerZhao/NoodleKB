@@ -1,0 +1,94 @@
+{
+  "description": "Read-only fingerprints from the local legacy checkout used during design; no legacy code is included. Remote HEAD may differ from these locally modified files.",
+  "upstream_repository": "https://github.com/JaegerZhao/Noodle_Agent",
+  "files": {
+    "services/noodle/src/noodle_agent/adapters/mineru.py": {
+      "sha256": "85dbb2af79a6758fd97c3d0c7f20a154bd86e2d6b14c49d55230e021bff5e1e0",
+      "size_bytes": 15302
+    },
+    "services/noodle/src/noodle_agent/next/parsing.py": {
+      "sha256": "c7230ed38c86df6a16032f3d95c405ed090ddc78b3ed83d64028028993270621",
+      "size_bytes": 12997
+    },
+    "services/noodle/src/noodle_agent/next/page_evidence.py": {
+      "sha256": "e5146ad551c2292bdb60d3e424c71604ae898366e7b09d6c48f9a075349d38e9",
+      "size_bytes": 3902
+    },
+    "services/noodle/src/noodle_agent/next/figure_bindings.py": {
+      "sha256": "1c22b8b0cca27a4ee69845407703e6ee40574bd72c70316c903398dde0e2bcb1",
+      "size_bytes": 11855
+    },
+    "services/noodle/src/noodle_agent/next/segmentation.py": {
+      "sha256": "ef924d842b98da933c680c4365e6641b7f4d0ea4cc8fd1ef5f2c50ddc91b1523",
+      "size_bytes": 2716
+    },
+    "services/noodle/src/noodle_agent/next/retrieval/chunks.py": {
+      "sha256": "8bb366b0cc0af74bedbd126520b1e23fe2f51b5a87c1523f211c4d4b04aea3fb",
+      "size_bytes": 3239
+    },
+    "services/noodle/src/noodle_agent/next/retrieval/lexical.py": {
+      "sha256": "134993f8451732e31f539abad9b8355e2645741d99cec0bbabda7bb24ccfaf8b",
+      "size_bytes": 909
+    },
+    "services/noodle/src/noodle_agent/next/retrieval/context.py": {
+      "sha256": "4447089d15a8a3932a62cc32bc20c2c42bca543404b38ec060ba54a777fd1e3c",
+      "size_bytes": 2059
+    },
+    "services/noodle/src/noodle_agent/next/repository.py": {
+      "sha256": "db385f4d2405d57c4197e46df98c008e08efa5fb2c4dd960008b025153316c19",
+      "size_bytes": 7413
+    },
+    "services/noodle/src/noodle_agent/next/markdown_links.py": {
+      "sha256": "2f8f549d19c60534bd40cb60669b8f7b34dea194df2c1da157e186db0ddb1333",
+      "size_bytes": 1884
+    },
+    "services/noodle/src/noodle_agent/web/next/pdf-reader.js": {
+      "sha256": "b0bea9fb99e252fa0c0c5ea11a1c69780394ea57cad61e4d464932f097a3331b",
+      "size_bytes": 8571
+    },
+    "services/noodle/src/noodle_agent/web/next/graph-explorer.js": {
+      "sha256": "5aff82072eb447e44086e5573534f0be436782f936cdf2acf1c9074b52bb34db",
+      "size_bytes": 2837
+    },
+    "services/noodle/src/noodle_agent/next/book_planning.py": {
+      "sha256": "16b54405afbbcd72799c20c0b854bf81813036bb49c51d2f812e71f74107a004",
+      "size_bytes": 10914
+    },
+    "services/noodle/src/noodle_agent/next/chapter_generation.py": {
+      "sha256": "84a8f8d2b63a5a7818be25446ae5264cb82a51df2debfb8f56e921566ad7f0c6",
+      "size_bytes": 10066
+    },
+    "services/noodle/src/noodle_agent/next/generation.py": {
+      "sha256": "e3bcca5081ee38e31b5c03e4d4d34844ac12e4ed9d1b9a874d0f4164269137b9",
+      "size_bytes": 48661
+    },
+    "services/noodle/src/noodle_agent/next/generation_contracts.py": {
+      "sha256": "8abd3ddbf02962216739e6e9c37e50915740268878797181f2d35b42f84d5ed2",
+      "size_bytes": 8072
+    },
+    "services/noodle/src/noodle_agent/next/learning_plan.py": {
+      "sha256": "589a610baff884f2d5cbe964b0b35b04e31f0ed55d651e977935b9baf28012c8",
+      "size_bytes": 12367
+    },
+    "services/noodle/src/noodle_agent/next/learning_plan_v8.py": {
+      "sha256": "89b635d42779565869b9e55a32da0ec4c9459e22425b05b1f8f27baa212becdb",
+      "size_bytes": 11754
+    },
+    "services/noodle/src/noodle_agent/next/checkpoints.py": {
+      "sha256": "97d0d270d2803c1bc158b663b091e54674d63798e2b56cf99065f37bb67cb1cb",
+      "size_bytes": 6202
+    },
+    "services/noodle/src/noodle_agent/next/assembly_generation.py": {
+      "sha256": "7d4afbec8165fd9132a6baf593b7666d0b78addf76fe3027f66e9e282fbe47c7",
+      "size_bytes": 64834
+    },
+    "services/noodle/src/noodle_agent/next/profile_compatibility.py": {
+      "sha256": "f322de9553eff25341ed30fa2a3e1ed68138da0077fdcfdd7b5d6c01ff527f3b",
+      "size_bytes": 1004
+    },
+    "services/noodle/tests/test_next_book_planning.py": {
+      "sha256": "118a3ca2c0d5a253360068594f8fa7ca94e35ded6f2dcea6decc2545cb2132be",
+      "size_bytes": 12228
+    }
+  }
+}

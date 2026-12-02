@@ -1,0 +1,10 @@
+* text=auto eol=lf
+# Preserve the imported license exactly, including its existing final blank line.
+LICENSE -text whitespace=cr-at-eol,-blank-at-eof
+*.md whitespace=-blank-at-eol
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
