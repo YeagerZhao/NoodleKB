@@ -1,0 +1,19 @@
+name: noodlekb-g1
+services:
+  db:
+    image: pgvector/pgvector:pg16@sha256:7d400e340efb42f4d8c9c12c6427adb253f726881a9985d2a471bf0eed824dff
+    ports:
+      - "127.0.0.1:${NOODLE_DB_PORT:-15432}:5432"
+    environment:
+      POSTGRES_DB: noodlekb_dev
+      POSTGRES_USER: noodlekb
+      POSTGRES_PASSWORD: ${NOODLE_DB_PASSWORD:?Set NOODLE_DB_PASSWORD in the ignored .env file}
+    volumes:
+      - noodlekb_g1_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U noodlekb -d noodlekb_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  noodlekb_g1_pgdata:

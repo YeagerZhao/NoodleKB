@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "noodlekb"
+version = "0.0.1"
+description = "Local document identity, revisions and controlled reading for NoodleKB."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.136,<0.142",
+    "uvicorn>=0.46,<0.53",
+    "pydantic>=2.13,<3",
+    "SQLAlchemy>=2.0.49,<2.1",
+    "alembic>=1.18.4,<1.19",
+    "psycopg[binary]>=3.3,<3.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4,<9", "httpx>=0.28,<0.29"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/noodlekb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,284 @@
+"""G1 的单文件资料链路：原件只读，历史回读只使用已保存快照。"""
+
+import hashlib
+import os
+import re
+import tempfile
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
+from uuid import uuid4
+
+from sqlalchemy import Engine, select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+
+from .errors import KnowledgeError
+from .models import EvidenceAnchor, FileRevision, ParsedView, SourceFile
+
+PARSE_PROFILE_HASH = hashlib.sha256(b"markdown-atx-v1;utf8-sig;fenced-code;one-based-lines").hexdigest()
+MAX_MARKDOWN_BYTES = 10 * 1024 * 1024
+INTERNAL_PARTS = {".git", ".noodle", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
+
+
+def parse_markdown(content: str, fallback_title: str) -> tuple[str, list, str]:
+    """只识别 # 标题；围栏代码中的 # 不是标题，位置始终指原文行。"""
+    lines, headings, stack = content.splitlines(), [], []
+    fence = None
+    for number, line in enumerate(lines, 1):
+        marker = re.match(r"^ {0,3}(" + chr(96) + r"{3,}|~{3,})(.*)$", line)
+        if marker:
+            run, tail = marker.groups()
+            if fence is None:
+                fence = (run[0], len(run))
+            elif run[0] == fence[0] and len(run) >= fence[1] and not tail.strip():
+                fence = None
+            continue
+        if fence:
+            continue
+        match = re.match(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$", line)
+        if not match:
+            continue
+        level, title = len(match[1]), match[2].strip()
+        while stack and stack[-1]["level"] >= level:
+            stack.pop()["line_end"] = number - 1
+        heading = {
+            "level": level, "title": title, "line_start": number, "line_end": len(lines),
+            "section_path": [entry["title"] for entry in stack] + [title],
+        }
+        headings.append(heading)
+        stack.append(heading)
+    title = next((entry["title"] for entry in headings if entry["title"]), fallback_title)
+    return title, headings, "PARSED" if content.strip() else "EMPTY"
+
+
+class FileService:
+    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path):
+        if engine.dialect.name != "postgresql":
+            raise ValueError("G1 requires PostgreSQL")
+        self.engine = engine
+        self.knowledge_root = Path(knowledge_root).resolve()
+        self.data_root = Path(data_root).resolve()
+        if not self.knowledge_root.is_dir():
+            raise KnowledgeError("INVALID_ROOT", "资料根目录不存在。")
+        if self.knowledge_root.is_relative_to(self.data_root):
+            raise KnowledgeError("INVALID_ROOT", "内部保存目录不能包含整个资料目录。")
+        self._guard = None
+        self._write_lock = threading.Lock()
+        root_key = os.path.normcase(str(self.knowledge_root)).encode("utf-8")
+        self._lock_key = int.from_bytes(hashlib.sha256(root_key).digest()[:8], "big", signed=True)
+
+    def start(self):
+        """数据库会话锁在服务存活期间保持；不自动建表，不接管其他实例。"""
+        if self._guard is not None:
+            return
+        connection = self.engine.connect()
+        try:
+            acquired = connection.execute(
+                text("SELECT pg_try_advisory_lock(:key)"), {"key": self._lock_key}
+            ).scalar_one()
+            connection.commit()
+            if not acquired:
+                raise KnowledgeError("INSTANCE_ALREADY_RUNNING", "该资料目录已有服务运行。", 409)
+            self.data_root.mkdir(parents=True, exist_ok=True)
+            (self.data_root / "snapshots").mkdir(exist_ok=True)
+        except Exception:
+            # 会话锁不随事务回滚释放；启动失败时关闭真正的数据库会话。
+            connection.invalidate()
+            connection.close()
+            raise
+        self._guard = connection
+
+    def stop(self):
+        with self._write_lock:
+            if self._guard is not None:
+                connection, self._guard = self._guard, None
+                if connection.closed or connection.invalidated:
+                    connection.close()
+                    return
+                try:
+                    connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": self._lock_key})
+                    connection.commit()
+                except DBAPIError as error:
+                    connection.invalidate()
+                    if not error.connection_invalidated:
+                        raise
+                except Exception:
+                    connection.invalidate()
+                    raise
+                finally:
+                    connection.close()
+
+    def _require_running(self):
+        if self._guard is None or self._guard.closed or self._guard.invalidated:
+            raise KnowledgeError("SERVICE_NOT_READY", "资料服务尚未就绪，请重新启动。", 503)
+
+    @contextmanager
+    def _write_transaction(self):
+        # Session 只管理本次事务；连接由服务持有，结束事务不会关闭它或更换会话。
+        try:
+            with Session(bind=self._guard) as session, session.begin():
+                yield session
+        except DBAPIError as error:
+            if error.connection_invalidated:
+                raise KnowledgeError(
+                    "SERVICE_NOT_READY", "持锁连接已断开，写入停止，请重新启动服务。", 503
+                ) from None
+            raise
+
+    def _source(self, relative_path: str) -> tuple[Path, str, str]:
+        requested = Path(relative_path)
+        windows_path = PureWindowsPath(relative_path)
+        if not relative_path or requested.anchor or windows_path.anchor or ".." in windows_path.parts:
+            raise KnowledgeError("PATH_OUT_OF_SCOPE", "只允许资料目录内的相对路径。", 403)
+        if any(part.casefold() in INTERNAL_PARTS for part in windows_path.parts):
+            raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部文件不能作为资料接入。", 403)
+        try:
+            source = (self.knowledge_root / requested).resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise KnowledgeError("FILE_NOT_FOUND", "找不到指定资料。", 404) from None
+        if not source.is_relative_to(self.knowledge_root) or source.is_relative_to(self.data_root):
+            raise KnowledgeError("PATH_OUT_OF_SCOPE", "文件不在允许的资料范围。", 403)
+        if any(part.casefold() in INTERNAL_PARTS for part in source.relative_to(self.knowledge_root).parts):
+            raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部目录的链接也不能作为资料接入。", 403)
+        if not source.is_file():
+            raise KnowledgeError("FILE_NOT_FOUND", "指定对象不是文件。", 404)
+        if source.suffix.lower() != ".md":
+            raise KnowledgeError("UNSUPPORTED_FORMAT", "这一步只支持 Markdown 文件。", 415)
+        displayed = source.relative_to(self.knowledge_root).as_posix()
+        return source, displayed, os.path.normcase(displayed).replace("\\", "/")
+
+    def _snapshot_bytes(self, revision: FileRevision) -> bytes:
+        path = (self.data_root / revision.snapshot_ref).resolve()
+        if not path.is_relative_to(self.data_root):
+            raise KnowledgeError("SNAPSHOT_CORRUPTED", "保存内容的引用不合法。", 409)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise KnowledgeError("SNAPSHOT_MISSING", "已保存的内容缺失，不能改读磁盘最新版。", 409) from None
+        if len(data) != revision.byte_size or hashlib.sha256(data).hexdigest() != revision.content_sha256:
+            raise KnowledgeError("SNAPSHOT_CORRUPTED", "已保存的内容与记录不一致。", 409)
+        return data
+
+    def _save_snapshot(self, data: bytes, fingerprint: str) -> str:
+        relative = f"snapshots/{fingerprint}.md"
+        destination = self.data_root / relative
+        if destination.exists():
+            if destination.read_bytes() != data:
+                raise KnowledgeError("SNAPSHOT_CORRUPTED", "已有内容快照损坏，未覆盖。", 409)
+            return relative
+        # 私有内部目录由单实例写入；临时文件完整关闭后才发布，不修改用户原件。
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return relative
+
+    @staticmethod
+    def _decode(data: bytes) -> str:
+        try:
+            return data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise KnowledgeError("INVALID_ENCODING", "Markdown 必须是 UTF-8 编码。", 422) from None
+
+    def sync_markdown(self, relative_path: str) -> dict:
+        with self._write_lock:
+            self._require_running()
+            source, displayed, path_key = self._source(relative_path)
+            try:
+                with source.open("rb") as stream:
+                    data = stream.read(MAX_MARKDOWN_BYTES + 1)
+            except OSError:
+                raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
+            if len(data) > MAX_MARKDOWN_BYTES:
+                raise KnowledgeError("FILE_TOO_LARGE", "本步 Markdown 大小上限为 10 MiB。", 413)
+            fingerprint = hashlib.sha256(data).hexdigest()
+            with self._write_transaction() as session:
+                file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+                if file is None:
+                    file = SourceFile(
+                        file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
+                        visibility="PRIVATE", status="EMPTY", last_sync_at=datetime.now(timezone.utc),
+                    )
+                    session.add(file)
+                    session.flush()
+                revision = session.get(FileRevision, file.observed_revision_id) if file.observed_revision_id else None
+                changed = revision is None or revision.content_sha256 != fingerprint
+                if changed:
+                    self._decode(data)
+                    reference = self._save_snapshot(data, fingerprint)
+                    revision = FileRevision(
+                        revision_id=str(uuid4()), file_id=file.file_id, content_sha256=fingerprint,
+                        snapshot_ref=reference, byte_size=len(data), created_at=datetime.now(timezone.utc),
+                    )
+                    session.add(revision)
+                    session.flush()
+                else:
+                    self._snapshot_bytes(revision)
+                view = session.scalar(select(ParsedView).where(
+                    ParsedView.revision_id == revision.revision_id,
+                    ParsedView.parse_profile_hash == PARSE_PROFILE_HASH,
+                ))
+                if view is None:
+                    title, headings, status = parse_markdown(self._decode(data), source.stem)
+                    view = ParsedView(
+                        view_id=str(uuid4()), revision_id=revision.revision_id,
+                        parse_profile_hash=PARSE_PROFILE_HASH, title=title, headings=headings, status=status,
+                    )
+                    session.add(view)
+                    session.flush()
+                    locators = headings or ([{"line_start": 1, "line_end": len(self._decode(data).splitlines()), "section_path": []}] if status == "PARSED" else [])
+                    for heading in locators:
+                        session.add(EvidenceAnchor(
+                            anchor_id=str(uuid4()), view_id=view.view_id, revision_id=revision.revision_id,
+                            locator={key: heading[key] for key in ("line_start", "line_end", "section_path")},
+                        ))
+                file.relative_path, file.observed_revision_id = displayed, revision.revision_id
+                file.status, file.last_sync_at = view.status, datetime.now(timezone.utc)
+                return {
+                    "file_id": file.file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
+                    "relative_path": displayed, "content_sha256": fingerprint, "status": view.status,
+                    "changed": changed, "title": view.title,
+                }
+
+    def list_files(self) -> list[dict]:
+        self._require_running()
+        with Session(self.engine) as session:
+            return [{
+                "file_id": file.file_id, "relative_path": file.relative_path,
+                "observed_revision_id": file.observed_revision_id, "visibility": file.visibility,
+                "status": file.status, "last_sync_at": file.last_sync_at,
+            } for file in session.scalars(select(SourceFile).order_by(SourceFile.path_key))]
+
+    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None) -> dict:
+        self._require_running()
+        with Session(self.engine) as session:
+            file = session.get(SourceFile, file_id)
+            if file is None:
+                raise KnowledgeError("FILE_NOT_FOUND", "找不到该资料。", 404)
+            revision = session.get(FileRevision, revision_id or file.observed_revision_id)
+            if revision is None or revision.file_id != file_id:
+                raise KnowledgeError("REVISION_NOT_FOUND", "该版本不属于指定资料。", 404)
+            content = self._decode(self._snapshot_bytes(revision))
+            lines = content.splitlines(keepends=True)
+            if line_start is not None or line_end is not None:
+                start = 1 if line_start is None else line_start
+                end = len(lines) if line_end is None else line_end
+                if any(not isinstance(value, int) or isinstance(value, bool) for value in (start, end)) or not 1 <= start <= end <= len(lines):
+                    raise KnowledgeError("INVALID_RANGE", "行范围须从1开始，并位于该版本正文内。")
+                content = "".join(lines[start - 1:end])
+            views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
+            if len(views) != 1:
+                raise KnowledgeError("VIEW_AMBIGUOUS", "该版本尚无唯一解析结果，不能猜测引用位置。", 409)
+            return {
+                "file_id": file_id, "revision_id": revision.revision_id, "view_id": views[0].view_id,
+                "text": content, "content_sha256": revision.content_sha256, "headings": views[0].headings,
+            }

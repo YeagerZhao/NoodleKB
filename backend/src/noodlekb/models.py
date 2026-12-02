@@ -1,0 +1,72 @@
+from datetime import datetime
+
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class SourceFile(Base):
+    __tablename__ = "files"
+    __table_args__ = (
+        UniqueConstraint("path_key", name="uq_files_path_key"),
+        CheckConstraint("visibility IN ('PRIVATE', 'SHARED')", name="ck_files_visibility"),
+    )
+
+    file_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    relative_path: Mapped[str] = mapped_column(Text)
+    path_key: Mapped[str] = mapped_column(Text)
+    visibility: Mapped[str] = mapped_column(String(16), default="PRIVATE", server_default="PRIVATE")
+    observed_revision_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("file_revisions.revision_id", name="fk_files_observed_revision", use_alter=True),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(String(16))
+    last_sync_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FileRevision(Base):
+    __tablename__ = "file_revisions"
+    __table_args__ = (CheckConstraint("byte_size >= 0", name="ck_file_revisions_byte_size"),)
+
+    revision_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    file_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("files.file_id", name="fk_file_revisions_file"), index=True
+    )
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    snapshot_ref: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ParsedView(Base):
+    __tablename__ = "parsed_views"
+    __table_args__ = (
+        UniqueConstraint("revision_id", "parse_profile_hash", name="uq_parsed_views_revision_profile"),
+    )
+
+    view_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("file_revisions.revision_id", name="fk_parsed_views_revision")
+    )
+    parse_profile_hash: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(Text)
+    headings: Mapped[list] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(16))
+
+
+class EvidenceAnchor(Base):
+    __tablename__ = "evidence_anchors"
+
+    anchor_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    view_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("parsed_views.view_id", name="fk_evidence_anchors_view"), index=True
+    )
+    revision_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("file_revisions.revision_id", name="fk_evidence_anchors_revision")
+    )
+    locator: Mapped[dict] = mapped_column(JSONB)
