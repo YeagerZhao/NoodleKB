@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+### Changed
+
+- 项目与独立目录统一更名为 NoodleKB；保留已有 Git 历史和旧工程来源记录。
+
 ### Added
 
 - 独立的本地仓库骨架、MVP 设计与逐步实施说明。

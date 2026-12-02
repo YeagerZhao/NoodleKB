@@ -1,4 +1,4 @@
-# 参与 Noodle Agent
+# 参与 NoodleKB
 
 欢迎围绕真实使用问题改进项目。当前仓库是独立重构的文档骨架，应用尚未完成；先从 [README](./README.md) 了解状态，从 [MVP 蓝图](./docs/blueprint/README.md) 了解范围。
 

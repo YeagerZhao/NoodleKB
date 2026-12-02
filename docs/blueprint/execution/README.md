@@ -6,7 +6,7 @@
 
 | 步骤 | 状态与入口 |
 | --- | --- |
-| Step 00：独立仓库、Git 与公开维护基线 | 本轮执行；[PLAN](./step-00-repository-bootstrap/PLAN.md)、[REPORT](./step-00-repository-bootstrap/REPORT.md)，交付后先复盘 |
+| Step 00：独立仓库、Git 与公开维护基线 | 本轮执行；[PLAN](./step-00-repository-bootstrap/PLAN.md)、[REPORT](./step-00-repository-bootstrap/REPORT.md)、[命名调整](./step-00-repository-bootstrap/REPORT-02.md)，交付后先复盘 |
 | Step 01 / G0：参考边界与诊断样例 | [准备计划](./step-01-g0/PLAN.md)，待复盘结束后核对再执行 |
 | 后续 | 根据真实结果制定 PLAN，不预先铺完整编码任务 |
 

@@ -1,4 +1,4 @@
-# Noodle Agent
+# NoodleKB
 
 本地文件夹驱动的个人知识管理 Agent，面向资料整理、阅读笔记、引用问答和多个桌面 Agent 共用知识库。
 

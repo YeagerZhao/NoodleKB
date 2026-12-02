@@ -6,7 +6,7 @@
 
 ## 1. 仓库与资料边界
 
-项目名称为 Noodle Agent，独立仓库名称暂定 noodle-agent-next。最终远端账号、仓库名称和地址在实际发布时确定；不默认沿用旧工程远端。
+项目与本地仓库统一命名为 NoodleKB。最终远端账号与地址在实际发布时确定；不默认沿用旧工程远端。
 
 本仓库保存源码、配置模板、有权公开的诊断样例、设计与实施记录。用户原件、私人笔记、数据库、索引、运行输出、凭证和真实 .env 保存在仓库外或明确排除的本地目录。
 
@@ -97,7 +97,7 @@ MVP 发布说明只描述已完成内容。Agentic RAG、Word 扩展、多 Worke
 git status --short
 git log -1 --oneline
 git push -u origin main
-git tag -a v0.1.0 -m "Noodle Agent MVP v0.1.0"
+git tag -a v0.1.0 -m "NoodleKB MVP v0.1.0"
 git push origin v0.1.0
 ~~~
 
