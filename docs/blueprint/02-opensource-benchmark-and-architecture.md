@@ -112,6 +112,8 @@ flowchart TB
 
 原件与笔记采用 **SourceFile 1:N Note**：一本书可以有概览、各章或用户选定范围的多篇 Markdown。每篇 SOURCE_BOUND Note 只归属一份 SourceFile，每次 NoteRevision 冻结实际读取的 SourceRevision、章节/页节范围及锚点。个人无源记录继续为 STANDALONE。
 
+来源绑定与正文生成方式是两件事。外部 Agent 或用户提交的 Markdown 也可绑定合法的单源修订，不必先通过内部原子流水线。SOURCE_BOUND 表达来源归属，不证明正文已通过内部生成或语义忠实度评测。
+
 ~~~text
 原件目录与阅读目标
   → 阅读单元计划：概览、章节等目标 Markdown
@@ -124,13 +126,21 @@ flowchart TB
 
 1. **冻结输入与阅读计划。** 识别资料类型和目录，冻结源修订、Skill、模板及规划版本。每个阅读单元包含稳定 unit_key、source_scope、target_path、状态和已发布 note_id。目录不可靠时先生成概览或由用户调整颗粒度，不一次把整本书塞进上下文。
 2. **规划与生成原子。** 单元中的 atom_key 是稳定知识点键，不是跨资料 Concept 身份；它与章节 unit_key 分开。原子可以完整表达某个知识点的定义、前提、公式、例子和原文依据。按实际知识点划分，不机械把每句话拆成记录，也不做跨源语义归并。
-3. **内部持久化。** atomic_units 保留正文、知识点标题、源修订/范围、证据、内容哈希、生成 profile 和状态。失败的未发布原子作为内部检查点，不进入普通查询或图谱。内容一旦被笔记采用即以不可变版本保存；修复/重生成产生新 atom_id，沿用逻辑 atom_key，不改写旧笔记引用的版本。
-4. **确定性组装。** 根据阅读计划的顺序、标题和排版模板组合原子，NoteRevision 保存采用的有序 atom_id/哈希清单及小节映射。模板可补标题、目录和结构标签，不悄悄新增需证据的事实；必要的新解释也应有对应原子与证据。默认不再调用模型重写整章；有限修复优先发生在相关原子或格式检查处，避免将条件和来源在整章改写中丢失。
+3. **内部持久化。** atomic_units 保留稳定 atom_key、不可变 atom_id、正文、标题、源修订/范围、证据、输入/内容哈希、生成 profile 和状态，支持局部重试及元数据查询。修复产生新结果，不改写已被历史笔记采用的版本；未发布结果只用于获授权的生成任务。
+4. **确定性组装。** 根据阅读计划的顺序、标题和模板组合原子，内部生成的 NoteRevision 保存有序 assembly_manifest；清单包含采用的 atom_id 和内容哈希，顺序由数组位置表达，可内嵌为结构化字段。小节到原文证据的映射另行保存，不追踪每个小节与原子的持续匹配。模板不悄悄新增需证据的事实；默认不再调用模型重写整章。
 5. **发布前校验。** 每个采用原子必须绑定同一实际 SourceRevision，原子证据范围应落在该笔记声明的 source_scope 内；需要补读其他章节时先显式扩大该单元范围。检查顺序、哈希、锚点、目标授权和基础笔记修订，再逐篇发布。某单元失败不抹掉其他已完成章节。
 6. **检查点及幂等。** 同一 source_file_id 允许多篇 Note，不能设唯一键。检查点复用匹配源修订、unit_key/atom_key、范围、生成策略/Skill/模板及组装版本。幂等按稳定 note_id、计划单元和请求摘要保护，不按“该书已生成过”整批跳过。旧库原子和正文不直接导入新库。
-7. **用户或客户端编辑。** 编辑章节生成新 NoteRevision，不更新旧原子。仍能确定匹配的小节可保留关联；映射失配标 USER_EDITED/CLIENT_EDITED 或待复核，旧 atom 引用只作生成谱系，不能冒充当前正文。read 始终以选中笔记修订的实际 Markdown 为准；重生成不静默覆盖编辑。
+7. **用户或客户端编辑。** 正文改变生成新 NoteRevision，以 body_origin 标 USER_EDITED/CLIENT_EDITED，记录 derived_from_note_revision_id。新修订不携带旧 assembly_manifest 作为当前正文匹配证明；旧清单仍属于原生成修订。read 和检索以实际 Markdown 为准，重生成只形成候选。仅标题/topics 等元数据变化，且服务确认正文和源绑定未变时，可沿用原生成清单。无法确认仍有效的小节证据映射应清除或降级到实际来源范围；不做逐小节原子哈希匹配。
 8. **原件更新。** 绑定旧源修订的笔记及相关原子标过期，历史版本保留。用户可以选择只复核/重生成一篇，不能自动拿过期原子拼成“最新”正文。
-9. **外部宿主直接保存。** 宿主提供已规划的原子候选或合法内部引用及有序组装清单，服务验证并组装保存，零二次模型规划。STANDALONE 记录仍可直接提交正文；已有章节的正文编辑按上一项处理，不强行重新原子化。首次导入无原子清单的手写 Markdown 可作为独立作者记录保留，不能伪造原子 manifest 或冒称机器生成的源绑定谱系。
+9. **外部宿主直接保存。** 宿主提供 Markdown、笔记类型、目标和版本条件；SOURCE_BOUND 另带源文件、源修订和阅读范围，STANDALONE 不带伪造来源。服务校验绑定、权限、范围与版本后保存，不要求原子候选或 assembly_manifest，也不二次规划或强行原子化。初次外部正文记 EXTERNAL_AUTHORED，正文编辑按上一项记录。内部生成与外部保存共用领域校验和写入协调器，只有内部生成路径提供并验证原子清单；客户端不能自报可信生成来源。
+
+~~~mermaid
+flowchart LR
+    INTERNAL["内部笔记 Agent"] --> ATOMS["原子结果与有序组装"]
+    ATOMS --> SAVE["统一领域校验与写入协调器"]
+    EXTERNAL["外部 Agent / 用户 Markdown"] --> SAVE
+    SAVE --> REVISION["NoteRevision 与实际来源记录"]
+~~~
 
 目录索引页若落为文件，登记为该原件的概览 Note；否则只作界面导航，不新增图节点。实现参考移植旧 Noodle Agent 的原子规划、资料类型/目录规划、分章生成、局部修复和检查点机制，剥离 Concept 归并、旧数据及重复整章改写。具体代码与取舍见 [03 实施方案](./03-refactor-keep-drop-and-roadmap.md)。
 
@@ -139,10 +149,10 @@ flowchart TB
 元数据解决“有哪些、属于谁、哪一版、是否过期”的问题；正文检索解决“内容解释了什么”。MVP 用 PostgreSQL 的普通条件过滤和标题词法查询，不另建元数据向量索引。
 
 - **笔记元数据**：当前标题、topics、source_file_id、实际 source_revision_id、阅读范围、visibility、发布/索引状态、FRESH/STALE；由正式 Markdown 和已校验绑定生成可查询列，历史值能随笔记修订回读。
-- **原子元数据**：稳定 atom_key、知识点标题、源修订/范围、证据锚点、内容哈希、状态，以及被哪些 NoteRevision 以何种顺序采用；正文可放 JSONB，查询字段不埋在不透明 blob 中。
-- **查询例子**：“列出某书第3章已发布笔记的知识点”先用 source_file_id + source_scope 筛笔记，再列其采用原子；“找过期笔记”按 sync_status 筛；知识点标题用词法匹配。结果不保证枚举未生成过的原文知识点。
-- **权限和发布边界**：查询先限定当前可读的正式父笔记，来源详情及证据还需通过源资料授权。源和父笔记权限共同限制原子访问；未采用、未发布的原子及草稿不出现在普通列表、问答或统计中。
-- **结果含义**：元数据命中只证明某知识点已被记录及如何关联。验证定义、结论或公式仍要 read 对应笔记正文及原文证据；当前小节已被人工改写时，列表显式标记映射状态，不用旧原子正文替换它。
+- **原子元数据**：稳定 atom_key、知识点标题、源修订/范围、证据锚点、输入/内容哈希和状态保留可查询列，正文可放 JSONB。采用关系通过具体笔记修订的有序清单读取，无需为首版单独维护反向关系表。
+- **查询例子**：“某章生成了哪些知识点、哪一个失败”在获授权生成任务中按源修订、reading_unit_key、标题及状态查询；“这篇生成笔记采用了哪些单元”读取对应修订清单；“找过期笔记”按 sync_status 筛。结果不承诺列出尚未生成的原文知识点。
+- **权限和发布边界**：Web/内部阅读入口只展示已发布且获授权笔记修订的采用信息；来源和证据另经源资料授权。未采用、未发布或失败结果仅在获授权任务诊断中查看，不进入普通问答、共享列表或图谱。首版不提供独立的原子 MCP 工具。
+- **结果含义**：知识点目录明确标注对应的生成修订。正文已编辑时，旧原子只作为历史生成目录；当前目录从实际 Markdown 标题读取，不推断逐小节匹配。解释知识点仍回读正文和原文证据，不能以历史原子代替当前内容。
 
 ### 3.6 可读 Markdown 与内部元数据的对应
 
@@ -164,9 +174,9 @@ topics: [Attention, 显存优化]
 
 同一本书的第二章使用另一个 note_file_id/reading_unit_key，但 source_file_id 可相同。STANDALONE 不伪填 source 字段。页码示例指固定修订中的物理页，服务统一使用1起始，解析器的0起始值只在适配层换算；文本资料用相应章节/行定位，不伪造PDF页码。
 
-YAML 负责可移植的内容归属及导航信息。笔记当前头、实际文件哈希、审批/可见性和原子采用谱系由服务账本保存或校验；不能把自行改动的 frontmatter 当作 PRIVATE→SHARED 授权。原子 manifest 不必整份复制到用户 YAML，但必须随笔记修订持久保存并可查询。标题、topics 的普通编辑不应破坏来源或采用关系。
+YAML 负责可移植的归属和导航信息，普通外部笔记也可提供合法源绑定；服务仍校验源身份、修订和范围。当前头、实际哈希、可见性/批准及内部生成清单由服务保存，不能通过修改 frontmatter 自报授权或生成身份。assembly_manifest 仅内部生成时必需，不写入用户 YAML；标题/topics 编辑保留来源，采用清单能否沿用按上一节正文及绑定检查决定。
 
-元数据示例：先按 source_file_id 与 source_scope 列出章节，再 list_note_units 查看已采用原子的标题、范围及映射状态；解释知识点时 read 章节/原文。引用元数据可校验归属，不能证明正文语义正确。
+元数据示例：外部 Agent 用 list_files 按 source_file_id、source_scope、topics 等定位笔记，再 read 当前或指定修订；Web/内部可查看该生成修订采用的知识点元数据。外部保存不需要了解这些内部结果，来源归属也不等于正文语义正确。
 
 ## 4. 逻辑模型与数据库约束
 
@@ -180,12 +190,9 @@ erDiagram
     parsed_views ||--o{ knowledge_chunks : indexes
     files ||--o| notes_meta : note_metadata
     files ||--o{ notes_meta : source_of_many_notes
-    file_revisions ||--o| note_revision_sources : note_revision
-    file_revisions ||--o{ note_revision_sources : source_revision
-    note_revision_sources ||--o{ note_section_anchors : maps
+    file_revisions ||--o{ note_section_anchors : note_revision
+    evidence_anchors ||--o{ note_section_anchors : cites
     file_revisions ||--o{ atomic_units : original_revision
-    file_revisions ||--o{ note_revision_atomic_units : note_revision
-    atomic_units ||--o{ note_revision_atomic_units : adopted_in_order
     files ||--o{ file_operations : changes
     proposals ||--o{ file_operations : authorizes
     background_jobs ||--o{ file_operations : executes
@@ -196,22 +203,29 @@ erDiagram
 | 表/配置 | 最小字段与含义 | 关键约束或索引 |
 | --- | --- | --- |
 | files | file_id、relative_path、layer、visibility、observed_revision_id、indexed_revision_id、status、withdrawn_at、last_sync_at | 根目录内规范化路径唯一；稳定身份不由路径或内容哈希直接替代 |
-| file_revisions | revision_id、file_id、content_sha256、snapshot_ref、created_at、敏感性标签 | 修订不可变；同一文件同字节重复同步不新增内容修订；快照引用仅由服务回读 |
+| file_revisions | 通用：revision_id、file_id、content_sha256、snapshot_ref、created_at、敏感性标签；笔记专属：bound_source_revision_id、source_scope、body_origin、derived_from_note_revision_id、assembly_manifest | 修订不可变；同一文件同字节重复同步不新增内容修订；笔记专属字段按类型校验，内部生成清单按序持久化；快照引用仅由服务回读 |
 | parsed_views | view_id、revision_id、parse_profile_hash、internal_output_ref、parse_status | revision_id + parse_profile_hash 唯一，输出必须对应已保存字节 |
 | evidence_anchors | anchor_id、view_id、revision_id、locator | PDF 页及可用坐标；MD/TXT 节、行/字符区间；同一锚点只属于指定修订 |
 | knowledge_chunks | chunk_id、view_id、revision_id、layer、text、locator、lexical、embedding、index_profile_hash | 普通关联索引 + 词法 GIN；向量维度与 profile 一致，先不要求 ANN |
 | notes_meta | note_file_id、note_kind、source_file_id、reading_unit_key、title、topics、sync_status | SOURCE_BOUND 必须有一个 source_file_id；同一原件允许多篇笔记，该字段不唯一；STANDALONE 不造源绑定 |
-| note_revision_sources | note_revision_id、source_revision_id、source_scope | note_revision_id 属于该笔记；来源修订属于稳定绑定原文，范围及锚点匹配；STANDALONE 不建源绑定行 |
-| note_section_anchors | note_revision_id、note_section_key、source_anchor_id | 小节映射只指向该笔记实际绑定源修订的合法锚点 |
-| atomic_units | atom_id（不可变版本）、atom_key（逻辑知识点键）、reading_unit_key、title、source_revision_id、source_scope、evidence_anchors、body_json、content_sha256、generation_profile_hash、status | 源修订与阅读范围可关联查询；按源/单元/状态建普通索引，标题可词法查询；修改正文/证据生成新版本，未发布不可作普通资料 |
-| note_revision_atomic_units | note_revision_id、position、atom_id、adopted_content_hash、section_key、section_hash、mapping_state | 每个 NoteRevision 的有序组装清单；匹配源修订、范围和原子版本；用户改写标映射失配，不静默更新历史关联 |
+| note_section_anchors | note_revision_id、note_section_key、source_anchor_id | 表达笔记小节到原文证据，不是原子匹配；只指向本笔记实际绑定源修订的合法锚点；未知映射不伪造 |
+| atomic_units | atom_id（不可变版本）、atom_key（逻辑知识点键）、reading_unit_key、title、source_revision_id、source_scope、evidence_anchors、body_json、input_sha256、content_sha256、generation_profile_hash、status | 按源/单元/状态及标题查询；修复生成新版本，发布清单引用旧结果时不可改写；未发布不作为普通资料 |
 | background_jobs | job_id、type、state、client_id/actor、input_manifest、policy_version、error | 幂等任务键及状态索引；输入绑定版本，重启不能认领别人的输入 |
 | proposals | proposal_id、action_id、request_digest、base_revision、candidate_ref、target_path、target_visibility、share_scope、policy/Skill版本、approval_state | 批准同时绑定具体位置和共享范围；同一有效提案一次确认，变更请求产生新版本 |
 | file_operations | operation_id、action_id、idempotency_key、request_digest、op_type、源/目标路径及预期存在性、before/after哈希、base_revision、visibility_before/after、approved_share_scope、state | 客户端与幂等键唯一；同键不同请求拒绝；源/目标都参与恢复，共享仅按合法提交的审批范围生效 |
 | graph_nodes / graph_edges | 稳定节点键、类型、文件引用/规范化topic；起止键、边类型、产生该边的笔记修订、source_revision_id（若适用） | 边类型只允许下节三类；按元数据重建；不储存自动推断事实 |
 | 客户端与目录政策配置 | 凭证校验材料、client_id、允许路径/资料、动作、外发目标、policy_version | MVP 可用受保护配置，无需 RBAC 平台；密钥不进入指南、模型输入或 trace |
 
-这些约束通过外键、唯一键和领域服务共同实现，可以检查修订、范围、哈希和采用顺序；无法用 schema 证明自然语言只依据原文，或原子语义上只含一个知识点。原子粒度、完整性和忠实度仍须对照原文评测。对话生成结果不因“写过一次”自动成为事实。
+来源绑定与生成清单的最小约束：
+
+- SOURCE_BOUND 笔记修订必须有 bound_source_revision_id 和 source_scope；该源修订属于 notes_meta 绑定的唯一原文。STANDALONE 不填源绑定；普通原件修订不填笔记专属字段。源身份、笔记自身 revision_id 与绑定源修订不能混用。
+- body_origin 表达正文来源：INTERNAL_GENERATED、EXTERNAL_AUTHORED、USER_EDITED 或 CLIENT_EDITED，由可信服务路径确定。外部请求不提供可信生成身份；编辑修订的 derived_from_note_revision_id 只引用同篇笔记的先前修订。
+- assembly_manifest 是内部生成修订的结构化有序清单，至少包含 atom_id、content_sha256 及组装配置版本。发布事务内校验原子状态、源修订、范围和哈希；外部正文保存不需要它，正文编辑后的历史回溯通过旧修订完成。被历史清单引用的原子不自动清理。
+- note_section_anchors 保留精确证据定位。没有细粒度证据的外部笔记只声明实际源范围；正文编辑后不确定的映射不沿用。清单和小节证据是两个职责。
+
+源修订使用明确外键，原子清单内的引用由领域服务校验；元数据定位字段仍保留可查询列，不把全部状态埋入不透明 JSON。当前选择合并一对一来源记录、内嵌有序清单；不设置“8～10张表”目标，也不为表数合并任务、审批与文件副作用。
+
+schema 可检查归属、修订、范围、哈希和顺序，不能证明正文语义忠实或原子只有一个知识点，仍按 03 的原文对照评测验收。
 
 当前修订语义：observed 是最近一次已发现的磁盘版本，indexed 是已完成索引的版本。两者不同就显示待同步/待索引，不把旧索引冒充新内容。未开启 watcher 时，last_sync_at 明确“截至何时已知”；无法保证尚未发现的外部改动不存在。
 
@@ -226,15 +240,16 @@ erDiagram
 | get_guide | scope/topic 可选 | 获授权目录用途、命名规则、受信 Skill、skill_sha256 与 policy_version；不返回密钥或范围外目录详情 |
 | list_files | path_prefix、layer、status、title_query、metadata_filters、cursor、limit | 正式资料分页列表；metadata_filters 白名单支持 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status；SQL/标题词法过滤，不用 Top-K 冒充列全 |
 | search | query、path_prefix、layer、metadata_filters、top_k | 相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中一次混合检索；返回修订、定位及新鲜度，不检索内部原子正文或触发规划 |
-| list_note_units | note_id、revision_id 可选、cursor、limit | 只列已发布且获授权笔记修订采用的原子元数据：顺序、知识点标题、源范围/证据、哈希、过期及映射状态；不返回未发布原子草稿，不另构造原子正文检索接口 |
 | read | file_id、revision_id 可选、page/section/line_span 可选 | 固定修订的文本、定位及受控原件读取引用；读取历史仍执行当前授权和敏感性检查 |
 | place_file | input_ref 或已登记 file_id、目标目录/名称、expected_revision、目标可见性/共享范围、idempotency_key | 新投递不覆盖发布，已登记文件仅同卷移动；PRIVATE→SHARED 必须引用 OWNER 已确认位置和范围的提案，不能用目标目录默认值自动降密；不改原件正文 |
-| save_note | kind、源绑定/范围/unit_key、原子候选或引用及有序 assembly_manifest、target、expected_note_revision、idempotency_key；正文编辑/独立记录另带 content 和编辑类型 | 新生成章节校验原子并确定性组装；已有章节正文编辑保留谱系、标记失配；STANDALONE 可直接正文。权限和覆盖政策相同，不绕过原件只读 |
+| save_note | content（Markdown）、kind、target、expected_note_revision、idempotency_key；SOURCE_BOUND 另含 source_file_id、source_revision_id、source_scope 及可选 reading_unit_key | 保存正文并校验源绑定、范围、权限及版本；新建必须目标不存在，更新须匹配已有修订。无原子清单也可 SOURCE_BOUND；不接收外部 assembly_manifest，不二次规划；生成身份由服务记录 |
 | status | job/operation/proposal/run 的 id | 当前调用者范围内的权威状态；外部合法投递者可查自己的回执及必要错误/待确认状态，默认不获得 Inbox 内容、其他任务或私密正文；生效共享资料仅按最终授权返回引用 |
 
 MVP 不强制提供委托整理的 MCP 总入口；Web 已能使用内部整理运行。若以后提供 delegate_organize，必须显式委托并继承调用者范围，不能把它藏在 search 或 place_file 后面。
 
-metadata_filters 仅接受命名字段及受限值，不能提交 SQL；即使指定 source_revision_id 或原子关联也先执行当前授权。Web 的知识点浏览使用 list_files/list_note_units，固定问答不因此新增模型自主检索回路。原子正文需要阅读时，以已发布笔记对应小节的 read 结果为准。
+metadata_filters 仅接受命名字段及受限值，不能提交 SQL；指定历史修订仍按当前授权过滤。NOTE 的 source_revision_id 过滤对应 bound_source_revision_id，笔记自身修订通过 revision_id 指定。首版 MCP 只暴露笔记/原文领域能力，不暴露内部原子格式或单独的原子枚举工具。
+
+Web/内部按第3.5节查看获授权的知识点与任务元数据；正文解释读取实际笔记及原文。save_note 不要求每个外部作者实现同一生成管道，也不把客户端源声明当作忠实度或共享批准。
 
 Web 内部路由承接整理/笔记运行、提案审批、固定问答、目录列表、知识点浏览和图谱查询。审批和取消采用 OWNER 会话，不用模型文本代替批准。较长任务先返回 job_id，MCP 用 status 查询，避免工具请求一直占用连接。
 
@@ -276,7 +291,7 @@ MVP 以单实例互斥保证一个 daemon 负责该库写入，单消费者处�
 
 OWNER 是可信本地主控；每个外部凭证绑定 client_id 和 AccessContext。默认 shared 配置只读公开分区，本人可明确授权特定 PRIVATE 目录/资料及动作。参数只能缩小范围，稳定 ID、历史修订、列表、任务查询和图谱端点也不能绕过当前授权。
 
-00_inbox/ 是可选的 PRIVATE 投递缓冲，默认仅 OWNER Web 可见和检索；外部 get_guide 可说明投递方式，但不罗列其中内容、私密目录细节或数量。外部 MCP 的 list_files、search、read 和元数据/原子查询都执行这一规则，不能仅靠界面隐藏或过滤目录名实现隔离。OWNER 对具体 PRIVATE 目录/资料的显式授权仍然有效，必须在服务端按范围识别。
+00_inbox/ 是可选的 PRIVATE 投递缓冲，默认仅 OWNER Web 可见和检索；外部 get_guide 可说明投递方式，但不罗列其中内容、私密目录细节或数量。外部 MCP 的 list_files、search、read 及元数据过滤执行这一规则，内部/Web 原子查询也按其调用者授权执行；不能仅靠界面隐藏或过滤目录名实现隔离。OWNER 对具体 PRIVATE 目录/资料的显式授权仍然有效，必须在服务端按范围识别。
 
 后台继承原 actor/client_id、输入清单和政策版本。外部合法投递只获得自己的任务回执查询权；scoped_input_grant 仅允许内部任务处理该次输入的特定 file_id/revision_id，不直接变成 MCP 的私密读取能力，也不授予其他 Inbox 资料。需要让外部直接读回私密输入时，由 OWNER 另行显式授权；执行、恢复及提交前重检当前授权。
 
