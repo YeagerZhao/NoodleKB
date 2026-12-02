@@ -2,28 +2,44 @@
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXCLUDED = {".git", ".venv", "node_modules", "__pycache__", ".local", ".local-only"}
-PRIVATE_ROOTS = {"knowledge", "00_inbox", "sources", "notes", "data", "uploads", "exports", "output", ".runtime"}
+PRIVATE_ROOTS = {"knowledge", "00_inbox", "sources", "notes", "data", "uploads", "exports", "output", ".runtime", ".local", ".local-only"}
 
 
 def fail(message, errors):
     errors.append(message)
 
 
+def repository_files():
+    """Check tracked and visible new files, while respecting Git ignore rules."""
+    prefix = ["git", "-C", str(ROOT)]
+    top = subprocess.check_output(
+        prefix + ["rev-parse", "--show-toplevel"], text=True, encoding="utf-8"
+    ).strip()
+    if Path(top).resolve() != ROOT:
+        raise ValueError("Run the check from its own Git checkout")
+    output = subprocess.check_output(
+        prefix + ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        text=True, encoding="utf-8",
+    )
+    return [ROOT / name for name in sorted(set(output.split("\0"))) if name and (ROOT / name).is_file()]
+
+
 def check():
     errors = []
     link_count = 0
     documents = []
-    paths = [
-        p for p in ROOT.rglob("*")
-        if p.is_file() and not (set(p.relative_to(ROOT).parts) & EXCLUDED)
-    ]
+    try:
+        paths = repository_files()
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        print(f"Cannot enumerate repository files: {error}", file=sys.stderr)
+        return 1
     for path in paths:
         relative = path.relative_to(ROOT)
         if relative.parts[0] in PRIVATE_ROOTS or ".noodle" in relative.parts:

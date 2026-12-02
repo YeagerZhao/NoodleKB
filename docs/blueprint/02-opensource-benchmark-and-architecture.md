@@ -106,6 +106,8 @@ flowchart TB
 
 词法分词在文档和查询侧保持一致；TSVECTOR 是词法表示，不能把 PG 默认排序写成原生 BM25。向量先用精确距离作为小库基线，RRF 自己实现；重排、HNSW、查询扩展都不作为 MVP 依赖。固定一个 Embedding 配置并记录版本，变更时明确离线重建，不承诺热切换。
 
+首版优先验证应用层统一规范化与预分词，再交给 PG simple 配置，避免先维护中文分词扩展镜像。分词器、词典/模式及查询词的 AND/OR 规则纳入索引配置；相同处理规则不保证长文与短查询切分粒度相同。G2 用中文术语、英文标识符和长问句查看实际 token 与查询，再决定最小策略，不预填召回提升。
+
 返回内容必须区分 SOURCE/NOTE、当前/历史、笔记 FRESH/STALE。片段只是候选，引用存在不代表语义支持成立。源在最终核验前已知发生变化时，草稿标需刷新，不自主二次检索。缺证不代表系统要把问题交给多轮循环。
 
 ### 3.4 阅读单元规划、知识点原子生成与章节组装
@@ -240,7 +242,7 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 | get_guide | scope/topic 可选 | 获授权目录用途、命名规则、受信 Skill、skill_sha256 与 policy_version；不返回密钥或范围外目录详情 |
 | list_files | path_prefix、layer、status、title_query、metadata_filters、cursor、limit | 正式资料分页列表；metadata_filters 白名单支持 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status；SQL/标题词法过滤，不用 Top-K 冒充列全 |
 | search | query、path_prefix、layer、metadata_filters、top_k | 相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中一次混合检索；返回修订、定位及新鲜度，不检索内部原子正文或触发规划 |
-| read | file_id、revision_id 可选、page/section/line_span 可选 | 固定修订的文本、定位及受控原件读取引用；读取历史仍执行当前授权和敏感性检查 |
+| read | file_id、revision_id 可选；稳定 anchor_id 或 view_id + locator；原件可按 page 回读 | 引用通过 anchor → parsed_view → source_revision 唯一回查，定位必须属于该修订；历史仍执行当前授权，不按最新解析替换旧引用 |
 | place_file | input_ref 或已登记 file_id、目标目录/名称、expected_revision、目标可见性/共享范围、idempotency_key | 新投递不覆盖发布，已登记文件仅同卷移动；PRIVATE→SHARED 必须引用 OWNER 已确认位置和范围的提案，不能用目标目录默认值自动降密；不改原件正文 |
 | save_note | content（Markdown）、kind、target、expected_note_revision、idempotency_key；SOURCE_BOUND 另含 source_file_id、source_revision_id、source_scope 及可选 reading_unit_key | 保存正文并校验源绑定、范围、权限及版本；新建必须目标不存在，更新须匹配已有修订。无原子清单也可 SOURCE_BOUND；不接收外部 assembly_manifest，不二次规划；生成身份由服务记录 |
 | status | job/operation/proposal/run 的 id | 当前调用者范围内的权威状态；外部合法投递者可查自己的回执及必要错误/待确认状态，默认不获得 Inbox 内容、其他任务或私密正文；生效共享资料仅按最终授权返回引用 |
@@ -255,7 +257,9 @@ Web 内部路由承接整理/笔记运行、提案审批、固定问答、目录
 
 结构化结果统一携带 request_id、status、data/error；错误至少区分 PATH_OUT_OF_SCOPE、TARGET_EXISTS、REVISION_CONFLICT、PERMISSION_DENIED、IDEMPOTENCY_CONFLICT、CROSS_VOLUME_UNSUPPORTED、PARSE_FAILED、NEEDS_OCR、INDEX_NOT_READY。真正名称在实现时冻结，前端不能解析堆栈猜错误。
 
-Web SSE 只用于工具状态、draft_delta、approval_required、citations_verified 和终态展示。未核验文本标草稿；断线后用 run_id 读取权威终态，断线不等于取消。MVP 不承诺完整事件回放。OWNER 的“打开本地原件”只允许已登记受管文件，不能拼接任意 shell 命令。
+引用结果保存稳定锚点引用，或等价的 view_id + 定位；服务能够唯一还原产生该定位的解析视图及源修订，不要求客户端重复填写全部字段。原件字节回读只需源修订；解析文本、小节及坐标要固定实际视图。重解析不改写旧锚点，仍被引用的旧快照和解析产物保留。
+
+Web SSE 首版先发送不含资料正文的工具进度、approval_required 和状态，资料支撑的回答在最终授权及引用核验后交付，不提前发送未经核验的 draft_delta。断线后用 run_id 读取权威终态，断线不等于取消；不承诺完整事件回放。OWNER 的“打开本地原件”只允许已登记受管文件，不能拼接任意 shell 命令。
 
 ## 6. 安全写回与单消费者任务
 
@@ -265,19 +269,24 @@ Web SSE 只用于工具状态、draft_delta、approval_required、citations_veri
 - 替换笔记：核对基础修订和当前字节，保留旧快照，使用同卷完整临时文件原子替换。
 - 移动：源、目标都在受管根目录，同卷、目标不存在，字节不变。跨卷和整批目录事务不在 MVP。
 
+G3 在首个支持平台验证这些文件原语及占用错误，不用“先 exists 再覆盖”实现不覆盖。Windows 的同卷 os.rename 可拒绝已有目标，替换或重命名仍可能受句柄共享方式影响；明确返回占用/冲突，不提前建设通用跨平台文件引擎。[Python 行为](https://docs.python.org/3.12/library/os.html#os.rename)
+
 文件系统与 PG 不共享事务。操作账本先持久化 PREPARED，随后写盘，记录 FILE_APPLIED，再复核当前权限、输入版本和审批条件，提交路径/修订状态为 COMMITTED。PRIVATE→SHARED 仅在合法提交时按已确认范围生效；即使磁盘文件已位于公开目录，也不能在未提交时按目录名自动公开。内容索引可以随后异步完成，以 indexed_revision 单独表示；不把“文件已提交”误称为“可检索”。
 
 ### 6.2 每个未解决操作都必须能对账
 
 | 恢复发现 | 约束有效 | 处理 |
 | --- | --- | --- |
-| 目标为 after；移动时源已消失 | 是 | 补齐 DB 提交，不重复写盘 |
+| 目标为 after、移动时源已消失，且有可验证的本次操作归属 | 是 | 补齐 DB 提交，不重复写盘 |
+| 只有目标哈希匹配，无法确认属于本次操作 | 任意 | REVIEW_REQUIRED，不自动认领、补提交或应用共享批准 |
 | 目标为 after；移动时源已消失 | 否 | REVIEW_REQUIRED，保留现场，不冒充成功或盲目覆盖回滚 |
 | 仍为 before；新建目标为 ABSENT；移动时源匹配且目标不存在 | 是 | 当前单写入者安全重试或清理确定未发布的临时产物 |
 | 尚未落盘 | 已取消/输入过期/权限失效 | CANCELLED/FAILED，不发布 |
 | 哈希不符、移动两端存在或目标被占用 | 任意 | CONFLICT，保留候选，不盲删源或覆盖目标 |
 
 PREPARED 也可能已经落盘，恢复不能只扫描 FILE_APPLIED。普通目录同步遇到尚未合法提交且未解决的操作，包括 REVIEW_REQUIRED/CONFLICT，先对账；不能作为“外部新增”绕过审批激活索引。取消在未提交前阻止后续动作；已提交后返回已完成状态，取消不是隐含回滚。
+
+同字节和 FILE_APPLIED 状态本身都不能证明目标仍是本次写入；G3 随实际文件原语验证可用的操作关联依据，无法证明时采用上述待审分支。OWNER 至少能查看现场与原因，取消旧操作并保留文件，或核对后显式认领、重新校验版本与授权；不能只把状态改成功并套用旧共享范围。
 
 ### 6.3 单机也要明确保证范围
 
@@ -291,6 +300,10 @@ MVP 以单实例互斥保证一个 daemon 负责该库写入，单消费者处�
 
 OWNER 是可信本地主控；每个外部凭证绑定 client_id 和 AccessContext。默认 shared 配置只读公开分区，本人可明确授权特定 PRIVATE 目录/资料及动作。参数只能缩小范围，稳定 ID、历史修订、列表、任务查询和图谱端点也不能绕过当前授权。
 
+读取使用一份权威的已生效对象/修订授权，而不是只回看历史提案：实际范围为客户端允许范围与当前对象受众、允许修订的交集。G1 按实际读写路径选择受保护配置或小表保存生效授权，明确由合法提交更新，不引入完整 RBAC。只批准当前修订不自动开放全部历史；历史 read 同样检查明确的修订范围。
+
+SOURCE_BOUND 笔记默认受来源当前限制约束，来源撤权、转回 PRIVATE 或缩小受众时，相关笔记、片段、历史入口和图查询不能继续泄漏给被移除客户端。需要独立扩大笔记受众时，由 OWNER 显式确认该派生内容的独立分享；已被客户端取得的内容无法靠后续撤权收回。撤回原件后的当前检索状态与历史访问权限分别处理，不把“移出当前证据”当作删除历史。
+
 00_inbox/ 是可选的 PRIVATE 投递缓冲，默认仅 OWNER Web 可见和检索；外部 get_guide 可说明投递方式，但不罗列其中内容、私密目录细节或数量。外部 MCP 的 list_files、search、read 及元数据过滤执行这一规则，内部/Web 原子查询也按其调用者授权执行；不能仅靠界面隐藏或过滤目录名实现隔离。OWNER 对具体 PRIVATE 目录/资料的显式授权仍然有效，必须在服务端按范围识别。
 
 后台继承原 actor/client_id、输入清单和政策版本。外部合法投递只获得自己的任务回执查询权；scoped_input_grant 仅允许内部任务处理该次输入的特定 file_id/revision_id，不直接变成 MCP 的私密读取能力，也不授予其他 Inbox 资料。需要让外部直接读回私密输入时，由 OWNER 另行显式授权；执行、恢复及提交前重检当前授权。
@@ -298,6 +311,8 @@ OWNER 是可信本地主控；每个外部凭证绑定 client_id 和 AccessConte
 PRIVATE→SHARED 是可见性变更，必须在归位提案中列明 OWNER 将确认的位置及共享范围，一次审批同时覆盖该具体移动/新增和共享动作。审批前保持 PRIVATE，审批后也只对确认对象及获授权客户端生效。低风险自动新增仅适用于保持原可见性、或已公开资料的明确规则；分类置信度、文件名及目标目录默认值都不能代替共享确认。private 派生内容继续 private，原件归位不自动公开已有私人批注、笔记或原子。
 
 服务内模型和解析 API 调用受独立外发政策控制，可读权限不自动允许发给任意 provider。**外部宿主获准读取内容后，如何向自己的模型发送由该宿主控制，NoodleKB 无法强制追踪或阻止。** 同一 OS 账号直接读盘也不属于应用层权限隔离保证。本地优先表示资料和管理底座本地保存，不表示所有模型调用离线。
+
+每条云解析、文档/查询 Embedding 和生成请求都在出站前核对调用者、输入范围与目标 provider；随首个适配器接入验收，调用前已拒绝时不得发起该次请求。执行中撤权阻止后续请求并在结果交付前复核，但不能承诺撤回已经发出的网络请求或内容。用替身服务核对允许/拒绝路径即可，不为验权限重复付费调用模型。
 
 ### Inbox 边界的最小验收样例
 

@@ -1,6 +1,6 @@
 # 独立蓝图的逐步实施工作区
 
-日期：2026-12-02。状态：仓库基础已交付，本轮收敛设计后先共同复盘，业务工程未开始。
+日期：2026-12-02。状态：仓库基础和设计收敛已交付，本轮完成 G0 前最后修复并解释准备任务；G0 尚未执行。
 
 本目录与旧执行目录相互独立，采用 [本版五份主文档](../README.md)。
 
@@ -9,7 +9,8 @@
 | 步骤 | 状态与入口 |
 | --- | --- |
 | Step 00：独立仓库、Git 与公开维护基线 | 已交付；[PLAN](./step-00-repository-bootstrap/PLAN.md)、[REPORT](./step-00-repository-bootstrap/REPORT.md)、[命名调整](./step-00-repository-bootstrap/REPORT-02.md) |
-| 当前轮：设计收敛 | [PLAN](./design-refinement-2026-12-02/PLAN.md)、[REPORT](./design-refinement-2026-12-02/REPORT.md)；文档交付后先复盘 |
+| 设计收敛 | [PLAN](./design-refinement-2026-12-02/PLAN.md)、[REPORT](./design-refinement-2026-12-02/REPORT.md) |
+| 当前轮：G0 前最后修复 | [修复记录](./PRE-G0-FIXES-2026-12-02.md)；交付后解释 G0 并继续复盘 |
 | Step 01 / G0：参考边界与诊断样例 | [准备计划](./step-01-g0/PLAN.md)，待复盘结束后核对再执行 |
 | 后续 | 根据真实结果制定 PLAN，不预先铺完整编码任务 |
 
