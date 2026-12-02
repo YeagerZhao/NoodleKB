@@ -4,6 +4,8 @@
 
 本目录与旧执行目录相互独立，采用 [本版五份主文档](../README.md)。
 
+[项目规划审查](./REVIEW-2026-12-02.md) 汇总当前蓝图的优先问题、阶段依赖和验收建议。
+
 | 步骤 | 状态与入口 |
 | --- | --- |
 | Step 00：独立仓库、Git 与公开维护基线 | 已交付；[PLAN](./step-00-repository-bootstrap/PLAN.md)、[REPORT](./step-00-repository-bootstrap/REPORT.md)、[命名调整](./step-00-repository-bootstrap/REPORT-02.md) |
