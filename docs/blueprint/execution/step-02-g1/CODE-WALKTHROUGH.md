@@ -237,3 +237,47 @@ settings.py 从进程环境读取配置，.env 由启动命令加载，不由它
 同一个文件有两条版本记录，数据库保留它们之间的关系；不同快照保存相应字节。表格来自两张表的关联查询，不是又生成了一份 JSON 数据文件。容器在查询时处于健康运行状态；本轮没有启动后端、重新摄入或修改资料。
 
 本次用户继续追问设计目的、冗余、Docker/PostgreSQL 用法、JSON、headings、文件职责及 sync_markdown。正文已补上述基础说明；下一步仍先复盘，尚无用户确认已理解。
+
+
+## 12. api.py 接收什么请求，又返回给谁
+
+用户追问：“api.py：接收请求，是干什么用的，接什么返回什么？”
+
+api.py 是其他程序调用后端的入口。请求是发给正在运行后端的一条 HTTP 消息，里面包括要做的动作、对象或参数，以及需要的凭证。当前可由脚本或 HTTP 工具调用；未来 Web 按钮或其他接入程序也可以发出请求。网页目前尚未实现。
+
+以接入 guide.md 为例，请求示意如下，凭证是占位符，编号也用简称；本轮未真实发送这些请求：
+
+~~~http
+POST http://127.0.0.1:8765/v1/sync-markdown
+Authorization: Bearer <本人凭证>
+Content-Type: application/json
+
+{"relative_path": "guide.md"}
+~~~
+
+它告诉后端“请接入资料目录里已有的 guide.md”。传入的是相对路径，不是把文件正文上传过来。FastAPI 读取并校验 JSON；require_owner 检查凭证，随后执行实际代码：
+
+~~~python
+@private.post("/sync-markdown")
+def sync_markdown(body: SyncMarkdownRequest):
+    return app.state.service.sync_markdown(body.relative_path)
+~~~
+
+装饰器表示哪个 URL 和动作由这个函数处理；private 路由已有 /v1 前缀。body.relative_path 取得请求中的路径；app.state.service 是启动时创建的资料服务对象；它执行读取、登记、快照和版本等规则。返回的 Python 字典由 FastAPI 转换为 JSON，通过 HTTP 回给最初发请求的程序。
+
+成功时 HTTP 状态码为200，返回内容节选可写为：
+
+~~~json
+{"file_id": "F1", "revision_id": "R1", "relative_path": "guide.md", "changed": true, "status": "PARSED"}
+~~~
+
+含义是“文件和版本编号是多少、这次是否新增内容版本、解析状态如何”。实际还返回 view_id、内容指纹和标题等字段。它是响应数据，不是自动保存成一个 JSON 文件。当前没有配置凭证或凭证不对时，返回401及 AUTH_REQUIRED；参数格式不对返回422及 INVALID_REQUEST，不会把它当成功结果。
+
+| 入口 | 接收什么 | 返回什么 |
+| --- | --- | --- |
+| POST /v1/sync-markdown | 本人凭证、JSON 中的 relative_path | 文件/版本编号、是否变化和解析状态等 |
+| GET /v1/files | 本人凭证，无需请求正文 | 已登记文件的列表，包括路径、当前版本和状态等 |
+| GET /v1/files/{file_id}/read | 本人凭证、URL 中的文件编号，可选版本及行范围 | 对应正文 text、版本/解析编号、标题结构等 |
+| GET /health | 无需凭证 | status=alive，仅表示服务存活 |
+
+接收窗口和业务流程分开，是为了让 HTTP 认证、参数和返回格式集中在 api.py，而资料保存规则集中在 service.py。以后新增接入方式可以复用资料服务；当前不声称 MCP 或前端已经完成。api.py 还负责创建应用、启动及关闭资料服务，本次先围绕一个请求理解。
