@@ -27,7 +27,7 @@
 | [folder_sync.py](../../../../backend/src/noodlekb/folder_sync.py) | 复用现有扫描和错误汇总。在逐件接入前加入一段路径比对，把移动和撤回作为同步响应的新增结果。扫描不完整时明确显示本轮跳过对账。若比对或提交逻辑扩展成独立职责，可放在相邻小模块 |
 | [models.py](../../../../backend/src/noodlekb/models.py)、`backend/alembic/versions/` | 一个迁移，给 `files` 增加可空的文件系统身份与 `withdrawn_at`。身份用文本保存设备与文件编号，容纳 Windows 较长的编号。把路径唯一约束限定在当前有效记录，允许旧路径被新资料使用，同时保留历史版本。文件编号仍是原有 ID |
 | [service.py](../../../../backend/src/noodlekb/service.py)、[ingest.py](../../../../backend/src/noodlekb/parsing/ingest.py) | 复用原路径校验、内容指纹、写锁和快照。单文件同步查当前有效路径。默认列表排除撤回，撤回后未指定修订或视图的读取返回 `FILE_WITHDRAWN`，显式历史回读沿用已有版本归属和本人权限校验 |
-| [ingest.py](../../../../backend/src/noodlekb/parsing/ingest.py)、[pdf_worker.py](../../../../backend/src/noodlekb/jobs/pdf_worker.py) | 领取任务时检查当前有效性，复用 `require_pdf_permission()` 保护后续出站、发布和手动重试。晚到的任务状态也不能更改被撤回资料的状态。任务状态查询和已保存的历史视图仍可使用 |
+| [ingest.py](../../../../backend/src/noodlekb/parsing/ingest.py)、[pdf_worker.py](../../../../backend/src/noodlekb/jobs/pdf_worker.py) | 领取任务时检查当前有效性，复用 `require_pdf_permission()` 保护后续出站、发布和手动重试。晚到的任务状态也不能更改被撤回资料的状态。任务状态、本地历史视图和已保存裁图仍可读取。撤回后从 MinerU 首次取裁图同样受共享授权检查拦截，见 [裁图服务](../../../../backend/src/noodlekb/parsing/pdf_assets.py) |
 
 同步 HTTP 入口继续使用同一接口，首轮已有结果字段保留。迁移只改元数据。升级前已有的记录都是当前有效记录，历史快照无需搬动。回退旧版前核对路径是否仍全表唯一。若已有路径复用，回退应明确拒绝，保留记录。
 
@@ -41,7 +41,7 @@
 | 同内容副本与模糊匹配 | 原文件仍在时复制出独立 ID。原件消失而出现多个相同内容候选时，只根据明确证据续接，无法判定归属则不认领旧 ID |
 | 移出目录和旧路径复用 | 当前列表退出，显式历史回读一致。旧路径加入新资料后有独立 ID，旧修订仍可读 |
 | 不完整扫描与不可读文件 | 枚举失败期间未扫描路径维持原状态，可能的移动目标暂缓登记，下一次完整扫描仍可识别。原路径仍存在时，单文件读取失败也不会被判定为撤回 |
-| 已排队或已认领的 PDF 被撤回 | 撤回后不领取待办。已认领但尚未再次出站或发布的任务被拒绝，历史视图依然可用 |
+| 已排队或已认领的 PDF 被撤回 | 撤回后不领取待办。已认领但尚未再次出站或发布的任务被拒绝。可读本地历史视图和已保存裁图，首次云端取图被拒绝 |
 | 旧库升级和现有单文件行为 | 已登记资料和历史快照可读，旧数据首次同步补记身份，原样重扫不新增修订或解析任务 |
 
 编码结束后，按 [后端说明](../../../../backend/README.md) 配置专用测试库，在 `backend` 运行 `uv run --locked pytest tests/test_folder_sync.py tests/test_markdown_service.py tests/test_pdf_ingest.py tests/test_api.py`，再跑对应的迁移用例及文档检查。场景集中放在既有目录同步与 PDF 测试附近。修改后只复跑受影响的检查，验收结果写入本目录 `REPORT.md`，并同步 README、后端说明、变更记录和执行导航。
