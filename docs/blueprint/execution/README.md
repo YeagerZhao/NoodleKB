@@ -17,7 +17,9 @@
 | G1 单份 PDF 接入 | [PLAN](./step-03-g1-pdf/PLAN.md)、[REPORT](./step-03-g1-pdf/REPORT.md)；初轮真实结果见报告 |
 | G1 PDF 下载与回读改进 | [设计](./step-03-g1-pdf/MINERU-ARTIFACTS.md)、[第二轮报告](./step-03-g1-pdf/REPORT-02.md)；原 SVM 批次恢复、52 页回读、按需裁图已验证，复盘见报告 |
 | G1 手动目录同步 | [实施方案](./step-04-g1-folder-sync/PLAN.md)、[实施报告](./step-04-g1-folder-sync/REPORT.md)；第一轮发现与更新已验证，复盘见报告 |
-| 当前 / G1 收尾 | [实施方案](./step-05-g1-file-lifecycle/PLAN.md)、[实施报告](./step-05-g1-file-lifecycle/REPORT.md)；结题验收已通过，待共同复盘 |
+| G1 收尾 | [实施方案](./step-05-g1-file-lifecycle/PLAN.md)、[实施报告](./step-05-g1-file-lifecycle/REPORT.md)；结题验收已通过，待共同复盘 |
+| G1 现状 Review | [审查报告](./G1-REVIEW-2026-12-03.md)；代码和隔离验收通过，日常开发库仍需从 0002 升到 0003 |
+| G2 阶段规划 | [五轮实施路线](./g2-retrieval-and-reading/PLAN.md)；受限回读与 MCP → 切片与词法 → 向量与 RRF → 引用问答 → Web 阅读和结题，待实施 |
 | 后续 | 根据真实结果制定 PLAN，不预先铺完整编码任务 |
 
 ## 1. 每轮推进方式
