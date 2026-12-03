@@ -1,6 +1,6 @@
 # G1 首步后端：保存 Markdown 并读回指定版本
 
-当前为本地开发版本，已通过四项真实 PostgreSQL 测试和一次 HTTP 演示，详情见 [本轮实施报告](../docs/blueprint/execution/step-02-g1/REPORT.md)。首步只做 Markdown 的文件编号、版本保存、标题/行位置及本人认证回读；PDF、后台解析任务、检索、Agent、Web 和 MCP 后续逐步实现。
+当前为本地开发版本。首步已有实际 HTTP 演示，本轮修补通过16项后端测试（含真实 PostgreSQL 与接口验证），详情见 [修补报告](../docs/blueprint/execution/step-02-g1/REPORT-02.md)。首步只做 Markdown 的文件编号、版本保存、标题/行位置及本人认证回读；PDF、后台解析任务、检索、Agent、Web 和 MCP 后续逐步实现。
 
 ## 1. 环境与配置
 
@@ -65,11 +65,17 @@ uv run --locked --env-file ../.env uvicorn noodlekb.api:create_app --factory --h
 | GET /health | 仅报告服务存活，不返回资料或路径 |
 | POST /v1/sync-markdown | 提交 relative_path，例如 guide.md，记录这次读取的内容版本 |
 | GET /v1/files | 查看已经记录的资料 |
-| GET /v1/files/{file_id}/read | 回读选定资料；可带 revision_id、line_start 和 line_end |
+| GET /v1/files/{file_id}/read | 回读选定资料；可带 revision_id、view_id、line_start 和 line_end |
 
 除健康检查外，都需要 Authorization: Bearer 加本人凭证。请在本机工具中设置请求头，不把真实凭证粘进公开文档或日志。
 
 同步没有改变的内容应复用当前版本；修改正文后保留旧内容，按旧 revision_id 仍能读回。接口目前只接受明确的一份 Markdown，不扫描整台电脑。记录下来的版本表示本次已经读取的内容，不保证尚未同步的外部修改已经被发现。
+
+revision_id 固定内容版本，view_id 固定当时的解析结构。只传 view_id 时同时读取它绑定的源版本；同时传两者必须匹配，也必须属于请求的文件。未知或不匹配视图返回404；空版本或空视图参数返回422，不能把空串当成省略。
+
+没有指定视图时，先选择该修订的当前解析规则；若只有一份旧规则结果，也兼容回读。存在多份旧结果且没有当前规则时返回409，要求明确选择。新解析规则不会覆盖旧视图，历史引用应保存并传入 view_id，以免标题结构随规则升级改变。
+
+本轮不批量重解析。更新代码后，已有资料仍可读；下次显式同步才按新规则生成需要的新视图。若已有双视图，不要直接退回早期只允许单视图的读取代码，应保留兼容读取逻辑再评估回退。
 
 ## 5. 开发检查与限制
 

@@ -17,7 +17,9 @@ from sqlalchemy.orm import Session
 from .errors import KnowledgeError
 from .models import EvidenceAnchor, FileRevision, ParsedView, SourceFile
 
-PARSE_PROFILE_HASH = hashlib.sha256(b"markdown-atx-v1;utf8-sig;fenced-code;one-based-lines").hexdigest()
+PARSE_PROFILE_HASH = hashlib.sha256(
+    b"markdown-atx-v2;utf8-sig;fenced-code;valid-backtick-info;one-based-lines"
+).hexdigest()
 MAX_MARKDOWN_BYTES = 10 * 1024 * 1024
 INTERNAL_PARTS = {".git", ".noodle", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
 
@@ -31,6 +33,9 @@ def parse_markdown(content: str, fallback_title: str) -> tuple[str, list, str]:
         if marker:
             run, tail = marker.groups()
             if fence is None:
+                # 反引号围栏的说明中不能再有反引号；否则可能只是行内代码。
+                if run[0] == "`" and "`" in tail:
+                    continue
                 fence = (run[0], len(run))
             elif run[0] == fence[0] and len(run) >= fence[1] and not tail.strip():
                 fence = None
@@ -212,8 +217,9 @@ class FileService:
                     session.flush()
                 revision = session.get(FileRevision, file.observed_revision_id) if file.observed_revision_id else None
                 changed = revision is None or revision.content_sha256 != fingerprint
+                content = None
                 if changed:
-                    self._decode(data)
+                    content = self._decode(data)
                     reference = self._save_snapshot(data, fingerprint)
                     revision = FileRevision(
                         revision_id=str(uuid4()), file_id=file.file_id, content_sha256=fingerprint,
@@ -228,14 +234,18 @@ class FileService:
                     ParsedView.parse_profile_hash == PARSE_PROFILE_HASH,
                 ))
                 if view is None:
-                    title, headings, status = parse_markdown(self._decode(data), source.stem)
+                    if content is None:
+                        content = self._decode(data)
+                    title, headings, status = parse_markdown(content, source.stem)
                     view = ParsedView(
                         view_id=str(uuid4()), revision_id=revision.revision_id,
                         parse_profile_hash=PARSE_PROFILE_HASH, title=title, headings=headings, status=status,
                     )
                     session.add(view)
                     session.flush()
-                    locators = headings or ([{"line_start": 1, "line_end": len(self._decode(data).splitlines()), "section_path": []}] if status == "PARSED" else [])
+                    locators = headings
+                    if not headings and status == "PARSED":
+                        locators = [{"line_start": 1, "line_end": len(content.splitlines()), "section_path": []}]
                     for heading in locators:
                         session.add(EvidenceAnchor(
                             anchor_id=str(uuid4()), view_id=view.view_id, revision_id=revision.revision_id,
@@ -258,15 +268,40 @@ class FileService:
                 "status": file.status, "last_sync_at": file.last_sync_at,
             } for file in session.scalars(select(SourceFile).order_by(SourceFile.path_key))]
 
-    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None) -> dict:
+    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None) -> dict:
         self._require_running()
         with Session(self.engine) as session:
             file = session.get(SourceFile, file_id)
             if file is None:
                 raise KnowledgeError("FILE_NOT_FOUND", "找不到该资料。", 404)
-            revision = session.get(FileRevision, revision_id or file.observed_revision_id)
+            if revision_id == "":
+                raise KnowledgeError("REVISION_NOT_FOUND", "必须指定有效版本，或省略版本参数。", 404)
+            view = None
+            if view_id is not None:
+                view = session.get(ParsedView, view_id) if view_id else None
+                if view is None:
+                    raise KnowledgeError("VIEW_NOT_FOUND", "找不到指定的解析结果。", 404)
+            target_revision_id = revision_id
+            if target_revision_id is None:
+                # 固定视图就同时固定源版本，不能再回退到文件的最新版本。
+                target_revision_id = view.revision_id if view is not None else file.observed_revision_id
+            if not target_revision_id:
+                raise KnowledgeError("REVISION_NOT_FOUND", "该资料尚无可读取版本。", 404)
+            revision = session.get(FileRevision, target_revision_id)
             if revision is None or revision.file_id != file_id:
+                if view is not None and revision_id is None:
+                    raise KnowledgeError("VIEW_NOT_FOUND", "该解析结果不属于指定资料。", 404)
                 raise KnowledgeError("REVISION_NOT_FOUND", "该版本不属于指定资料。", 404)
+            if view is not None and view.revision_id != revision.revision_id:
+                raise KnowledgeError("VIEW_NOT_FOUND", "该解析结果不属于指定版本。", 404)
+            if view is None:
+                views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
+                view = next((row for row in views if row.parse_profile_hash == PARSE_PROFILE_HASH), None)
+                if view is None:
+                    if len(views) != 1:
+                        raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的解析结果，请指定视图。", 409)
+                    # 兼容升级前只有一份解析结果的资料，不要求先重新解析。
+                    view = views[0]
             content = self._decode(self._snapshot_bytes(revision))
             lines = content.splitlines(keepends=True)
             if line_start is not None or line_end is not None:
@@ -275,10 +310,7 @@ class FileService:
                 if any(not isinstance(value, int) or isinstance(value, bool) for value in (start, end)) or not 1 <= start <= end <= len(lines):
                     raise KnowledgeError("INVALID_RANGE", "行范围须从1开始，并位于该版本正文内。")
                 content = "".join(lines[start - 1:end])
-            views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
-            if len(views) != 1:
-                raise KnowledgeError("VIEW_AMBIGUOUS", "该版本尚无唯一解析结果，不能猜测引用位置。", 409)
             return {
-                "file_id": file_id, "revision_id": revision.revision_id, "view_id": views[0].view_id,
-                "text": content, "content_sha256": revision.content_sha256, "headings": views[0].headings,
+                "file_id": file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
+                "text": content, "content_sha256": revision.content_sha256, "headings": view.headings,
             }

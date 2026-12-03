@@ -11,7 +11,7 @@
 | 独立 MVP 需求、架构、决策和验收蓝图 | 已建立 |
 | 本地 Git、忽略规则、协作与发布说明 | 已建立 |
 | 文档检查脚本与 CI 配置 | 已建立；远端 CI 尚未运行 |
-| Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；见 [G1 首轮报告](docs/blueprint/execution/step-02-g1/REPORT.md) |
+| Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；支持指定历史解析视图；见 [G1 修补报告](docs/blueprint/execution/step-02-g1/REPORT-02.md) |
 | PDF 解析、混合检索与引用问答 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |
@@ -61,6 +61,8 @@ git log --oneline -5
 G0 样例和准备报告已交付。当前进入 G1 第一小步：先让 Markdown 的保存与版本回读形成可运行结果，实际验证以本轮报告为准；G1 后续还包括 PDF 和后台解析任务，不能把首步完成等同于整个 G1 完成。后续按实际结果推进：G2 检索阅读及只读 MCP → G3 整理、原子与章节生成 → G4 导航图、三方及可发布 MVP。
 
 G2 提前验证三个接入对象只读兼容；G3 从不依赖模型的笔记保存/编辑开始，再接内部生成与自主整理。G0 实际结果见 [实施报告](docs/blueprint/execution/step-01-g0/REPORT.md)。G0 前最后修复见 [记录](docs/blueprint/execution/PRE-G0-FIXES-2026-12-02.md)。
+
+下一阶段的 [单份 PDF 接入方案](docs/blueprint/execution/step-03-g1-pdf/PLAN.md) 已制定，包含后台任务、页码定位及真实解析验收；当前只交付方案，PDF 尚未实施。
 
 应用第一次可试用后再考虑预览版本；MVP 验收通过后才发布 v0.1.0。当前未创建远端、未 push、未创建发布标签或 GitHub Release。
 

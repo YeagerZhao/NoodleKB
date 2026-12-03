@@ -15,22 +15,32 @@ def database(monkeypatch):
         pytest.skip("Set NOODLE_TEST_DATABASE_URL to run real PostgreSQL integration tests.")
     schema = "g1test_" + uuid4().hex
     admin = create_engine(url, connect_args={"options": "-csearch_path=public"})
-    with admin.begin() as connection:
-        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    monkeypatch.setenv("PGOPTIONS", f"-csearch_path={schema}")
-    monkeypatch.setenv("NOODLE_DATABASE_URL", url)
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    command.upgrade(config, "head")
-    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    schema_created = False
+    engine = None
     try:
+        with admin.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        schema_created = True
+        monkeypatch.setenv("PGOPTIONS", f"-csearch_path={schema}")
+        monkeypatch.setenv("NOODLE_DATABASE_URL", url)
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        command.upgrade(config, "head")
+        engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
         yield engine
     finally:
-        engine.dispose()
-        # Only this test's generated schema is removed; never the application's schema.
-        assert schema.startswith("g1test_") and len(schema) == 39
-        with admin.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-        admin.dispose()
+        try:
+            if engine is not None:
+                engine.dispose()
+        finally:
+            try:
+                if schema_created:
+                    # Only this test's generated schema is removed, including after migration failure.
+                    assert schema.startswith("g1test_") and len(schema) == 39
+                    with admin.begin() as connection:
+                        connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            finally:
+                # A failed DROP must not leave the admin connection pool open.
+                admin.dispose()
 
 
 @pytest.fixture

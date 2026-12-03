@@ -90,12 +90,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @private.get("/files/{file_id}/read")
     def read_revision(
         file_id: str,
-        revision_id: str | None = None,
+        revision_id: Annotated[str | None, Query(min_length=1)] = None,
         line_start: Annotated[int | None, Query(ge=1)] = None,
         line_end: Annotated[int | None, Query(ge=1)] = None,
+        view_id: Annotated[str | None, Query(min_length=1)] = None,
     ):
         return app.state.service.read_revision(
-            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end
+            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end, view_id=view_id
         )
 
     app.include_router(private)

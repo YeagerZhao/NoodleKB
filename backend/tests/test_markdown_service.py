@@ -55,6 +55,7 @@ def test_boundary_encoding_and_empty_input(database, roots):
             with pytest.raises(KnowledgeError) as error:
                 service.sync_markdown(name)
             assert error.value.code == code
+        assert service.list_files() == []  # Invalid UTF-8 must not leave a registered file.
         empty = service.sync_markdown("empty.md")
         assert empty["status"] == "EMPTY"
         assert service.read_revision(empty["file_id"])["text"] == ""
@@ -83,5 +84,9 @@ def test_second_instance_and_corrupt_snapshot_are_rejected(database, roots):
         with pytest.raises(KnowledgeError) as error:
             first.read_revision(saved["file_id"])
         assert error.value.code == "SNAPSHOT_CORRUPTED"
+        (data / reference).unlink()
+        with pytest.raises(KnowledgeError) as error:
+            first.read_revision(saved["file_id"])
+        assert error.value.code == "SNAPSHOT_MISSING"
     finally:
         first.stop()
