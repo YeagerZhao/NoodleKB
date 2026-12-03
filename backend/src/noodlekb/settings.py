@@ -13,8 +13,24 @@ class Settings:
     data_root: Path
     owner_key: str = field(repr=False)
     mineru_api_token: str = field(default="", repr=False)
+    embedding_api_key: str = field(default="", repr=False)
+    embedding_base_url: str = field(default="", repr=False)
+    embedding_model: str = "text-embedding-v4"
+    embedding_provider_id: str = "dashscope"
+    embedding_dimensions: int = 1024
+    embedding_allow_query_cloud: bool = False
+    chunk_mode: str = "v2"
+    tokenizer_path: Path | None = field(default=None, repr=False)
+    tokenizer_sha256: str = ""
+    default_search_mode: str = "lexical"
 
     def __post_init__(self) -> None:
+        if self.chunk_mode not in {"v2", "structured-token-v1"} or self.default_search_mode not in {"lexical", "vector", "hybrid"}:
+            raise ValueError("Unknown retrieval configuration")
+        if type(self.embedding_dimensions) is not int or self.embedding_dimensions != 1024:
+            raise ValueError("This release uses 1024-dimensional embeddings")
+        if bool(self.embedding_api_key) != bool(self.embedding_base_url):
+            raise ValueError("Embedding key and endpoint must be configured together")
         if not self.database_url.startswith("postgresql+psycopg://"):
             raise ValueError("NOODLE_DATABASE_URL 必须使用 postgresql+psycopg 连接。")
         if len(self.owner_key) < 32:
@@ -41,4 +57,14 @@ class Settings:
             data_root=Path(required("NOODLE_DATA_DIR")),
             owner_key=required("NOODLE_OWNER_KEY"),
             mineru_api_token=os.environ.get("MINERU_API_TOKEN", "").strip(),
+            embedding_api_key=os.environ.get("EMBEDDING_API_KEY", "").strip(),
+            embedding_base_url=os.environ.get("EMBEDDING_BASE_URL", "").strip(),
+            embedding_model=os.environ.get("EMBEDDING_MODEL", "text-embedding-v4").strip(),
+            embedding_provider_id=os.environ.get("EMBEDDING_PROVIDER_ID", "dashscope").strip(),
+            embedding_dimensions=int(os.environ.get("EMBEDDING_DIMENSIONS", "1024")),
+            embedding_allow_query_cloud=os.environ.get("NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD", "false").casefold() == "true",
+            chunk_mode=os.environ.get("NOODLE_CHUNK_MODE", "v2"),
+            tokenizer_path=Path(os.environ["NOODLE_TOKENIZER_PATH"]) if os.environ.get("NOODLE_TOKENIZER_PATH") else None,
+            tokenizer_sha256=os.environ.get("NOODLE_TOKENIZER_SHA256", ""),
+            default_search_mode=os.environ.get("NOODLE_DEFAULT_SEARCH_MODE", "lexical"),
         )

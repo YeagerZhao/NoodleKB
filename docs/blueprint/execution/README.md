@@ -19,9 +19,10 @@
 | G1 手动目录同步 | [实施方案](./step-04-g1-folder-sync/PLAN.md)、[实施报告](./step-04-g1-folder-sync/REPORT.md)；第一轮发现与更新已验证，复盘见报告 |
 | G1 收尾 | [实施方案](./step-05-g1-file-lifecycle/PLAN.md)、[实施报告](./step-05-g1-file-lifecycle/REPORT.md)；结题验收已通过，待共同复盘 |
 | G1 现状 Review | [审查报告](./G1-REVIEW-2026-12-03.md)；代码和隔离验收通过，日常开发库升级已在 G2 第一轮完成 |
-| G2 阶段规划 | [五轮实施路线](./g2-retrieval-and-reading/PLAN.md)；第一、二轮及六项修补已验证；[修补报告](./g2-retrieval-and-reading/ROUND-02-REPORT-02.md)、[第三轮详细计划](./g2-retrieval-and-reading/ROUND-03-PLAN.md)，第三轮尚未实施 |
+| G2 阶段规划 | [五轮实施路线](./g2-retrieval-and-reading/PLAN.md)；第一、二轮及六项修补已验证；[修补报告](./g2-retrieval-and-reading/ROUND-02-REPORT-02.md)、[第三轮详细计划](./g2-retrieval-and-reading/ROUND-03-PLAN.md)、[第三轮报告](./g2-retrieval-and-reading/ROUND-03-REPORT.md)，向量与RRF已实现并完成真实课程对照 |
 | G2 第一轮 | [实施报告](./g2-retrieval-and-reading/ROUND-01-REPORT.md)；受限回读与 MCP，真实 Codex 宿主通过，待共同复盘 |
-| 当前 / G2 第二轮 | [实施方案](./g2-retrieval-and-reading/ROUND-02-PLAN.md)、[实施报告](./g2-retrieval-and-reading/ROUND-02-REPORT.md)；切片、词法搜索及固定回读，待共同复盘 |
+| G2 第二轮 | [实施方案](./g2-retrieval-and-reading/ROUND-02-PLAN.md)、[实施报告](./g2-retrieval-and-reading/ROUND-02-REPORT.md)；切片、词法搜索及固定回读，待共同复盘 |
+| 当前 / G2 第三轮 | [实施报告](./g2-retrieval-and-reading/ROUND-03-REPORT.md)；向量、RRF、真实课程对照与宿主固定回读，待共同复盘 |
 | G2 后续问答交付 | 沿用五轮安排。第四轮将单次问答包装为共享 `ask_knowledge` 并通过真实 MCP 宿主回读引用，第五轮 Web 阅读页复用；G3 验内置 Agent 的工具选择、已有结果综合及缺证后说明/澄清，不要求自主追加阅读。第四、五轮开工按 [最新蓝图验收](../03-refactor-keep-drop-and-roadmap.md) 细化 |
 | 后续 | 根据真实结果制定 PLAN，不预先铺完整编码任务 |
 

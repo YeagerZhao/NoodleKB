@@ -10,13 +10,13 @@ from .lexical import query_expression
 from .models import ClientGrant, FileRevision, KnowledgeChunk, ParsedView, ReadClient, SourceFile
 
 
-def _current_conditions(actor, prefix, kind):
+def _current_conditions(actor, prefix, kind, profile_hash=INDEX_PROFILE_HASH):
     conditions = [
         SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None),
         SourceFile.status.in_(("PARSED", "READY")), ParsedView.status == "PARSED",
         SourceFile.indexed_view_id == ParsedView.view_id,
-        SourceFile.indexed_profile_hash == INDEX_PROFILE_HASH,
-        KnowledgeChunk.index_profile_hash == INDEX_PROFILE_HASH,
+        SourceFile.indexed_profile_hash == profile_hash,
+        KnowledgeChunk.index_profile_hash == profile_hash,
         KnowledgeChunk.revision_id == ParsedView.revision_id,
         ParsedView.revision_id == FileRevision.revision_id,
         FileRevision.file_id == SourceFile.file_id,
@@ -52,7 +52,7 @@ def _candidate_is_current(service, candidate, actor, prefix, kind):
     service._require_running()
     with Session(service.engine) as session:
         return session.scalar(_joined_query(KnowledgeChunk.chunk_id).where(
-            *_current_conditions(actor, prefix, kind),
+            *_current_conditions(actor, prefix, kind, service.index_profile.hash),
             KnowledgeChunk.chunk_id == candidate["chunk_id"],
         ).limit(1)) is not None
 
@@ -67,19 +67,47 @@ def _read_args(file_id, revision_id, view_id, locator):
 
 
 def _fragment_matches(document, locator, text):
-    if "page" in locator:
-        block = next((item for item in document["blocks"] if item["block_id"] == locator["block_id"]), None)
-        if block is None:
-            return False
-        original = block["text"]
-    else:
-        original = document["text"]
-    if "char_start" in locator:
-        original = original[locator["char_start"]:locator["char_end"]]
-    return original == text
+    try:
+        if "page" in locator:
+            blocks = {item["block_id"]: item["text"] for item in document["blocks"]}
+            if "parts" in locator:
+                if locator.get("joiner") != "\n\n" or not locator["parts"]:
+                    return False
+                pieces = []
+                for part in locator["parts"]:
+                    original = blocks[part["block_id"]]
+                    start, end = part["char_start"], part["char_end"]
+                    if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(original):
+                        return False
+                    pieces.append(original[start:end])
+                return locator["joiner"].join(pieces) == text
+            original = blocks[locator["block_id"]]
+        else:
+            original = document["text"]
+        if "char_start" in locator:
+            original = original[locator["char_start"]:locator["char_end"]]
+        return original == text
+    except (KeyError, TypeError, IndexError):
+        return False
 
 
-def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER):
+def lexical_candidates(service, query, prefix, kind, top_k, actor):
+    expression = query_expression(query)
+    if not expression:
+        return []
+    tsquery = func.to_tsquery(SIMPLE_CONFIG, literal(expression))
+    score = func.ts_rank_cd(KnowledgeChunk.lexical, tsquery).label("score")
+    with Session(service.engine) as session:
+        rows = session.execute(_joined_query(KnowledgeChunk, SourceFile, ParsedView, score).where(
+            *_current_conditions(actor, prefix, kind, service.index_profile.hash), KnowledgeChunk.lexical.op("@@")(tsquery),
+        ).order_by(score.desc(), SourceFile.path_key, KnowledgeChunk.ordinal, KnowledgeChunk.chunk_id).limit(top_k)).all()
+        return [{"chunk_id": chunk.chunk_id, "file_id": file.file_id,
+                 "revision_id": chunk.revision_id, "view_id": chunk.view_id,
+                 "text": chunk.text, "locator": chunk.locator, "section_path": chunk.section_path,
+                 "score": float(rank)} for chunk, file, view, rank in rows]
+
+
+def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False):
     """No hidden indexing, query expansion, model calls or autonomous retries."""
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
@@ -89,21 +117,36 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER):
     prefix = normalize_prefix(prefix)
     if kind is not None and kind not in {"MARKDOWN", "PDF"}:
         raise KnowledgeError("INVALID_FILTER", "kind 仅支持 MARKDOWN 或 PDF。", 422)
-    expression = query_expression(query)
-    if not expression:
-        raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
-    tsquery = func.to_tsquery(SIMPLE_CONFIG, literal(expression))
-    score = func.ts_rank_cd(KnowledgeChunk.lexical, tsquery).label("score")
-    with Session(service.engine) as session:
-        rows = session.execute(_joined_query(KnowledgeChunk, SourceFile, ParsedView, score).where(
-            *_current_conditions(actor, prefix, kind), KnowledgeChunk.lexical.op("@@")(tsquery),
-        ).order_by(score.desc(), SourceFile.path_key, KnowledgeChunk.ordinal, KnowledgeChunk.chunk_id).limit(top_k)).all()
-        candidates = [{
-            "chunk_id": chunk.chunk_id, "file_id": file.file_id,
-            "revision_id": chunk.revision_id, "view_id": chunk.view_id,
-            "text": chunk.text, "locator": chunk.locator, "section_path": chunk.section_path,
-            "score": float(rank),
-        } for chunk, file, view, rank in rows]
+    # Preserve the pre-vector contract: an omitted mode without query egress
+    # permission stays local, even after the owner chooses a semantic preference.
+    requested_mode = mode if mode is not None else (service.default_search_mode if allow_cloud else "lexical")
+    if requested_mode not in {"lexical", "vector", "hybrid"}:
+        raise KnowledgeError("INVALID_SEARCH_MODE", "mode仅支持lexical、vector或hybrid。", 422)
+    if type(allow_cloud) is not bool:
+        raise KnowledgeError("INVALID_PERMISSION", "外发许可必须为布尔值。", 422)
+    actual_mode, degraded_reason, vector_info = requested_mode, None, None
+    if requested_mode == "lexical":
+        if not query_expression(query):
+            raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
+        candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
+    else:
+        from .vector_retrieval import vector_candidates
+        try:
+            vectors, vector_info = vector_candidates(service, query, prefix, kind,
+                                                     top_k if requested_mode == "vector" else 20,
+                                                     actor, allow_cloud)
+            if requested_mode == "vector":
+                candidates = vectors
+            else:
+                from .hybrid import rrf_merge
+                candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical_candidates(service, query, prefix, kind, 20, actor), vectors, limit=top_k)]
+        except KnowledgeError as error:
+            # Explicit modes and policy/data errors never silently switch algorithms.
+            transient = {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR", "EMBEDDING_PROVIDER_HTTP_ERROR"}
+            if mode is not None or error.code not in transient:
+                raise
+            actual_mode, degraded_reason = "lexical", error.code
+            candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
     verified = []
     for candidate in candidates:
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], candidate["locator"])
@@ -127,16 +170,39 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER):
             current = session.execute(_joined_query(
                 KnowledgeChunk.chunk_id, SourceFile.relative_path, SourceFile.kind,
                 SourceFile.last_sync_at, ParsedView.title,
-            ).where(*_current_conditions(actor, prefix, kind),
+            ).where(*_current_conditions(actor, prefix, kind, service.index_profile.hash),
                     KnowledgeChunk.chunk_id.in_([item["chunk_id"] for item in verified]))).all()
         metadata = {row.chunk_id: row for row in current}
+        if vector_info is not None and vector_info.get("query_embedding_requested"):
+            from .models import ChunkEmbedding
+            client = service.embedding_client
+            if client is None or client.config.profile_hash != vector_info["profile_hash"] or not service.allow_query_cloud:
+                raise KnowledgeError("EMBEDDING_CONFIGURATION_CHANGED", "向量配置已变化，请重新查询。", 409)
+            contributing = [item["chunk_id"] for item in verified if item["chunk_id"] in metadata and
+                            (requested_mode == "vector" or item.get("route_ranks", {}).get("vector") is not None)]
+            if contributing:
+                with Session(service.engine) as session:
+                    valid_vector_ids = set(session.scalars(_joined_query(KnowledgeChunk.chunk_id).join(
+                        ChunkEmbedding, ChunkEmbedding.chunk_id == KnowledgeChunk.chunk_id,
+                    ).where(*_current_conditions(actor, prefix, kind, service.index_profile.hash),
+                            KnowledgeChunk.chunk_id.in_(contributing),
+                            ChunkEmbedding.embedding_profile_hash == vector_info["profile_hash"],
+                            SourceFile.vector_view_id == KnowledgeChunk.view_id,
+                            SourceFile.vector_profile_hash == vector_info["profile_hash"])))
+                if valid_vector_ids != set(contributing):
+                    raise KnowledgeError("EMBEDDING_CONFIGURATION_CHANGED", "向量索引已变化，请重新查询。", 409)
         matches = [candidate | {
             "relative_path": metadata[candidate["chunk_id"]].relative_path,
             "kind": metadata[candidate["chunk_id"]].kind,
             "last_sync_at": metadata[candidate["chunk_id"]].last_sync_at.isoformat(),
             "title": metadata[candidate["chunk_id"]].title,
-            "index_profile_hash": INDEX_PROFILE_HASH,
+            "index_profile_hash": service.index_profile.hash,
         } for candidate in verified if candidate["chunk_id"] in metadata]
     else:
         matches = []
-    return {"query": query, "mode": "lexical", "index_profile_hash": INDEX_PROFILE_HASH, "matches": matches}
+    result = {"query": query, "mode": actual_mode, "index_profile_hash": service.index_profile.hash,
+              "requested_mode": requested_mode, "actual_mode": actual_mode,
+              "degraded_reason": degraded_reason, "matches": matches}
+    if vector_info is not None:
+        result["vector"] = vector_info
+    return result

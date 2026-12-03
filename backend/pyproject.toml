@@ -17,10 +17,13 @@ dependencies = [
     "pypdf>=7.1,<8",
     "mcp==1.30.0",
     "jieba==0.42.1",
+    "httpx>=0.28,<0.29",
+    "pgvector>=0.4,<0.5",
+    "tokenizers>=0.22,<0.23",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.4,<9", "httpx>=0.28,<0.29"]
+dev = ["pytest>=8.4,<9"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/noodlekb"]

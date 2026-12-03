@@ -14,14 +14,10 @@ from .file_lifecycle import path_key
 from .lexical import TOKEN_PROFILE, lexical_tokens
 from .models import FileRevision, KnowledgeChunk, ParsedView, SourceFile
 
-INDEX_PROFILE = {
-    "version": "lexical-v1", "chunking": CHUNK_PROFILE,
-    "tokenizer": TOKEN_PROFILE, "max_chunk_chars": 1800,
-    "document_input": "title-section-body", "pg_config": "simple",
-}
-INDEX_PROFILE_HASH = hashlib.sha256(
-    json.dumps(INDEX_PROFILE, ensure_ascii=False, sort_keys=True).encode("utf-8")
-).hexdigest()
+from .index_profiles import IndexProfile
+
+INDEX_PROFILE = IndexProfile().definition
+INDEX_PROFILE_HASH = IndexProfile().hash
 SIMPLE_CONFIG = literal_column("'simple'::regconfig")
 
 
@@ -41,17 +37,18 @@ def prefix_filter(prefix):
     return (SourceFile.path_key == prefix) | SourceFile.path_key.startswith(prefix + "/", autoescape=True)
 
 
-def _chunk_identity(view_id, ordinal, spec):
+def _chunk_identity(view_id, ordinal, spec, profile_hash=INDEX_PROFILE_HASH):
     digest = hashlib.sha256(json.dumps(
         {"text": spec.text, "locator": spec.locator, "section_path": spec.section_path},
         ensure_ascii=False, sort_keys=True,
     ).encode("utf-8")).hexdigest()
-    return str(uuid5(NAMESPACE_URL, f"noodlekb:{view_id}:{INDEX_PROFILE_HASH}:{ordinal}:{digest}"))
+    return str(uuid5(NAMESPACE_URL, f"noodlekb:{view_id}:{profile_hash}:{ordinal}:{digest}"))
 
 
 def _publish(service, file_id, document, specs, prefix=None):
     revision_id, view_id = document["revision_id"], document["view_id"]
-    ids = [_chunk_identity(view_id, number, spec) for number, spec in enumerate(specs)]
+    profile_hash = service.index_profile.hash
+    ids = [_chunk_identity(view_id, number, spec, profile_hash) for number, spec in enumerate(specs)]
     with service.job_transaction() as session:
         file = session.get(SourceFile, file_id)
         revision = session.get(FileRevision, revision_id)
@@ -73,9 +70,9 @@ def _publish(service, file_id, document, specs, prefix=None):
         # Recheck the immutable byte snapshot, not the user's editable original.
         service._snapshot_bytes(revision)
         previous_ids = list(session.scalars(select(KnowledgeChunk.chunk_id).where(
-            KnowledgeChunk.view_id == view_id, KnowledgeChunk.index_profile_hash == INDEX_PROFILE_HASH,
+            KnowledgeChunk.view_id == view_id, KnowledgeChunk.index_profile_hash == profile_hash,
         ).order_by(KnowledgeChunk.ordinal)))
-        if (file.indexed_view_id == view_id and file.indexed_profile_hash == INDEX_PROFILE_HASH
+        if (file.indexed_view_id == view_id and file.indexed_profile_hash == profile_hash
                 and previous_ids == ids):
             return "unchanged"
         session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.view_id == view_id))
@@ -86,12 +83,13 @@ def _publish(service, file_id, document, specs, prefix=None):
             session.add(KnowledgeChunk(
                 chunk_id=chunk_id, view_id=view_id, revision_id=revision_id, ordinal=ordinal,
                 text=spec.text, locator=spec.locator, section_path=spec.section_path,
-                index_profile_hash=INDEX_PROFILE_HASH,
+                index_profile_hash=profile_hash,
                 lexical=func.to_tsvector(SIMPLE_CONFIG, literal(lexical_text)),
             ))
         # Flush before pointer publication; any error rolls back deletions and inserts too.
         session.flush()
-        file.indexed_view_id, file.indexed_profile_hash = view_id, INDEX_PROFILE_HASH
+        file.indexed_view_id, file.indexed_profile_hash = view_id, profile_hash
+        file.vector_view_id, file.vector_profile_hash = None, None
     return "indexed"
 
 
@@ -105,7 +103,7 @@ def index_documents(service, prefix=None):
         if prefix:
             query = query.where(prefix_filter(prefix))
         candidates = list(session.execute(query.order_by(SourceFile.path_key)))
-    result = {"index_profile_hash": INDEX_PROFILE_HASH, "indexed_count": 0,
+    result = {"index_profile_hash": service.index_profile.hash, "indexed_count": 0,
               "unchanged_count": 0, "skipped_count": 0, "files": [], "errors": []}
     for file_id, revision_id, kind, status, observation_error in candidates:
         if observation_error or status not in {"PARSED", "READY"} or not revision_id:
@@ -113,13 +111,17 @@ def index_documents(service, prefix=None):
             continue
         try:
             document = service.read_revision(file_id, revision_id=revision_id)
-            if kind == "MARKDOWN":
-                specs = chunk_markdown(document["text"], headings=document["headings"], max_chars=1800)
-            elif kind == "PDF":
-                specs = chunk_pdf(document, max_chars=1800)
-            else:
+            if kind not in {"MARKDOWN", "PDF"}:
                 result["skipped_count"] += 1
                 continue
+            # Fixed read responses need not include a display title. Token budget
+            # uses the actual saved view title, exactly like the embedding input.
+            with Session(service.engine) as session:
+                title = session.scalar(select(ParsedView.title).where(ParsedView.view_id == document["view_id"]))
+            if title is None:
+                raise KnowledgeError("INDEX_INPUT_CHANGED", "解析视图已变化。", 409)
+            document = document | {"title": title}
+            specs = service.index_profile.chunks(document, kind)
             outcome = _publish(service, file_id, document, specs, prefix=prefix)
             result[outcome + "_count"] += 1
             result["files"].append({"file_id": file_id, "revision_id": revision_id,

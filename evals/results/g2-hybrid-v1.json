@@ -1,0 +1,1346 @@
+{
+  "date": "2026-12-04",
+  "dataset": {
+    "visibility": "private; aggregate statistics only",
+    "sources": 6,
+    "original_pdf_documents": 2,
+    "physical_pdf_pages": 75,
+    "markdown_documents": 4,
+    "markdown_provenance": "existing derived course notes, not instructor originals",
+    "courses": 2,
+    "split_unit": "document topic family, not held-out course",
+    "dev_questions": 16,
+    "heldout_questions": 8,
+    "answerable_questions": 20,
+    "no_answer_questions": 4,
+    "necessary_fact_groups": 33,
+    "evidence_alternatives": 37,
+    "supported_alternatives": 33,
+    "parse_gap_alternatives": 4,
+    "parse_gap_question_count": 3
+  },
+  "settings": {
+    "chunk_mode": "structured-token-v1",
+    "reference_tokens": 900,
+    "overlap_reference_tokens": 135,
+    "counter_is_cloud_exact": false,
+    "model": "text-embedding-v4",
+    "dimensions": 1024,
+    "distance": "exact cosine",
+    "rrf_k": 60,
+    "per_route_candidates": 20,
+    "top_k": 5
+  },
+  "selection": {
+    "chosen_on_dev": "vector",
+    "cloud_opt_in_only": true,
+    "no_query_egress_default": "lexical",
+    "test_used_for_tuning": false
+  },
+  "comparison": [
+    {
+      "mode": "lexical-v2",
+      "split": "dev",
+      "index_profile_hash": "e62b1e8ea41baf92fbba3c2f0494ab7ac581377ff5312e9580def8681a48da20",
+      "summary": {
+        "question_count": 16,
+        "answerable_count": 14,
+        "recall_at_5": 0.5,
+        "hit_at_5": 0.5714285714285714,
+        "mrr_at_5": 0.5,
+        "all_evidence_rate": 0.42857142857142855,
+        "latency_ms": {
+          "median": 359.74904999602586,
+          "min": 238.8206000032369,
+          "max": 481.0931999963941
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-15",
+            "returned_count": 5
+          },
+          {
+            "id": "course-16",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-01",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-02",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-03",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-04",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-05",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-06",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-07",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-08",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-09",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-10",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-11",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-12",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-13",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-14",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-15",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-16",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "lexical",
+      "split": "dev",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 16,
+        "answerable_count": 14,
+        "recall_at_5": 0.5714285714285714,
+        "hit_at_5": 0.6428571428571429,
+        "mrr_at_5": 0.5714285714285714,
+        "all_evidence_rate": 0.5,
+        "latency_ms": {
+          "median": 335.1901500063832,
+          "min": 264.7681999951601,
+          "max": 510.51880000159144
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-15",
+            "returned_count": 5
+          },
+          {
+            "id": "course-16",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-01",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-02",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-03",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-04",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-05",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-06",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-07",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-08",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-09",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-10",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-11",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-12",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-13",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-14",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-15",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-16",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "vector",
+      "split": "dev",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 16,
+        "answerable_count": 14,
+        "recall_at_5": 0.8214285714285714,
+        "hit_at_5": 0.9285714285714286,
+        "mrr_at_5": 0.7345238095238096,
+        "all_evidence_rate": 0.7142857142857143,
+        "latency_ms": {
+          "median": 794.7061000013491,
+          "min": 580.8901999989757,
+          "max": 4281.1195999966
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-15",
+            "returned_count": 5
+          },
+          {
+            "id": "course-16",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-01",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.3333333333333333,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-02",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-03",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-04",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.25,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-05",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-06",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.2,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-07",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-08",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-09",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-10",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-11",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-12",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-13",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-14",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-15",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-16",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "split": "dev",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 16,
+        "answerable_count": 14,
+        "recall_at_5": 0.7142857142857143,
+        "hit_at_5": 0.7857142857142857,
+        "mrr_at_5": 0.6392857142857142,
+        "all_evidence_rate": 0.6428571428571429,
+        "latency_ms": {
+          "median": 1154.4814000008046,
+          "min": 716.8127999902936,
+          "max": 10155.065099999774
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-15",
+            "returned_count": 5
+          },
+          {
+            "id": "course-16",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-01",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.2,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-02",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-03",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.25,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-04",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-05",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-06",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-07",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-08",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-09",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-10",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-11",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-12",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-13",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-14",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-15",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-16",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "lexical",
+      "split": "heldout",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 8,
+        "answerable_count": 6,
+        "recall_at_5": 0.3888888888888889,
+        "hit_at_5": 0.6666666666666666,
+        "mrr_at_5": 0.3888888888888889,
+        "all_evidence_rate": 0.16666666666666666,
+        "latency_ms": {
+          "median": 195.10355000238633,
+          "min": 144.68729999498464,
+          "max": 1285.5334999912884
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-23",
+            "returned_count": 5
+          },
+          {
+            "id": "course-24",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-17",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-18",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-19",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-20",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.5,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-21",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 0.3333333333333333,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-22",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.3333333333333333,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-23",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-24",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "vector",
+      "split": "heldout",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 8,
+        "answerable_count": 6,
+        "recall_at_5": 0.6666666666666666,
+        "hit_at_5": 0.8333333333333334,
+        "mrr_at_5": 0.8333333333333334,
+        "all_evidence_rate": 0.5,
+        "latency_ms": {
+          "median": 965.4546000019764,
+          "min": 464.9759999883827,
+          "max": 2768.151600001147
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-23",
+            "returned_count": 5
+          },
+          {
+            "id": "course-24",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-17",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-18",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-19",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-20",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-21",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-22",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-23",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-24",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "split": "heldout",
+      "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+      "summary": {
+        "question_count": 8,
+        "answerable_count": 6,
+        "recall_at_5": 0.5555555555555556,
+        "hit_at_5": 0.8333333333333334,
+        "mrr_at_5": 0.8333333333333334,
+        "all_evidence_rate": 0.3333333333333333,
+        "latency_ms": {
+          "median": 834.1086999935214,
+          "min": 585.9485999972094,
+          "max": 8426.597400000901
+        },
+        "no_answer_candidates": [
+          {
+            "id": "course-23",
+            "returned_count": 5
+          },
+          {
+            "id": "course-24",
+            "returned_count": 5
+          }
+        ]
+      },
+      "questions": [
+        {
+          "id": "course-17",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-18",
+          "category": "synonym_cross_language",
+          "answerable": true,
+          "recall_at_5": 0.0,
+          "hit_at_5": 0,
+          "mrr_at_5": 0.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-19",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 1.0,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": true,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-20",
+          "category": "condition_distractor",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-21",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.5,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-22",
+          "category": "multi_evidence",
+          "answerable": true,
+          "recall_at_5": 0.3333333333333333,
+          "hit_at_5": 1,
+          "mrr_at_5": 1.0,
+          "all_groups_found": false,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-23",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        },
+        {
+          "id": "course-24",
+          "category": "unanswerable",
+          "answerable": false,
+          "recall_at_5": null,
+          "hit_at_5": null,
+          "mrr_at_5": null,
+          "all_groups_found": null,
+          "returned_count": 5,
+          "readback_ok": true
+        }
+      ]
+    }
+  ],
+  "interpretation_limits": [
+    "Small private sample, not a universal accuracy claim.",
+    "No-answer queries return neighbors; refusal and answer faithfulness untested.",
+    "Latency is serial search plus additional fixed read, excludes indexing; not P95 or isolated SQL timing.",
+    "Development and held-out runs crossed a diagnosed system-proxy fix; latency is descriptive only.",
+    "All parse-gap necessary facts remain in the denominator.",
+    "Full top-20 candidate traces not retained for every query; reranker gains not measured.",
+    "Private source text/questions/per-hit traces are not distributed; the repository alone cannot reproduce private course scores."
+  ],
+  "schema": "noodlekb-g2-round3-aggregate-v1",
+  "source_code_parent_commit": "87db1d0",
+  "runtime_sha256": {
+    "scripts\\evaluate_hybrid.py": "7c5131d09834b6cee2fd05944ae08b80959bd0a2bfbbc3ab91fa52a2d822119e",
+    "backend\\src\\noodlekb\\index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+    "backend\\src\\noodlekb\\chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+    "backend\\src\\noodlekb\\embeddings.py": "39ff1540f411e034f6e7b1b6f9332137074a6584c1ea0b6235035ace40d985cd",
+    "backend\\src\\noodlekb\\vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+    "backend\\src\\noodlekb\\vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+    "backend\\src\\noodlekb\\retrieval.py": "4ff12c377a097be187788ca46341815c31ab320e69290666827bf1b5ba2d6a42",
+    "backend\\src\\noodlekb\\hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1"
+  },
+  "course_dataset_fingerprint": "2e8170506727d31378143010246d3f9933f81ff2f2673e00fbb9f85a898ae9b8",
+  "document_vector_inputs": {
+    "course": 189,
+    "public_fixture": 36,
+    "total": 225
+  },
+  "public_core_regression": {
+    "fixture": "g2-lexical-v1",
+    "questions_sha256": "435ea870f512d346db1ef72936bda2b9e9bc87b453cb0beec671b8318f2cf199",
+    "mode": "vector",
+    "chunk_mode": "structured-token-v1",
+    "core_count": 5,
+    "core_hits": 5,
+    "all_groups_found": 5,
+    "readback_ok": true,
+    "query_and_fixed_read_total_elapsed_ms": 3885.4773999919416
+  },
+  "codex_host": {
+    "host": "Codex app-server",
+    "host_version": "codex-cli 0.171.0-alpha.13.2",
+    "transport": "streamable_http",
+    "passed": true,
+    "tools_discovered": true,
+    "call_count": 4,
+    "search_actual_mode": "vector",
+    "pinned_ids_match": true,
+    "text_reconstructed": true,
+    "source_hash_match": true,
+    "ungranted_read_denied": true,
+    "model_turn_count": 0,
+    "search_elapsed_ms": 833.9590999967186,
+    "search_embedding_seconds": 0.5808004999998957,
+    "fixed_read_elapsed_ms": 32.17759999097325,
+    "exact_repository_utf8_excerpt_verified": true
+  },
+  "embedding_budget": {
+    "request_count": 92,
+    "elapsed_seconds": 257.6145392999606,
+    "prompt_tokens": 40453,
+    "document_inputs": 225,
+    "usage_complete": false,
+    "cost_cny_estimate": 0.0202265,
+    "price_per_1000_tokens_cny": 0.0005,
+    "price_source": "https://help.aliyun.com/en/model-studio/text-embedding-synchronous-api",
+    "invoice": "unknown",
+    "limits": {
+      "requests": 120,
+      "document_inputs": 300,
+      "preflight_cumulative_seconds": 900,
+      "known_estimate_cny": 5
+    }
+  },
+  "mineru": {
+    "documents": 2,
+    "physical_pages": 75,
+    "ready": 2,
+    "billing": "unknown; no invoice retrieved"
+  },
+  "development_migration": {
+    "development_version": "0006_chunk_embeddings",
+    "backup_restored_before_migration": true,
+    "old_record_counts_preserved": true,
+    "old_markdown_fixed_reads": 2,
+    "existing_pdf_jobs": 0,
+    "cloud_calls": 0
+  },
+  "validation": {
+    "full_first_run": {
+      "collected": 310,
+      "passed": 304,
+      "failed": 6,
+      "skipped": 0,
+      "seconds": 198.772
+    },
+    "six_failure_delta_after_fixes": {
+      "passed": 6,
+      "seconds": 17.56
+    },
+    "new_guard_tests_unique_since_full": 8,
+    "implicit_default_and_existing_fallback_and_original_eval_guards": {
+      "passed": 7,
+      "seconds": 6.92
+    },
+    "embedding_after_proxy_change": {
+      "passed": 60,
+      "seconds": 0.3
+    },
+    "eval_after_usage_build_artifact_changes": {
+      "first": {
+        "passed": 6,
+        "failed": 1,
+        "failure_class": "test substitute missing allow_cloud"
+      },
+      "missing_argument_fixed_single_case_passed": 1
+    },
+    "independent_runtime_and_runner_review": "PASS; overlapping local test runs are not summed",
+    "original_public_regression": {
+      "questions": 20,
+      "answerable": 18,
+      "core": 5,
+      "recall_at_5": 1,
+      "hit_at_5": 1,
+      "mrr_at_5": 1
+    }
+  }
+}

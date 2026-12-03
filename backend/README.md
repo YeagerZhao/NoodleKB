@@ -1,10 +1,10 @@
-# NoodleKB 后端：资料接入、受限回读与词法搜索
+# NoodleKB 后端：资料接入、受限回读与三路检索
 
 Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT.md)。
 
 ## 1. 环境与配置
 
-后端使用 Python 3.12+。uv 用来安装项目依赖；uv.lock 记录本轮解析出的具体版本，安装时使用锁文件。PostgreSQL 先采用本机缓存的 pgvector/pgvector:pg16；当前实际环境为16.13，vector 0.8.2 只是可用，首步不启用它。
+后端使用 Python 3.12+。uv 用来安装项目依赖；uv.lock 记录本轮解析出的具体版本，安装时使用锁文件。PostgreSQL 使用 pgvector/pgvector:pg16 镜像；本机验收环境为 PostgreSQL 16.13、vector 0.8.2。G2 第三轮的 `0006_chunk_embeddings` 迁移启用 vector 扩展，保存1024维向量。
 
 先在仓库根目录把 .env.example 复制为 .env，在本机填好：
 
@@ -48,7 +48,7 @@ uv run --locked --env-file ../.env uvicorn noodlekb.api:create_app --factory --h
 
 迁移按版本创建和更新表结构。0001 创建四张资料业务表，0002 扩展文件类型及解析产物引用，并新增 pdf_parse_jobs 记录后台任务。旧 Markdown 记录获得 MARKDOWN 类型默认值，仍可按原来编号回读。
 
-上述是常规安装方式。本轮在线安装受网络影响未完整通过，实际采用锁定校验值的离线安装；当前本机独立环境已装好，临时 uv 工具保存在被忽略的 .local/tools 中。在 backend 可用以下命令复用已安装环境，不重新下载依赖：
+上述是常规安装方式。早期环境准备采用过锁定校验值的离线安装；第三轮已更新依赖锁和本机环境。临时 uv 工具保存在被忽略的 .local/tools 中。在 backend 可用以下命令复用已安装环境，不重新下载依赖：
 
 ~~~powershell
 ../.local/tools/uv.exe --cache-dir ../.local/uv-cache run --no-sync --env-file ../.env alembic upgrade head
@@ -109,7 +109,7 @@ uv run --locked --env-file ../.env pytest
 
 数据库集成测试需要 NOODLE_TEST_DATABASE_URL，指向允许创建临时测试结构的开发或测试库，不能指向正式用户库。未配置时会跳过这些测试；“跳过”不等于通过。本轮实际跑了哪些检查、是否通过，查看本轮 REPORT，本文不预写成绩。
 
-当前资料接口只供本人凭证访问，默认 PRIVATE。本地 HTTP 端口监听 127.0.0.1。
+资料默认 PRIVATE；本人可管理，独立客户端只能读取获授权的修订和解析视图。本地 HTTP 端口监听 127.0.0.1。
 
 ## 6. 手动同步整个资料目录
 
@@ -125,7 +125,7 @@ uv run --locked --env-file ../.env pytest
 
 ## 7. 只读客户端和 MCP
 
-本轮数据库版本为 `0004_read_clients`。沿用原启动命令，MCP 地址为 `http://127.0.0.1:8765/mcp/`。客户端和本人使用各自的 Bearer 凭证，客户端仅能列出和读取明确获授权的资料，管理操作需本人凭证。
+客户端表由 `0004_read_clients` 引入；当前迁移版本为 `0006_chunk_embeddings`。沿用原启动命令，MCP 地址为 `http://127.0.0.1:8765/mcp/`。客户端和本人使用各自的 Bearer 凭证，客户端仅能列出和读取明确获授权的资料，管理操作需本人凭证。
 
 | 本人管理接口 | 请求 |
 | --- | --- |
@@ -142,7 +142,7 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 
 ## G2 第二轮：建立词法索引并搜索
 
-已实现固定位置切片与PostgreSQL词法搜索。资料同步/解析成功后，由本人显式调用建索引；搜索不会自动写库或调用模型。依赖新增锁定的jieba0.42.1用于本地中文分词，排序为ts_rank_cd，不是BM25。
+已实现固定位置切片与PostgreSQL词法搜索。资料同步/解析成功后，由本人显式调用建索引；搜索不会自动建立索引，词法模式不调用模型。依赖新增锁定的jieba0.42.1用于本地中文分词，排序为ts_rank_cd，不是BM25。
 
 | 入口 | 使用方式 |
 | --- | --- |
@@ -152,7 +152,7 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 
 收到命中后，将read_args传给原read工具即可核对来源。指定修订和视图不能省略成当前版本。字符区间定义见 [本轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
 
-当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；新迁移是0005_lexical_search。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
+当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；词法索引由 `0005_lexical_search` 引入，第三轮的当前迁移为 `0006_chunk_embeddings`。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
 
 [公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测约定](../docs/blueprint/execution/g2-retrieval-and-reading/EVALUATION.md)。
 
@@ -165,3 +165,60 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 测试与公开评测共用 `checked_test_database`：只接受明确的本地测试库、`postgresql+psycopg`及无查询参数的URL，数据库名中test须为独立名称段，如 `noodlekb_test`。显式固定地址、端口及UUID测试schema；冲突的PGHOSTADDR/PGPORT和启用的PGSERVICE/PGOPTIONS在创建引擎前拒绝。迁移与HTTP测试额外连接复用同一校验配置，不再靠全局PGOPTIONS切换。运行前自行准备独立测试库，不能用日常开发库代替。
 
 切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [修补报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。
+
+
+## G2 第三轮：向量与 RRF 检索
+
+三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；本轮未引入近似索引或重排，也未生成回答。实际评测、候选选择和宿主验收见 [第三轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-REPORT.md)。
+
+### 配置向量服务
+
+在忽略的 `.env.local` 中设置 `EMBEDDING_API_KEY`、`EMBEDDING_BASE_URL`，并按 [.env.example](../.env.example) 配置模型、provider 标识及1024维输出。本轮验证模型为 `text-embedding-v4`，不代表任意兼容端点均支持它。重新启动后端时同时加载 `.env` 和 `.env.local`。
+
+两类外发分别授权：
+
+- 建文档向量：本人调用 `POST /v1/index/embeddings`，明确传 `allow_cloud=true`；仅覆盖本次固定资料和配置。PDF 的解析许可不替代这次许可。
+- 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，每次 HTTP/MCP 搜索再传 `allow_cloud=true`。这只允许发送本次搜索句，不重新发送原文。
+
+请求沿用用户已有系统代理和证书配置，保留 TLS 校验，禁止重定向；每批最多10条输入，连接及读写等待分别设为30秒，无自动重试；这不是整批总耗时保证。失败需本人检查后重新调用，已完整发布且输入与配置未变的文档向量可以复用。
+
+### 同步、切片、向量化的顺序
+
+| 操作 | 请求与结果 |
+| --- | --- |
+| 同步和解析 | 沿用 Markdown/PDF 接口，先得到固定修订与解析视图 |
+| 建切片和词法索引 | 本人向 `POST /v1/index` 传 `{}` 或 `{"prefix":"courses"}` |
+| 建文档向量 | 本人向 `POST /v1/index/embeddings` 传 `{"prefix":"courses","allow_cloud":true}`；也可省略 prefix 处理全部符合条件的资料 |
+| 搜索并核对 | HTTP/MCP `search` 返回命中，将命中的 `read_args` 原样传给读取接口或 MCP `read` |
+
+向量构建在网络返回后复核修订、解析视图、目录和完整切片集合，按一份文件完整发布。正文、解析或切片配置变化后，旧向量不再算当前索引；只移动文件、不改内容时可复用。中途失败不会把半份结果标成完成。开发库升级前先备份，迁移不等于重新解析或自动向量化用户资料。
+
+### 选择搜索模式
+
+HTTP `GET /v1/search` 和 MCP `search` 都增加 `mode`、`allow_cloud`，其他过滤参数不变。例如 MCP 可传 `{"query":"最大间隔分类器","mode":"vector","allow_cloud":true,"top_k":5}`；HTTP 把相同字段放在查询参数中。
+
+| 调用 | 行为 |
+| --- | --- |
+| 省略 mode，未允许查询外发 | 保持本地词法，兼容旧调用 |
+| 显式 `mode=vector` 或 `hybrid` | 必须满足两层查询许可；拒绝许可时零外发，临时失败也不伪装成词法成功 |
+| 省略 mode，允许查询外发 | 采用 `NOODLE_DEFAULT_SEARCH_MODE` 偏好；若选 vector/hybrid，临时服务故障可明确降级词法 |
+
+模板偏好仍为 `lexical`。确认自己语料上的效果后，可在本地把 `NOODLE_DEFAULT_SEARCH_MODE` 改为 `vector` 或 `hybrid`；RRF 不保证优于单路。响应给出 `requested_mode`、`actual_mode` 和 `degraded_reason`，不要只凭有命中判断实际用了哪种算法。
+
+向量响应的 `vector` 包含 `eligible_files`、`indexed_files`、`complete` 和 `status`。覆盖统计只针对本次授权范围内、当前配置已完成词法索引的资料，`coverage_scope` 为 `current_authorized_lexical_index`；不是整个文件夹的摄入完整率。向量尚未全量建立时返回明确的 `partial`；没有可用向量时不发送搜索句，不把空结果解释为“知识库没有答案”。
+
+### 可选的900-token结构切片
+
+开源模板保留 `NOODLE_CHUNK_MODE=v2`，无需下载 tokenizer。第三轮另实现 `structured-token-v1`：按章节、页内结构组织片段，以900个参考 token、135个重叠 token 起步，并保留原页/块或行号。MinerU V1 JSON 仍提供结构与出处，不强制下载 Markdown 或完整 ZIP。
+
+此模式需要本人下载固定版本的 [Qwen3-Embedding tokenizer.json](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/tokenizer.json)，放入忽略的本地目录，例如仓库根的 `.local/assets/qwen3-embedding-tokenizer.json`。文件 SHA-256 应为 `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`；启动时会校验，代码不会自动下载模型。
+
+从 backend 启动时，本地配置示例为：
+
+~~~dotenv
+NOODLE_CHUNK_MODE=structured-token-v1
+NOODLE_TOKENIZER_PATH="../.local/assets/qwen3-embedding-tokenizer.json"
+NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a
+~~~
+
+该 tokenizer 是公开的**参考计数器**，不是已证明与云端 `text-embedding-v4` 一致的计数器。实际服务用量另记，不能把参考计数当作账单。切换切片配置后重新调用 `/v1/index`，再明确建立文档向量；不重写历史原文和旧引用。

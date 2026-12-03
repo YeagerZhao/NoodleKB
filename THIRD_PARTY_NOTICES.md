@@ -7,6 +7,10 @@ G1 PDF 接入参考旧项目 adapters/mineru.py 的申请上传地址、轮询�
 - [MinerU v4 API](https://mineru.net/doc/docs/index_en/) 以 HTTPS 服务方式调用，解析模型和权重由服务提供方运行。
 - [jieba](https://github.com/fxsjy/jieba) 0.42.1（MIT）用于本地中文分词，由依赖锁安装；未将其源码复制进业务模块。
 - [pypdf](https://github.com/py-pdf/pypdf) 由依赖锁安装，本次版本7.2.0，用于验证 PDF 页树、页数和加密状态。
+- [pgvector Python](https://github.com/pgvector/pgvector-python) 0.4.2（MIT，已核对安装包元数据）用于 SQLAlchemy 的向量类型与编码，PostgreSQL 中的 vector 扩展仍由数据库镜像提供。
+- [Hugging Face tokenizers](https://github.com/huggingface/tokenizers/tree/v0.22.2) 0.22.2（[Apache-2.0](https://github.com/huggingface/tokenizers/blob/v0.22.2/LICENSE)）用于读取本地 tokenizer JSON，依赖由锁文件安装。
+- [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) 仓库标注 Apache-2.0。第三轮仅使用其提交 `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` 的 tokenizer.json 作为参考计数器，不运行或分发模型权重；资产由用户另行下载，不随本仓库打包。文件 SHA-256 为 `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`，不据此声称与云端 tokenizer 相同。
+- [阿里云同步 Embedding API](https://help.aliyun.com/en/model-studio/text-embedding-synchronous-api) 通过用户配置的 HTTPS 端点调用；本轮验证 `text-embedding-v4` 的1024维输出。API 服务、公开参考 tokenizer 与本项目代码分别记录，不混用许可或计费口径。
 
 [旧代码参考清单](docs/legacy-reference-manifest.json) 只记录本地定向阅读文件的相对路径、大小和哈希。原工程当时含未提交修改，远端 HEAD 不能当作相同代码版本；此记录不代表新实现已复用通过。
 

@@ -42,7 +42,7 @@ def check_unlinked_path(root: Path, relative: Path):
 
 
 class FileService:
-    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path):
+    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path, *, index_profile=None, embedding_client=None, allow_query_cloud=False, default_search_mode="lexical"):
         if engine.dialect.name != "postgresql":
             raise ValueError("G1 requires PostgreSQL")
         self.engine = engine
@@ -52,6 +52,12 @@ class FileService:
             raise KnowledgeError("INVALID_ROOT", "资料根目录不存在。")
         if self.knowledge_root.is_relative_to(self.data_root):
             raise KnowledgeError("INVALID_ROOT", "内部保存目录不能包含整个资料目录。")
+        from .index_profiles import IndexProfile
+        self.index_profile = index_profile or IndexProfile()
+        self.embedding_client = embedding_client
+        self.allow_query_cloud = allow_query_cloud
+        self.default_search_mode = default_search_mode
+        self.embedding_before_send = None
         self._guard = None
         self._write_lock = threading.Lock()
 
@@ -446,7 +452,11 @@ class FileService:
         from .retrieval import index_documents
         return index_documents(self, prefix=prefix)
 
-    def search(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER):
+    def index_embeddings(self, prefix=None, allow_cloud=False, *, actor=OWNER):
+        from .vector_index import index_embeddings
+        return index_embeddings(self, prefix=prefix, allow_cloud=allow_cloud, actor=actor)
+
+    def search(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER, mode=None, allow_cloud=False):
         """HTTP and MCP share the same filtered lexical retrieval implementation."""
         from .retrieval import search
-        return search(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor)
+        return search(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud)

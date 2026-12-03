@@ -68,7 +68,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 5. 下一步实施入口
 
-当前从 [G2 五轮路线](./execution/g2-retrieval-and-reading/PLAN.md) 和 [第一轮实施报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 继续。第二轮切片与词法基线已完成，见 [本轮报告](./execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)；第三轮先按 [详细计划](./execution/g2-retrieval-and-reading/ROUND-03-PLAN.md) 用真实课程资料对照切片/词法，再接向量与RRF，按报告研究重排；课程来源、阶段冻结和MinerU JSON/Markdown分工见 [评测约定](./execution/g2-retrieval-and-reading/EVALUATION.md)。共享问答工具、Web 对话与跨宿主复用的交付顺序见 [阶段路线与验收](./03-refactor-keep-drop-and-roadmap.md)。
+当前从 [G2 五轮路线](./execution/g2-retrieval-and-reading/PLAN.md) 和 [第一轮实施报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 继续。第二轮切片与词法基线已完成，见 [本轮报告](./execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)；第三轮已按 [详细计划](./execution/g2-retrieval-and-reading/ROUND-03-PLAN.md) 完成真实课程切片与L/V/RRF对照，见 [实施报告](./execution/g2-retrieval-and-reading/ROUND-03-REPORT.md)；下一步为第四轮引用问答，重排按失败与成本另行决定；课程来源、阶段冻结和MinerU JSON/Markdown分工见 [评测约定](./execution/g2-retrieval-and-reading/EVALUATION.md)。共享问答工具、Web 对话与跨宿主复用的交付顺序见 [阶段路线与验收](./03-refactor-keep-drop-and-roadmap.md)。
 
 新仓库根 AGENTS.md 已指向本目录，教学、最小验证和先复盘要求继续适用。旧代码路径仅表示来源，见 [旧工程参考说明](../LEGACY_REFERENCES.md)。不要把参考路径当成本仓库已有的实现。
 

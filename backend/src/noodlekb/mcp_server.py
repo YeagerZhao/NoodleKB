@@ -35,18 +35,21 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         """List files visible to this client, optionally within a library-relative prefix."""
         return await call_service(ctx, app.state.service.list_files, prefix=prefix, limit=limit, offset=offset)
 
-    @mcp.tool(annotations=read_only)
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
     async def search(
         ctx: Context, query: str, prefix: str | None = None,
         kind: str | None = None, top_k: int = 5,
+        mode: str | None = None, allow_cloud: bool = False,
     ) -> dict:
-        """Search current authorized source text using lexical retrieval.
+        """Search current authorized text using lexical, vector, or hybrid mode.
 
+        Vector/hybrid require local query egress policy plus allow_cloud=True,
+        and send only this query text to the configured embedding provider.
         kind is MARKDOWN or PDF. Each match includes fixed revision/view IDs and
         read_args for the existing read tool. This does not generate an answer.
         """
         return await call_service(ctx, app.state.service.search, query=query,
-                                  prefix=prefix, kind=kind, top_k=top_k)
+                                  prefix=prefix, kind=kind, top_k=top_k, mode=mode, allow_cloud=allow_cloud)
 
     @mcp.tool(annotations=read_only)
     async def read(

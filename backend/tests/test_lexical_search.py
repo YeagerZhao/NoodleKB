@@ -1,3 +1,4 @@
+from noodlekb import index_profiles
 """Real PostgreSQL cases for authorized lexical search and pinned evidence."""
 
 from uuid import uuid4
@@ -143,14 +144,14 @@ def test_move_reuses_chunks_and_withdrawal_or_bad_observation_excludes(lexical_s
 def test_source_change_during_build_cannot_publish_stale_chunks(lexical_service, monkeypatch):
     service, knowledge = lexical_service
     old = put(service, knowledge, "guide.md", "# SVM\nBefore build.")
-    original = indexing.chunk_markdown
+    original = index_profiles.chunk_markdown
 
     def change_during_build(*args, **kwargs):
         specs = original(*args, **kwargs)
         put(service, knowledge, "guide.md", "# SVM\nAfter build started.")
         return specs
 
-    monkeypatch.setattr(indexing, "chunk_markdown", change_during_build)
+    monkeypatch.setattr(index_profiles, "chunk_markdown", change_during_build)
     result = index_documents(service)
     assert result["errors"][0]["code"] == "INDEX_INPUT_CHANGED"
     assert search(service, "SVM")["matches"] == []
@@ -165,7 +166,7 @@ def test_same_revision_reparse_during_build_cannot_republish_old_view(lexical_se
     old = put(service, knowledge, "guide.md", "# SVM\nBytes remain identical while the parser changes.")
     with service.job_transaction() as session:
         session.get(ParsedView, old["view_id"]).parse_profile_hash = "legacy-profile"
-    original = indexing.chunk_markdown
+    original = index_profiles.chunk_markdown
     new_views = []
 
     def reparse_during_build(*args, **kwargs):
@@ -173,7 +174,7 @@ def test_same_revision_reparse_during_build_cannot_republish_old_view(lexical_se
         new_views.append(service.sync_markdown("guide.md"))
         return specs
 
-    monkeypatch.setattr(indexing, "chunk_markdown", reparse_during_build)
+    monkeypatch.setattr(index_profiles, "chunk_markdown", reparse_during_build)
     result = index_documents(service)
     assert new_views[0]["revision_id"] == old["revision_id"]
     assert new_views[0]["view_id"] != old["view_id"]
@@ -215,14 +216,17 @@ def test_interrupted_reindex_rolls_back_old_chunks_and_pointer(lexical_service, 
     before = search(service, "SVM")["matches"]
     with Session(service.engine) as session:
         profile = session.get(SourceFile, saved["file_id"]).indexed_profile_hash
-    monkeypatch.setattr(indexing, "INDEX_PROFILE_HASH", "f" * 64)
 
     def fail_tokens(value):
         raise RuntimeError("simulated interruption after deleting old view chunks")
 
-    monkeypatch.setattr(indexing, "lexical_tokens", fail_tokens)
-    with pytest.raises(RuntimeError, match="simulated interruption"):
-        index_documents(service)
+    # Attempt a new profile, then restore the active profile after the failed
+    # rebuild. The previously published projection must remain readable.
+    with monkeypatch.context() as context:
+        context.setattr(index_profiles.IndexProfile, "hash", property(lambda self: "f" * 64))
+        context.setattr(indexing, "lexical_tokens", fail_tokens)
+        with pytest.raises(RuntimeError, match="simulated interruption"):
+            index_documents(service)
     assert [hit["chunk_id"] for hit in search(service, "SVM")["matches"]] == [hit["chunk_id"] for hit in before]
     with Session(service.engine) as session:
         file = session.get(SourceFile, saved["file_id"])
@@ -341,7 +345,7 @@ def test_cross_directory_move_before_publish_rechecks_scope_and_preserves_old_in
         assert index_documents(service)["indexed_count"] == 1
     with Session(service.engine) as session:
         previous = list(session.scalars(select(KnowledgeChunk.chunk_id)))
-    original = indexing.chunk_markdown
+    original = index_profiles.chunk_markdown
 
     def move_after_chunking(*args, **kwargs):
         specs = original(*args, **kwargs)
@@ -350,7 +354,7 @@ def test_cross_directory_move_before_publish_rechecks_scope_and_preserves_old_in
         sync_folder(service)
         return specs
 
-    monkeypatch.setattr(indexing, "chunk_markdown", move_after_chunking)
+    monkeypatch.setattr(index_profiles, "chunk_markdown", move_after_chunking)
     result = index_documents(service, prefix="course/")
     assert result["indexed_count"] == result["unchanged_count"] == 0
     assert result["errors"][0]["code"] == "INDEX_SCOPE_CHANGED"

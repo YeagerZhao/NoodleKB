@@ -6,7 +6,7 @@
 
 G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固定版本回读。真实 Codex app-server 调用已通过，详情见 [第一轮实施报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。
 
-G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP 共用授权与固定回读；后续六项修补已验证，包含测试库隔离、证据故障区分与默认日志保护。最新验证范围与v2小型诊断基线见 [修补报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。[第三轮详细计划](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-PLAN.md) 已按真实课程来源更新：先用开发题比较切片和词法，再固定片段对照向量与RRF；900 tokens/15%重叠为待测候选。向量、融合与生成回答尚未实现。
+G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP 共用授权与固定回读；后续六项修补已验证，包含测试库隔离、证据故障区分与默认日志保护。最新验证范围与v2小型诊断基线见 [修补报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。第三轮已实现向量与RRF，支持HTTP/MCP显式选择策略并固定回读。真实课程开发/留出对照中纯向量优于本轮RRF；开源模板仍默认本地词法，向量需要显式外发许可和本人建索引。数据、验收与限制见 [第三轮报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-REPORT.md)。引用问答尚未实现。
 
 ## 当前已有与计划能力
 
@@ -20,7 +20,8 @@ G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP �
 | 手动目录同步 | 本地验证通过，可发现和更新 Markdown、PDF，识别明确移动，撤回已移出资料。见 [G1 收尾报告](docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md) |
 | 客户端授权与只读 MCP | 支持按文件、修订和视图授权、撤权，Codex 实际工具调用通过，其他宿主状态见 G2 第一轮报告 |
 | 切片与词法搜索 | 已验证；本人显式建立索引后，通过 HTTP/MCP search 搜索当前获授权原文并固定回读 |
-| 向量、融合与引用问答 | 规划中；重排列入后续调研，以对照结果决定是否采用 |
+| 向量与RRF | 已实现；真实课程对照及固定回读已验证，词法默认保留；未验证全课程规模 |
+| 引用问答与重排 | 问答待第四轮；重排按候选排名失败及成本决定是否引入 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、内置多轮 Agent 及轻量导航图 | 规划中 |
 | Codex / Antigravity / DSH 共用知识库、授权与恢复 | 规划中 |

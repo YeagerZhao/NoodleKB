@@ -34,6 +34,10 @@ class IndexRequest(BaseModel):
     prefix: str | None = Field(default=None, max_length=4096)
 
 
+class EmbeddingIndexRequest(IndexRequest):
+    allow_cloud: StrictBool = False
+
+
 class SyncPdfRequest(SyncMarkdownRequest):
     allow_cloud: StrictBool = False
 
@@ -75,7 +79,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = create_engine(settings.database_url, pool_pre_ping=True)
-        service = FileService(engine, settings.knowledge_root, settings.data_root)
+        from .index_profiles import IndexProfile, ReferenceTokenizer
+        from .embeddings import EmbeddingConfig, EmbeddingClient
+        tokenizer = ReferenceTokenizer(settings.tokenizer_path, settings.tokenizer_sha256) if settings.chunk_mode != "v2" else None
+        profile = IndexProfile(settings.chunk_mode, tokenizer)
+        embedding = EmbeddingClient(EmbeddingConfig(
+            settings.embedding_api_key, settings.embedding_base_url,
+            provider_id=settings.embedding_provider_id, model=settings.embedding_model,
+            dimensions=settings.embedding_dimensions, input_version="title-section-body-v1",
+            chunk_profile=profile.hash,
+        )) if settings.embedding_api_key else None
+        service = FileService(engine, settings.knowledge_root, settings.data_root,
+                              index_profile=profile, embedding_client=embedding,
+                              allow_query_cloud=settings.embedding_allow_query_cloud,
+                              default_search_mode=settings.default_search_mode)
         app.state.service = service
         app.state.access = AccessService(service, settings.owner_key)
         parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
@@ -166,6 +183,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def index_documents(body: IndexRequest):
         return app.state.service.index_documents(prefix=body.prefix)
 
+    @private.post("/index/embeddings", dependencies=[Depends(require_owner)])
+    def index_embeddings(body: EmbeddingIndexRequest):
+        return app.state.service.index_embeddings(prefix=body.prefix, allow_cloud=body.allow_cloud)
+
     @private.get("/search")
     def search(
         actor: Annotated[Actor, Depends(require_actor)],
@@ -174,9 +195,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         prefix: str | None = None,
         kind: str | None = None,
         top_k: Annotated[int, Query(ge=1, le=20)] = 5,
+        mode: str | None = None,
+        allow_cloud: bool = False,
     ):
         response.headers["Cache-Control"] = "no-store"
-        return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor)
+        return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud)
 
     @private.get("/files")
     def list_files(

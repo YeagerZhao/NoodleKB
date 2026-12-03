@@ -4,6 +4,8 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKe
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from .vector_types import PublicVector
+
 
 class Base(DeclarativeBase):
     pass
@@ -56,6 +58,10 @@ class SourceFile(Base):
         String(36), ForeignKey("parsed_views.view_id", name="fk_files_indexed_view", use_alter=True), nullable=True,
     )
     indexed_profile_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    vector_view_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("parsed_views.view_id", name="fk_files_vector_view", use_alter=True), nullable=True,
+    )
+    vector_profile_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     last_sync_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fs_identity: Mapped[str | None] = mapped_column(Text)
@@ -152,3 +158,18 @@ class KnowledgeChunk(Base):
     section_path: Mapped[list] = mapped_column(JSONB)
     index_profile_hash: Mapped[str] = mapped_column(String(64))
     lexical: Mapped[str] = mapped_column(TSVECTOR)
+
+
+class ChunkEmbedding(Base):
+    """One replaceable vector projection per existing, version-fixed chunk."""
+
+    __tablename__ = "chunk_embeddings"
+
+    chunk_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("knowledge_chunks.chunk_id", name="fk_chunk_embeddings_chunk", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    embedding_profile_hash: Mapped[str] = mapped_column(String(64))
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    embedding: Mapped[list[float]] = mapped_column(PublicVector(1024))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
