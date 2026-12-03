@@ -12,4 +12,4 @@
 - 每个改变同时维护 README 状态/命令/限制、相关文档与适用的 CHANGELOG；没有实际交付不写已支持，未知用量不记为0。
 - G1 代码和隔离验收已完成，日常开发库迁移状态见 docs/blueprint/execution/G1-REVIEW-2026-12-03.md。G2 按 execution/g2-retrieval-and-reading/PLAN.md 的五轮路线推进，每轮开工时细化当轮；MVP 发布以实际阶段验收为准。
 - 用户资料、密钥、数据库、解析缓存和私密报告不入仓。公开样例放专门 fixture 目录并记录使用权；.gitignore 不能替代暂存审阅。
-- 远端创建、首次公开、push、标签和 Release 按 docs/OPEN_SOURCE_AND_RELEASE.md 的具体步骤实施；当前开发留在本地，不自动发布到外部。
+- 远端已为 YeagerZhao/NoodleKB，用户已授权后续 Git 维护。日常改动按本轮范围审阅、检查、提交和普通 push，不强推；版本标签及 GitHub Release 另按明确发布指令和 docs/OPEN_SOURCE_AND_RELEASE.md 的条件执行。

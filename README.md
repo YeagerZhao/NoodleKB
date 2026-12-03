@@ -12,7 +12,7 @@ G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固
 | --- | --- |
 | 独立 MVP 需求、架构、决策和验收蓝图 | 已建立 |
 | 本地 Git、忽略规则、协作与发布说明 | 已建立 |
-| 文档检查脚本与 CI 配置 | 已建立；远端 CI 尚未运行 |
+| 文档检查脚本与 CI 配置 | 已建立；远端运行结果另行核对，不据配置宣称通过 |
 | Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；支持指定历史解析视图；见 [G1 修补报告](docs/blueprint/execution/step-02-g1/REPORT-02.md) |
 | 单份 PDF 持久解析任务与按页回读 | 真实课件的下载恢复、按页回读及按需保存裁图通过。范围下载优先取 V1 清单，见 [第二轮 PDF 实施报告](docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md) |
 | 手动目录同步 | 本地验证通过，可发现和更新 Markdown、PDF，识别明确移动，撤回已移出资料。见 [G1 收尾报告](docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md) |
@@ -36,13 +36,13 @@ Inbox 是可选投递缓冲，默认 PRIVATE；资料归位不自动公开。每
 
 MVP 规划提供两种 Agent 入口。只开 Web 即可用内置 LangGraph 对话问答、精读、归档或局部改笔记。外部桌面 Agent 在自己的对话中通过 MCP 调用同一知识服务。两者都能向 `ask_knowledge` 提问，取得候选回答、引用及证据缺口，再决定直接回答、补读或追问。任务检查点仅供内部恢复，外部写入进度凭业务回执查询。见 [MVP 架构图与工具契约](docs/blueprint/02-opensource-benchmark-and-architecture.md)。
 
-外部 Agent 可以直接保存带合法来源绑定的 Markdown，无需构造内部原子清单；原子元数据保留给内部/Web 的生成与阅读查询。具体契约见蓝图架构文档。
+MVP 中，外部 Agent 可显式委托同一笔记生成流程，也可直接提交带合法来源的 Markdown，无需构造内部原子清单。普通授权新建和规则内整理自动执行；修改人工笔记、扩大共享等风险操作等待确认。来源笔记跟随原文权限，不单独分享；委托任务可恢复，外部凭自己的业务回执查询结果。这些写入能力仍待 G3 实现。
 
 ## 从哪里开始
 
 - [MVP 蓝图入口](docs/blueprint/README.md)：五份主文档及当前范围。
 - [执行工作区](docs/blueprint/execution/README.md)：每步先规划和解释，交付后共同复盘。
-- [后端开发说明](backend/README.md)：G1 首步的环境、配置、迁移和启动方式，当前仍是开发入口。
+- [后端开发说明](backend/README.md)：当前后端环境、配置、迁移、HTTP 与只读 MCP 的开发入口。
 - [源码来源记录](docs/LEGACY_REFERENCES.md)：旧生成机制的参考范围，业务代码尚未移植。
 - [贡献与本地 Git](CONTRIBUTING.md)：提交粒度、README 同步要求和必要检查。
 - [开源与发布方案](docs/OPEN_SOURCE_AND_RELEASE.md)：预览版与 MVP 的发布条件。
@@ -71,7 +71,7 @@ G2 提前验证三个接入对象只读兼容；G3 从不依赖模型的笔记�
 
 [单份 PDF 接入报告](docs/blueprint/execution/step-03-g1-pdf/REPORT.md) 记录后台任务、页码定位、真实调用与质量核对结果。G1 的文件身份、版本和撤回验收见 [G1 收尾报告](docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md)。
 
-应用第一次可试用后再考虑预览版本；MVP 验收通过后才发布 v0.1.0。当前未创建远端、未 push、未创建发布标签或 GitHub Release。
+源码已公开到 [YeagerZhao/NoodleKB](https://github.com/YeagerZhao/NoodleKB)，后续持续维护。代码公开与应用版本发布分开：当前仍在开发，未发布完整 MVP。可独立试用后再考虑预览版本，MVP 验收通过后才发布 v0.1.0。
 
 ## README 的维护约定
 
