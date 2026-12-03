@@ -93,12 +93,15 @@ uv run --locked --env-file ../.env --env-file ../.env.local uvicorn noodlekb.api
 | POST /v1/sync-pdf | 提交相对路径和可选 allow_cloud，默认 false；202 返回 job_id、file_id 和 revision_id |
 | GET /v1/pdf-jobs/{job_id} | 查看状态、许可、错误码、页数及已发布的 view_id |
 | PUT /v1/pdf-jobs/{job_id}/permission | 传 allow_cloud 为 true 或 false，授权或暂停后续外发 |
-| POST /v1/pdf-jobs/{job_id}/retry | 换凭证并重启后，可手动重试上传前被认证拒绝且仍获授权的任务 |
-| GET /v1/files/{file_id}/read | PDF 可用 view_id 和 page，例如指定视图的物理第2页 |
+| POST /v1/pdf-jobs/{job_id}/retry | 已授权任务可重试上传前的认证拒绝，或以同一批次恢复失败下载。兼容持有批次号的旧版 MINERU_REJECTED 和 MINERU_RESULT_LIMIT 记录 |
+| GET /v1/files/{file_id}/read | PDF 可用 view_id 和 page，例如指定视图的物理第 2 页。返回该页的文字块与 visuals 图片引用 |
+| POST /v1/files/{file_id}/pdf-images | 本人提供 view_id 和 visual_id，取并保存一张裁图，响应为图片字节。已有裁图从本地回读 |
 
 放入资料目录的一份自建 PDF 可先用 {"relative_path":"guide.pdf"} 登记。确认可发送后，再用任务授权接口传 {"allow_cloud":true}，也可在首次登记时明确授权。重复登记复用任务，权限由独立接口修改。每次出站前检查授权，撤权无法撤回已发请求，也不会删除远端已有数据。
 
-物理页从1开始，来自已保存的解析块。高亮坐标当前保留为页级定位，PDF 使用 page，Markdown 使用行号。可核对资料体积上限为 50 MiB、页数上限为 600，解析服务的账户限制另按实际响应处理。
+物理页从 1 开始，来自已保存的解析块。PDF 使用 page，Markdown 使用行号。图像的 bbox_candidate 是仍待核验的候选坐标，以物理页为阅读依据。原件上限为 50 MiB、600 页，解析服务的账户限制按实际响应处理。
+
+读取 MinerU 结果时优先使用 HTTP Range 取得 V1 清单，兼容不支持 Range 的结果服务。裁图仅在明确请求时下载，单张上限 8 MiB。没有裁图或远端结果无法取回时，可以根据图片引用打开本地原件的对应页。按需下载与回读验证见 [第二轮 PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md)。
 
 ~~~powershell
 uv run --locked --env-file ../.env pytest

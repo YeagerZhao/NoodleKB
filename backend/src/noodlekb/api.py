@@ -8,13 +8,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .errors import KnowledgeError
 from .jobs import PdfWorker
+from .parsing import pdf_assets
 from .parsing.mineru import MinerUParser
 from .service import FileService
 from .settings import Settings
@@ -34,6 +35,12 @@ class PdfPermissionRequest(BaseModel):
     allow_cloud: StrictBool
 
 
+class PdfImageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view_id: str = Field(min_length=1, max_length=64)
+    visual_id: str = Field(min_length=1, max_length=64)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Uvicorn uses this factory; importing this module does not connect to a DB."""
     settings = settings or Settings.from_env()
@@ -43,7 +50,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings.database_url, pool_pre_ping=True)
         service = FileService(engine, settings.knowledge_root, settings.data_root)
         app.state.service = service
-        worker = PdfWorker(service, MinerUParser(settings.mineru_api_token)) if settings.mineru_api_token else None
+        parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
+        app.state.pdf_parser = parser
+        worker = PdfWorker(service, parser) if parser is not None else None
         try:
             # 迁移需要事先执行；应用只启动服务，不悄悄创建数据库表。
             service.start()
@@ -122,6 +131,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @private.get("/files")
     def list_files():
         return app.state.service.list_files()
+
+    @private.post("/files/{file_id}/pdf-images")
+    def save_pdf_image(file_id: str, body: PdfImageRequest):
+        data, media_type = pdf_assets.save_image(
+            app.state.service, app.state.pdf_parser, file_id, body.view_id, body.visual_id,
+        )
+        return Response(data, media_type=media_type, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     @private.get("/files/{file_id}/read")
     def read_revision(

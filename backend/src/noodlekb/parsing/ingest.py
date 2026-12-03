@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..errors import KnowledgeError
 from ..jobs import profile_hash
 from ..models import FileRevision, ParseJob, ParsedView, SourceFile
-from .mineru import MINERU_PROFILE
+from .mineru import KNOWN_BATCH_RETRY_CODES, MINERU_PROFILE
 from .pdf import inspect_pdf, validate_artifact
 
 MAX_PDF_BYTES = 50 * 1024 * 1024
@@ -95,14 +95,18 @@ def retry_pdf_job(service, job_id):
     with service.job_transaction() as session:
         job = _get_job(session, job_id)
         require_pdf_permission(service, job_id, session)
-        if job.status != "FAILED" or job.error_code != "MINERU_AUTH_FAILED" or job.remote_batch_id is not None:
-            raise KnowledgeError("PDF_RETRY_UNAVAILABLE", "仅能重试申请上传地址时被认证拒绝的任务。", 409)
-        job.status, job.error_code = "QUEUED", None
+        if job.status == "FAILED" and job.error_code in KNOWN_BATCH_RETRY_CODES and job.remote_batch_id:
+            job.status, job.poll_count = "POLLING", 0
+        elif job.status == "FAILED" and job.error_code == "MINERU_AUTH_FAILED" and job.remote_batch_id is None:
+            job.status = "QUEUED"
+        else:
+            raise KnowledgeError("PDF_RETRY_UNAVAILABLE", "这项任务当前不符合重试条件。", 409)
+        job.error_code = None
         job.updated_at = datetime.now(timezone.utc)
         revision = session.get(FileRevision, job.revision_id)
         source = session.get(SourceFile, revision.file_id)
         if source.observed_revision_id == job.revision_id and job.parse_profile_hash == profile_hash(MINERU_PROFILE):
-            source.status = "QUEUED"
+            source.status = job.status
         return _job_details(job, revision.file_id)
 
 
@@ -121,16 +125,7 @@ def save_pdf_artifact(service, artifact: dict) -> tuple[str, str]:
     return service._save_snapshot(data, fingerprint, ".pdf-view.json"), fingerprint
 
 
-def read_pdf(service, session, file, revision, view, page):
-    if view is None:
-        views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
-        view = next((row for row in views if row.parse_profile_hash == profile_hash(MINERU_PROFILE)), None)
-        if view is None and len(views) == 1:
-            view = views[0]
-        if view is None and views:
-            raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的 PDF 视图，请明确指定。", 409)
-    if view is None or not view.internal_output_ref or not view.output_sha256:
-        raise KnowledgeError("PDF_NOT_READY", "PDF 还没有可读取的解析结果。", 409)
+def load_pdf_artifact(service, view, job):
     path = (service.data_root / view.internal_output_ref).resolve()
     if not path.is_relative_to(service.data_root):
         raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "解析产物引用不合法。", 409)
@@ -141,18 +136,36 @@ def read_pdf(service, session, file, revision, view, page):
     if hashlib.sha256(data).hexdigest() != view.output_sha256:
         raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "解析产物与保存时的指纹不一致。", 409)
     try:
-        result = json.loads(data)
-        job = session.scalar(select(ParseJob).where(ParseJob.view_id == view.view_id).limit(1))
-        if job is None or job.revision_id != revision.revision_id:
-            raise ValueError("missing publication record")
-        artifact = validate_artifact(result, job.page_count)
+        return validate_artifact(json.loads(data), job.page_count)
     except (ValueError, KnowledgeError):
         raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "当前无法验证解析产物。", 409) from None
+
+
+def read_pdf(service, session, file, revision, view, page):
+    if view is None:
+        views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
+        view = next((row for row in views if row.parse_profile_hash == profile_hash(MINERU_PROFILE)), None)
+        if view is None and len(views) == 1:
+            view = views[0]
+        if view is None and views:
+            raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的 PDF 视图，请明确指定。", 409)
+    if view is None or not view.internal_output_ref or not view.output_sha256:
+        raise KnowledgeError("PDF_NOT_READY", "PDF 还没有可读取的解析结果。", 409)
+    job = session.scalar(select(ParseJob).where(ParseJob.view_id == view.view_id).limit(1))
+    if job is None or job.revision_id != revision.revision_id:
+        raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "缺少对应的 PDF 发布记录。", 409)
+    artifact = load_pdf_artifact(service, view, job)
     if page is not None and (type(page) is not int or not 1 <= page <= artifact["page_count"]):
         raise KnowledgeError("INVALID_RANGE", "物理页码超出原 PDF 范围。", 400)
     blocks = [block for block in artifact["blocks"] if page is None or block["page"] == page]
+    visuals = [
+        {key: value for key, value in visual.items() if key != "archive_member"}
+        | {"has_image": "archive_member" in visual}
+        for visual in artifact.get("visuals", []) if page is None or visual["page"] == page
+    ]
     return {
         "file_id": file.file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
         "content_sha256": revision.content_sha256, "text": "\n\n".join(block["text"] for block in blocks),
         "headings": artifact["headings"], "page_count": artifact["page_count"], "page": page, "blocks": blocks,
+        "visuals": visuals,
     }

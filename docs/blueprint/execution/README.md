@@ -14,7 +14,8 @@
 | G0：样例与开工准备 | [PLAN](./step-01-g0/PLAN.md)、[REPORT](./step-01-g0/REPORT.md)、[旧代码走读](./step-01-g0/LEGACY-WALKTHROUGH.md)、[三个接入对象](./step-01-g0/CLIENTS-AND-ENVIRONMENT.md)；准备已交付 |
 | 当前轮 / G1 首步：Markdown 保存与回读 | [PLAN](./step-02-g1/PLAN.md)、[REPORT](./step-02-g1/REPORT.md)、[数据库选型](./step-02-g1/DATABASE-CHOICE.md)、[代码走读与面试](./step-02-g1/CODE-WALKTHROUGH.md)；本地验证通过，首次流程复盘中 |
 | G1 首步修补：明确版本与解析视图 | [修补计划](./step-02-g1/FIX-PLAN.md)、[修补报告](./step-02-g1/REPORT-02.md)；16项后端测试通过，待本轮复盘 |
-| 当前 / G1 单份 PDF 接入 | [PLAN](./step-03-g1-pdf/PLAN.md)、[REPORT](./step-03-g1-pdf/REPORT.md)；真实验收已完成，公开样例自动流程与 SVM 页码回读通过，SVM 自动下载和公式保真未通过 |
+| G1 单份 PDF 接入 | [PLAN](./step-03-g1-pdf/PLAN.md)、[REPORT](./step-03-g1-pdf/REPORT.md)；初轮真实结果见报告 |
+| 当前 / G1 PDF 下载与回读改进 | [设计](./step-03-g1-pdf/MINERU-ARTIFACTS.md)、[第二轮报告](./step-03-g1-pdf/REPORT-02.md)；原 SVM 批次恢复、52 页回读、按需裁图已验证，待共同复盘 |
 | 后续 | 根据真实结果制定 PLAN，不预先铺完整编码任务 |
 
 ## 1. 每轮推进方式

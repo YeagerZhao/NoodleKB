@@ -174,6 +174,11 @@ class FileService:
             if destination.read_bytes() != data:
                 raise KnowledgeError("SNAPSHOT_CORRUPTED", "已有内容快照损坏，未覆盖。", 409)
             return relative
+        self._write_internal_file(destination, data)
+        return relative
+
+    @staticmethod
+    def _write_internal_file(destination: Path, data: bytes):
         # 私有内部目录由单实例写入；临时文件完整关闭后才发布，不修改用户原件。
         temporary = None
         try:
@@ -186,7 +191,6 @@ class FileService:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        return relative
 
     @contextmanager
     def job_transaction(self):

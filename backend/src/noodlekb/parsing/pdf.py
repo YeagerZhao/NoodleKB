@@ -2,6 +2,7 @@
 
 from io import BytesIO
 from math import isfinite
+from pathlib import PurePosixPath, PureWindowsPath
 
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -9,6 +10,7 @@ from pypdf.errors import PyPdfError
 from ..errors import KnowledgeError
 
 MAX_PDF_PAGES = 600
+VISUAL_TYPES = {"image", "chart", "table"}
 
 
 def inspect_pdf(data: bytes) -> int:
@@ -73,22 +75,51 @@ def _block_text(row: dict, kind: str) -> str:
     return text
 
 
-def normalize_blocks(content_list, page_count: int) -> dict:
+def safe_member(name):
+    return (
+        isinstance(name, str) and "\\" not in name and not PureWindowsPath(name).drive
+        and all(part not in {"", ".", ".."} for part in name.split("/"))
+        and all(ord(char) >= 32 and ord(char) != 127 for char in name)
+    )
+
+
+def _bbox(bbox):
+    return (
+        isinstance(bbox, list) and len(bbox) == 4
+        and all(type(point) is int or (type(point) is float and isfinite(point)) for point in bbox)
+        and bbox[0] < bbox[2] and bbox[1] < bbox[3]
+    )
+
+
+def normalize_blocks(content_list, page_count: int, *, manifest_name=None, members=()) -> dict:
     """Convert MinerU content-list v1 rows without guessing page numbers."""
     if not isinstance(content_list, list):
         raise _invalid_output()
-    blocks, headings = [], []
-    for row in content_list:
+    blocks, headings, visuals = [], [], []
+    for row_index, row in enumerate(content_list, start=1):
         if not isinstance(row, dict):
             raise _invalid_output()
         kind = _text(row.get("type")) or "text"
         text = _block_text(row, kind)
-        if not text:
+        if not text and kind not in VISUAL_TYPES:
             continue
         page_index = row.get("page_idx")
         if type(page_index) is not int or not _physical_page(page_index + 1, page_count):
-            raise KnowledgeError("PDF_PAGE_LOCATION_MISSING", "解析文字缺少有效的物理页码。", 422)
+            raise KnowledgeError("PDF_PAGE_LOCATION_MISSING", "解析内容缺少有效的物理页码。", 422)
         page = page_index + 1
+        if kind in VISUAL_TYPES:
+            caption = _text(row.get(f"{kind}_caption")) or _text(row.get("image_caption"))
+            visual = {"visual_id": f"p{page}-v{row_index}", "page": page, "type": kind, "caption": caption}
+            image_path = row.get("img_path")
+            if manifest_name and safe_member(image_path):
+                member = (PurePosixPath(manifest_name).parent / image_path).as_posix()
+                if member in members:
+                    visual["archive_member"] = member
+            if _bbox(row.get("bbox")):
+                visual["bbox_candidate"] = row["bbox"]
+            visuals.append(visual)
+        if not text:
+            continue
         block_id = f"p{page}-b{len(blocks) + 1}"
         level = row.get("text_level")
         if kind in {"title", "heading"} or (kind == "text" and type(level) is int and level > 0):
@@ -97,7 +128,9 @@ def normalize_blocks(content_list, page_count: int) -> dict:
             headings.append({"block_id": block_id, "page": page, "title": text, "level": level})
         # Cloud v4 coordinates are omitted until their basis is checked against the source page.
         blocks.append({"block_id": block_id, "page": page, "type": kind, "text": text})
-    return validate_artifact({"page_count": page_count, "blocks": blocks, "headings": headings}, page_count)
+    return validate_artifact(
+        {"page_count": page_count, "blocks": blocks, "headings": headings, "visuals": visuals}, page_count,
+    )
 
 
 def validate_artifact(result, page_count: int) -> dict:
@@ -112,8 +145,26 @@ def validate_artifact(result, page_count: int) -> dict:
         or not isinstance(result.get("headings"), list)
     ):
         raise _invalid_output()
-    if not result["blocks"]:
-        raise KnowledgeError("PDF_NO_TEXT", "解析结果没有可定位的文字。", 422)
+    visuals = result.get("visuals", [])
+    if not isinstance(visuals, list):
+        raise _invalid_output()
+    if not result["blocks"] and not visuals:
+        raise KnowledgeError("PDF_NO_TEXT", "解析结果没有可定位的内容。", 422)
+    visual_ids = set()
+    for visual in visuals:
+        if (
+            not isinstance(visual, dict)
+            or not isinstance(visual.get("visual_id"), str)
+            or not _text(visual["visual_id"]) or visual["visual_id"] in visual_ids
+            or not _physical_page(visual.get("page"), page_count)
+            or visual.get("type") not in ("image", "chart", "table")
+            or not isinstance(visual.get("caption"), str)
+            or ("archive_member" in visual and not safe_member(visual["archive_member"]))
+            or ("bbox_candidate" in visual and not _bbox(visual["bbox_candidate"]))
+        ):
+            raise _invalid_output()
+        _text(visual["caption"])
+        visual_ids.add(visual["visual_id"])
     by_id = {}
     for block in result["blocks"]:
         if (
@@ -129,11 +180,7 @@ def validate_artifact(result, page_count: int) -> dict:
         ):
             raise _invalid_output()
         bbox = block.get("bbox")
-        if bbox is not None and (
-            not isinstance(bbox, list) or len(bbox) != 4
-            or any(type(point) is not int and (type(point) is not float or not isfinite(point)) for point in bbox)
-            or not (bbox[0] < bbox[2] and bbox[1] < bbox[3])
-        ):
+        if bbox is not None and not _bbox(bbox):
             raise _invalid_output()
         by_id[block["block_id"]] = block
     heading_ids = set()

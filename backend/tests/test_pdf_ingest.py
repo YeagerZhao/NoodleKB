@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from noodlekb.api import create_app
 from noodlekb.errors import KnowledgeError
 from noodlekb.jobs import PdfWorker
-from noodlekb.models import ParseJob, ParsedView
+from noodlekb.models import EvidenceAnchor, ParseJob, ParsedView
 from noodlekb.parsing.pdf import normalize_blocks
 from noodlekb.service import FileService
 from noodlekb.settings import Settings
@@ -101,6 +101,91 @@ def test_retry_after_reservation_auth_failure(pdf_service):
     with pytest.raises(KnowledgeError) as error:
         service.retry_pdf_job(job_id)
     assert error.value.code == "PDF_RETRY_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("failure_code", ["MINERU_DOWNLOAD_RETRY", "MINERU_REJECTED", "MINERU_RESULT_LIMIT"])
+def test_download_failure_resumes_same_batch_after_restart(pdf_service, failure_code):
+    service, _, _ = pdf_service
+    job_id = service.sync_pdf("book.pdf", allow_cloud=True)["job_id"]
+
+    class UnavailableResult(FakeParser):
+        def download(self, url, page_count, policy):
+            self._call("download", policy)
+            raise KnowledgeError("MINERU_NETWORK", "Test download interruption.", 502)
+
+    offline = UnavailableResult()
+    class UnavailableStatus(FakeParser):
+        def poll(self, batch_id, job_id, policy):
+            self._call("poll", policy)
+            raise KnowledgeError("MINERU_NETWORK", "Test status interruption.", 502)
+
+    worker = PdfWorker(service, offline, max_polls=2, poll_seconds=0)
+    assert worker.run_once() and worker.run_once()
+    task = service.get_pdf_job(job_id)
+    assert (task["status"], task["error_code"]) == ("POLLING", "MINERU_DOWNLOAD_RETRY")
+    restarted = PdfWorker(service, UnavailableStatus(), max_polls=2, poll_seconds=0)
+    assert restarted.run_once() and restarted.run_once()
+    assert service.get_pdf_job(job_id)["status"] == "FAILED"
+    if failure_code != "MINERU_DOWNLOAD_RETRY":
+        with service.job_transaction() as session:
+            session.get(ParseJob, job_id).error_code = failure_code  # Old persisted task format.
+    assert service.retry_pdf_job(job_id)["status"] == "POLLING"
+    resumed = FakeParser()
+    complete(service, resumed, job_id)
+    assert resumed.calls == ["poll", "download"]
+    with Session(service.engine) as session:
+        assert session.get(ParseJob, job_id).remote_batch_id == "batch-" + job_id
+
+
+def test_visual_anchors_and_explicit_image_save(database, roots):
+    knowledge, data_root = roots
+    (knowledge / "book.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    png = b"\x89PNG\r\n\x1a\n" + b"crop"
+
+    class ImageParser(FakeParser):
+        def download(self, url, page_count, policy):
+            self._call("download", policy)
+            result = normalize_blocks([{"type": "image", "page_idx": 2, "img_path": "images/crop.png"}], page_count,
+                                      manifest_name="result_content_list.json", members={"images/crop.png"})
+            result["provider_manifest"] = {"sha256": "example"}
+            return result
+
+        def download_image(self, url, member, fingerprint, policy):
+            self._call("image", policy)
+            assert (member, fingerprint) == ("images/crop.png", "example")
+            return png
+
+    owner_key = "test-owner-" * 3
+    settings = Settings(database.url.render_as_string(hide_password=False), knowledge, data_root, owner_key)
+    parser = ImageParser()
+    auth = {"Authorization": "Bearer " + owner_key}
+    with TestClient(create_app(settings)) as client:
+        client.app.state.pdf_parser = parser
+        service = client.app.state.service
+        submission = service.sync_pdf("book.pdf", allow_cloud=True)
+        ready = complete(service, parser, submission["job_id"])
+        base = f'/v1/files/{submission["file_id"]}'
+        view_id = ready["view_id"]
+        visual = client.get(base + "/read", params={"view_id": view_id, "page": 3}, headers=auth).json()
+        assert visual["blocks"] == []
+        assert visual["visuals"] == [{"visual_id": "p3-v1", "page": 3, "type": "image", "caption": "", "has_image": True}]
+        with Session(service.engine) as session:
+            anchor = session.scalar(select(EvidenceAnchor).where(EvidenceAnchor.view_id == view_id))
+            assert anchor.locator == {"visual_id": "p3-v1", "page": 3}
+        request = {"view_id": view_id, "visual_id": "p3-v1"}
+        assert not list((data_root / "snapshots").glob("*.pdf-image"))
+        assert client.post(base + "/pdf-images", json=request).status_code == 401
+        assert client.post("/v1/files/another/pdf-images", json=request, headers=auth).status_code == 404
+        service.set_pdf_permission(ready["job_id"], False)
+        assert client.post(base + "/pdf-images", json=request, headers=auth).status_code == 403
+        assert parser.calls == ["reserve", "upload", "poll", "download"]
+        service.set_pdf_permission(ready["job_id"], True)
+        response = client.post(base + "/pdf-images", json=request, headers=auth)
+        assert response.headers["content-type"] == "image/png" and response.content == png
+        assert len(list((data_root / "snapshots").glob("*.pdf-image"))) == 1
+        service.set_pdf_permission(ready["job_id"], False)
+        assert client.post(base + "/pdf-images", json=request, headers=auth).content == png
+        assert parser.calls == ["reserve", "upload", "poll", "download", "poll", "image"]
 
 
 def test_pdf_permission_dedup_and_page_read(database, pdf_service):

@@ -1,5 +1,6 @@
 """Single-file adapter for the MinerU v4 Precision API."""
 
+import hashlib
 import http.client
 import json
 import re
@@ -8,20 +9,26 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from io import BytesIO
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from ..errors import KnowledgeError
-from .pdf import normalize_blocks
+from .pdf import normalize_blocks, safe_member
+from .zip_ranges import RangeUnsupported, ZipRangeReader
 
 API_HOST = "mineru.net"
 UPLOAD_HOSTS = {"mineru.oss-cn-shanghai.aliyuncs.com"}
 RESULT_HOSTS = {*UPLOAD_HOSTS, "cdn-mineru.openxlab.org.cn"}
 MAX_JSON_BYTES = 1024 * 1024
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_REMOTE_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_CONTENT_LIST_BYTES = 16 * 1024 * 1024
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 SOCKET_TIMEOUT = 20
 BODY_DEADLINE = 60
+DOWNLOAD_RETRY = "MINERU_DOWNLOAD_RETRY"
+# Historic jobs could fail before result transfer had a dedicated error code.
+KNOWN_BATCH_RETRY_CODES = {DOWNLOAD_RETRY, "MINERU_REJECTED", "MINERU_RESULT_LIMIT"}
 PENDING_STATES = {"waiting-file", "pending", "running", "converting"}
 
 MINERU_PROFILE = {
@@ -65,7 +72,7 @@ def _signed_target(url: str, hosts: set[str]) -> tuple[str, str]:
 
 def _request(
     method: str, host: str, path: str, policy: Callable[[], None], *, limit: int,
-    headers: dict | None = None, body: bytes | None = None,
+    headers: dict | None = None, body: bytes | None = None, check_response=None,
 ) -> bytes:
     # No redirect handler or request logging is installed. Signed URLs and provider
     # error bodies must not appear in job state or exception details.
@@ -74,14 +81,16 @@ def _request(
     try:
         connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
-        if not 200 <= response.status < 300:
+        if not 200 <= response.status < 300 and not (check_response and response.status in {412, 416}):
             if response.status == 401 and host == API_HOST:
                 raise KnowledgeError("MINERU_AUTH_FAILED", "MinerU 未接受当前凭证。", 502)
-            if 400 <= response.status < 500 and response.status != 408:
+            if 400 <= response.status < 500 and response.status not in {408, 429}:
                 raise KnowledgeError("MINERU_REJECTED", f"MinerU 拒绝请求（HTTP {response.status}）。", 502)
             if 300 <= response.status < 400:
                 raise _protocol()
             raise _transport_error(method)
+        if check_response is not None:
+            limit = check_response(response)
         if not limit:
             return b""
         deadline = time.monotonic() + BODY_DEADLINE
@@ -91,9 +100,11 @@ def _request(
                 raise _transport_error(method)
             part = response.read1(min(64 * 1024, limit + 1 - len(data)))
             if not part:
+                if getattr(response, "length", None):
+                    raise _transport_error(method)
                 return bytes(data)
             data.extend(part)
-        raise KnowledgeError("MINERU_RESULT_LIMIT", "MinerU 响应超过本步读取上限。", 502)
+        raise _result_limit()
     except (OSError, http.client.HTTPException):
         raise _transport_error(method) from None
     except (ValueError, UnicodeError):
@@ -108,30 +119,38 @@ def _transport_error(method: str) -> KnowledgeError:
     return KnowledgeError("MINERU_NETWORK", "无法完成 MinerU 请求。", 502)
 
 
-def _content_list(archive_data: bytes):
-    try:
-        with zipfile.ZipFile(BytesIO(archive_data)) as archive:
-            candidates = []
-            for member in archive.infolist():
-                path = PurePosixPath(member.filename)
-                if path.is_absolute() or PureWindowsPath(member.filename).drive or ".." in path.parts or "\\" in member.filename:
-                    raise ValueError("invalid archive path")
-                if path.name == "content_list.json" or path.name.endswith("_content_list.json"):
-                    candidates.append(member)
-            if len(candidates) != 1:
-                raise ValueError("expected one Content List V1")
-            member = candidates[0]
-            if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise ValueError("unsupported archive compression")
-            if member.file_size > MAX_CONTENT_LIST_BYTES:
-                raise KnowledgeError("MINERU_RESULT_LIMIT", "MinerU 内容清单超过读取上限。", 502)
-            with archive.open(member) as stream:
-                content = stream.read(MAX_CONTENT_LIST_BYTES + 1)
-            if len(content) > MAX_CONTENT_LIST_BYTES:
-                raise KnowledgeError("MINERU_RESULT_LIMIT", "MinerU 内容清单超过读取上限。", 502)
-            return _json(content)
-    except (ValueError, RuntimeError, NotImplementedError, OSError, zipfile.BadZipFile, zlib.error):
-        raise KnowledgeError("MINERU_ARCHIVE_INVALID", "MinerU 压缩包缺少可读取的内容清单。", 502) from None
+def _result_limit() -> KnowledgeError:
+    return KnowledgeError("MINERU_RESULT_LIMIT", "MinerU 结果超过本步读取上限。", 502)
+
+
+def _members(archive):
+    members, candidates = {}, []
+    for member in archive.infolist():
+        name = member.filename.removesuffix("/") if member.is_dir() else member.filename
+        if not safe_member(name) or member.orig_filename != member.filename:
+            raise ValueError("invalid archive path")
+        if member.is_dir():
+            continue
+        if name in members:
+            raise ValueError("duplicate archive member")
+        members[name] = member
+        if PurePosixPath(name).name == "content_list.json" or name.endswith("_content_list.json"):
+            candidates.append(member)
+    if len(candidates) != 1:
+        raise ValueError("expected one Content List V1")
+    return members, candidates[0]
+
+
+def _read_member(archive, member, limit):
+    if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError("unsupported archive compression")
+    if member.file_size > limit or member.compress_size > limit + 65536:
+        raise _result_limit()
+    with archive.open(member) as stream:
+        content = stream.read(limit + 1)
+    if len(content) != member.file_size:
+        raise ValueError("truncated archive member")
+    return content
 
 
 class MinerUParser:
@@ -202,7 +221,44 @@ class MinerUParser:
             return {"state": "done", "remote_state": state, "result_url": url}
         raise _protocol()
 
-    def download(self, result_url: str, page_count: int, policy: Callable[[], None]) -> dict:
+    def _from_result(self, result_url, policy, read):
         host, path = _signed_target(result_url, RESULT_HOSTS)
-        raw = _request("GET", host, path, policy, limit=MAX_ARCHIVE_BYTES)
-        return normalize_blocks(_content_list(raw), page_count)
+
+        def ranged(headers, validate):
+            return _request("GET", host, path, policy, limit=MAX_ARCHIVE_BYTES, headers=headers, check_response=validate)
+
+        try:
+            try:
+                with ZipRangeReader(
+                    ranged, limit=MAX_ARCHIVE_BYTES, object_limit=MAX_REMOTE_ARCHIVE_BYTES, protocol_error=_protocol,
+                    network_error=lambda: _transport_error("GET"), limit_error=_result_limit,
+                ) as reader, zipfile.ZipFile(reader) as archive:
+                    return read(archive)
+            except RangeUnsupported:
+                raw = _request("GET", host, path, policy, limit=MAX_ARCHIVE_BYTES,
+                               headers={"Accept-Encoding": "identity"})
+                with zipfile.ZipFile(BytesIO(raw)) as archive:
+                    return read(archive)
+        except (ValueError, RuntimeError, NotImplementedError, OSError, zipfile.BadZipFile, zlib.error):
+            raise KnowledgeError("MINERU_ARCHIVE_INVALID", "MinerU 压缩包缺少可读取的内容。", 502) from None
+
+    def download(self, result_url: str, page_count: int, policy: Callable[[], None]) -> dict:
+        def read(archive):
+            members, manifest = _members(archive)
+            raw = _read_member(archive, manifest, MAX_CONTENT_LIST_BYTES)
+            raw_text = raw.decode("utf-8")
+            artifact = normalize_blocks(_json(raw), page_count, manifest_name=manifest.filename, members=members)
+            artifact["provider_manifest"] = {"raw_json": raw_text, "sha256": hashlib.sha256(raw).hexdigest()}
+            return artifact
+
+        return self._from_result(result_url, policy, read)
+
+    def download_image(self, result_url, member_name, manifest_sha256, policy):
+        def read(archive):
+            members, manifest = _members(archive)
+            raw = _read_member(archive, manifest, MAX_CONTENT_LIST_BYTES)
+            if hashlib.sha256(raw).hexdigest() != manifest_sha256 or member_name not in members:
+                raise KnowledgeError("PDF_IMAGE_SOURCE_CHANGED", "原批次结果与保存时的图片引用不一致。", 409)
+            return _read_member(archive, members[member_name], MAX_IMAGE_BYTES)
+
+        return self._from_result(result_url, policy, read)

@@ -1,4 +1,6 @@
 import json
+import hashlib
+import re
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -36,14 +38,20 @@ def test_normalize_headings_and_blocks_keeps_physical_pages():
         {"type": "equation", "text": "$x^2$", "bbox": [7, 8, 9, 10], "page_idx": 1},
         {"type": "table", "table_caption": ["Measurements"], "table_body": "<table>1</table>", "page_idx": 2},
         {"type": "image", "image_caption": ["Diagram"], "page_idx": 2},
+        {"type": "chart", "img_path": "images/chart.jpg", "bbox": [1, 2, 4, 6], "page_idx": 3},
     ]
-    result = normalize_blocks(rows, 4)
+    result = normalize_blocks(rows, 4, manifest_name="result/report_content_list.json",
+                              members={"result/images/chart.jpg"})
     assert result["page_count"] == 4  # The source has a blank final page.
     assert [(block["page"], block["text"]) for block in result["blocks"]] == [
         (1, "First chapter"), (2, "$x^2$"), (3, "Measurements\n<table>1</table>"), (3, "Diagram")
     ]
     assert result["headings"] == [{"block_id": "p1-b1", "page": 1, "title": "First chapter", "level": 1}]
     assert "bbox" not in result["blocks"][1]  # Cloud coordinate basis is unverified.
+    assert result["visuals"][-1] == {
+        "visual_id": "p4-v5", "page": 4, "type": "chart", "caption": "",
+        "archive_member": "result/images/chart.jpg", "bbox_candidate": [1, 2, 4, 6],
+    }
     result["headings"][0]["page"] = 2
     with pytest.raises(KnowledgeError) as corrupt:
         validate_artifact(result, 4)
@@ -73,9 +81,20 @@ def _mock_connection(monkeypatch, responses, events):
     responses = iter(responses)
 
     class Response(BytesIO):
-        def __init__(self, status, body):
+        def __init__(self, status, body, headers=None):
             super().__init__(body)
             self.status = status
+            self.headers = headers or {}
+            self.length = self.headers.get("Content-Length")
+
+        def getheader(self, name, default=None):
+            return self.headers.get(name, default)
+
+        def read1(self, size):
+            body = super().read1(size)
+            if self.length is not None:
+                self.length -= len(body)
+            return body
 
     class Connection:
         def __init__(self, host, *, timeout):
@@ -85,7 +104,8 @@ def _mock_connection(monkeypatch, responses, events):
             events.append((method, self.host, path, body, headers))
 
         def getresponse(self):
-            return Response(*next(responses))
+            reply = next(responses)
+            return Response(*(reply(events[-1][-1]) if callable(reply) else reply))
 
         def close(self):
             pass
@@ -103,6 +123,7 @@ def test_protocol_correlation_and_policy_at_each_network_operation(monkeypatch):
             {"data_id": "job-one", "state": "done", "full_zip_url": RESULT_URL},
         ]})),
         (200, _archive()),
+        (200, _archive()),
     ], events)
     parser = mineru.MinerUParser("test-secret")
 
@@ -115,13 +136,14 @@ def test_protocol_correlation_and_policy_at_each_network_operation(monkeypatch):
     assert status["state"] == "done"
     artifact = parser.download(status["result_url"], 4, policy)
     assert artifact["blocks"][0]["page"] == 3
-    assert events[::2] == ["allowed"] * 4
-    reserve, upload, poll, download = events[1::2]
+    assert events[::2] == ["allowed"] * 5
+    reserve, upload, poll, probe, download = events[1::2]
     assert reserve[:3] == ("POST", "mineru.net", "/api/v4/file-urls/batch")
     assert json.loads(reserve[3])["files"] == [{"name": "document.pdf", "data_id": "job-one", "is_ocr": False}]
     assert upload[0] == "PUT" and upload[3] == b"fixed-snapshot"
     assert poll[:3] == ("GET", "mineru.net", "/api/v4/extract-results/batch/batch-one")
     assert download[0] == "GET"
+    assert probe[4]["Range"] == "bytes=-65536" and "Range" not in download[4]
     assert reserve[4]["Authorization"] == poll[4]["Authorization"] == "Bearer test-secret"
     assert "Authorization" not in upload[4] and "Authorization" not in download[4]
 
@@ -163,9 +185,52 @@ def test_policy_rejection_and_redirect_do_not_send_followup_requests(monkeypatch
 ])
 def test_archive_safety(monkeypatch, member, code):
     events = []
-    _mock_connection(monkeypatch, [(200, _archive(member))], events)
+    _mock_connection(monkeypatch, [(200, b""), (200, _archive(member))], events)
     if code == "MINERU_RESULT_LIMIT":
         monkeypatch.setattr(mineru, "MAX_CONTENT_LIST_BYTES", 8)
     with pytest.raises(KnowledgeError) as invalid:
         mineru.MinerUParser("test-secret").download(RESULT_URL, 4, lambda: None)
     assert invalid.value.code == code
+
+
+def test_range_reads_manifest_without_reading_unrelated_members(monkeypatch):
+    monkeypatch.setattr(mineru, "MAX_ARCHIVE_BYTES", 100_000)
+    buffer = BytesIO()
+    raw = b'[{"type":"text","text":"Indexed","page_idx":0}]'
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("report_content_list.json", raw)
+        archive.writestr("images/unused.png", b"x" * 200_000)
+    data, events, sizes = buffer.getvalue(), [], []
+    assert len(data) > mineru.MAX_ARCHIVE_BYTES
+
+    def ranged(headers):
+        limit = re.fullmatch(r"bytes=(\d*)-(\d+)", headers["Range"])
+        start = int(limit[1]) if limit[1] else max(0, len(data) - int(limit[2]))
+        end = int(limit[2]) if limit[1] else len(data) - 1
+        sizes.append(end + 1 - start)
+        assert "Authorization" not in headers
+        assert headers.get("If-Match") == (None if len(sizes) == 1 else '"fixed"')
+        return 206, data[start:end + 1], {"Content-Range": f"bytes {start}-{end}/{len(data)}", "ETag": '"fixed"'}
+
+    _mock_connection(monkeypatch, [ranged] * 8, events)
+    artifact = mineru.MinerUParser("test").download(RESULT_URL, 1, lambda: None)
+    assert artifact["provider_manifest"] == {"raw_json": raw.decode(), "sha256": hashlib.sha256(raw).hexdigest()}
+    assert len(sizes) > 1 and sum(sizes) < len(data) // 2
+
+
+def test_short_range_is_retryable_without_falling_back(monkeypatch):
+    events = []
+    _mock_connection(monkeypatch, [
+        (206, b"", {"Content-Range": "bytes 134464-199999/200000", "ETag": '"new"'}),
+    ], events)
+    with pytest.raises(KnowledgeError) as error:
+        mineru.MinerUParser("test").download(RESULT_URL, 4, lambda: None)
+    assert error.value.code == "MINERU_NETWORK" and len(events) == 1
+
+
+def test_truncated_full_fallback_is_a_retryable_transport_error(monkeypatch):
+    events = []
+    _mock_connection(monkeypatch, [(200, b""), (200, b"partial", {"Content-Length": 100})], events)
+    with pytest.raises(KnowledgeError) as error:
+        mineru.MinerUParser("test").download(RESULT_URL, 4, lambda: None)
+    assert error.value.code == "MINERU_NETWORK" and len(events) == 2

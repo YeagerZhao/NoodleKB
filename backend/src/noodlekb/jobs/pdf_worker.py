@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 
 from ..errors import KnowledgeError
 from ..models import EvidenceAnchor, FileRevision, ParseJob, ParsedView, SourceFile
-from ..parsing.mineru import MINERU_PROFILE
+from ..parsing.mineru import DOWNLOAD_RETRY, MINERU_PROFILE
 from ..parsing.pdf import validate_artifact
 
 
@@ -118,7 +118,8 @@ class PdfWorker:
                 return True, None
             if job.status != "QUEUED" and job.poll_count >= self.max_polls:
                 state = "NEEDS_REVIEW" if job.status == "UPLOADING" else "FAILED"
-                self._update(session, job, state, "MINERU_POLL_LIMIT")
+                error = DOWNLOAD_RETRY if job.error_code == DOWNLOAD_RETRY else "MINERU_POLL_LIMIT"
+                self._update(session, job, state, error)
                 return True, None
 
             work = _Work(job.job_id, job.revision_id, job.status, job.remote_batch_id, job.page_count)
@@ -196,7 +197,13 @@ class PdfWorker:
             if remote != "done":
                 raise KnowledgeError("MINERU_PROTOCOL", "无法识别解析服务状态。", 502)
             state = "POLLING"
-            parsed = self.parser.download(response["result_url"], work.page_count, permit)
+            try:
+                parsed = self.parser.download(response["result_url"], work.page_count, permit)
+            except KnowledgeError as error:
+                if error.code in {"MINERU_NETWORK", "MINERU_REJECTED"}:
+                    self._mark(work, "POLLING" if error.code == "MINERU_NETWORK" else "FAILED", DOWNLOAD_RETRY)
+                    return
+                raise
             artifact = validate_artifact(parsed, work.page_count)
         except KnowledgeError as error:
             if error.code == "SERVICE_NOT_READY":
@@ -224,6 +231,11 @@ class PdfWorker:
             job = session.get(ParseJob, work.job_id)
             if batch_id is not None:
                 job.remote_batch_id = batch_id
+            if state == "POLLING" and job.error_code == DOWNLOAD_RETRY and error in {
+                None, "MINERU_NETWORK", *_PAUSE_CODES,
+            }:
+                # A later status check failure cannot undo the completed-batch checkpoint.
+                error = DOWNLOAD_RETRY
             self._update(session, job, state, error)
 
     def _update(self, session, job: ParseJob, state: str, error: str | None = None):
@@ -274,6 +286,11 @@ class PdfWorker:
                     location = {field: block[field] for field in ("block_id", "page", "bbox") if field in block}
                     session.add(EvidenceAnchor(
                         anchor_id=str(uuid4()), view_id=view.view_id, revision_id=job.revision_id, locator=location,
+                    ))
+                for visual in artifact.get("visuals", []):
+                    session.add(EvidenceAnchor(
+                        anchor_id=str(uuid4()), view_id=view.view_id, revision_id=job.revision_id,
+                        locator={"visual_id": visual["visual_id"], "page": visual["page"]},
                     ))
             job.view_id = view.view_id
             self._update(session, job, "READY")
