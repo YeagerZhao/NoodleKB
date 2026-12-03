@@ -36,33 +36,41 @@
 
 ~~~mermaid
 flowchart TB
-    WEB["React 工作台"] --> QA["固定问答管道：一次搜索、确定性回读、一次生成"]
-    WEB --> AGENT["一个内部 LangGraph 运行时：整理与阅读单元规划/生成"]
-    HOST["Codex / Antigravity / DeepSeek Harness：各自负责规划"] --> MCP["薄 MCP 适配层"]
+    WEB["React 工作台"] <--> AGENT["内置 LangGraph：决策、观察、补读或回答"]
+    AGENT <--> CK["内部 PostgreSQL 检查点：按 run 续接"]
+    HOST["外部桌面 Agent：独立对话与决策"] <--> MCP["MCP 或必要的薄适配"]
     CLI["最小维护 CLI"] --> CORE["统一领域服务"]
-    QA --> CORE
     AGENT --> BUILD["阅读单元规划、内部知识点原子、章节组装"]
-    BUILD --> CORE
-    MCP --> CORE
+    AGENT <-->|Python 工具调用与结果| CORE
+    BUILD -->|提交候选| WRITE
+    MCP <-->|凭证与领域工具结果| CORE
     CORE --> AUTH["路径、动作、版本及外发检查"]
     AUTH --> SYNC["显式同步与资料生命周期"]
     AUTH --> WRITE["单写入者与文件操作账本"]
-    AUTH --> RETRIEVAL["词法、向量与 RRF"]
-    CORE --> JOB["单后台消费者与持久任务"]
+    AUTH --> QA["ask_knowledge：候选回答、引用、证据缺口"]
+    AUTH --> RETRIEVAL["search 与 read：范围检索、固定修订回读"]
+    QA --> RETRIEVAL
+    AUTH --> RECEIPT["status：获授权的业务回执"]
+    AUTH --> JOB["单后台消费者与持久任务"]
+    JOB -->|明确委托生成笔记| BUILD
     JOB --> PARSE["Markdown/PDF 解析、切片、索引"]
     SYNC --> DISK["原件、笔记、内部快照"]
     WRITE --> DISK
     WRITE --> PG["PostgreSQL：关系、索引、任务、操作与图谱关联表"]
+    RECEIPT --> PG
+    RETRIEVAL -->|按修订和视图回读| DISK
     PARSE --> PG
     RETRIEVAL --> PG
     PG --> GRAPH["公开笔记的 Source / Note / TopicHub 导航图"]
     GRAPH --> WEB
 ~~~
 
-- **Web 问答**走固定管道。没有模型自主二次搜索、查询改写循环或独立检索 Agent；Agentic RAG 在 MVP 后评估。
-- **Web 整理与笔记**可以按目标选择必要读取、调整计划、请求澄清或停止，使用同一套领域工具。可挂起审批，但不新增多个角色。
-- **外部宿主**读取指南后自行规划，直接调用工具。search/read/place_file/save_note 不暗中启动另一套模型规划；索引所需 Embedding 另行计量。
-- **三个接入对象**为 Codex、Antigravity、DeepSeek Harness，均使用同一 daemon 和领域服务。G0 已在旧安装包核对到 DSH MCP 客户端的 HTTP/stdio 分支；三方的首个共同候选为本机 Streamable HTTP，G2 分别做只读连接验证，尚不能称已接通。旧 HTTP Provider 是另一种接入，可作必要的薄兼容，不另外维护知识库。
+- **资料问答**由发起对话的 Agent 选择。内部工具注册表和 MCP 适配器调用同一个 Python `ask_knowledge` 服务。候选回答和证据返回原调用方，由它决定补读、追问或输出。指定页可直接 `read`，查相关资料可直接 `search`。
+- **Web 内置 Agent** 用一个 LangGraph 运行时。每一轮根据任务状态决定是否补读、追问、拟定或修订提案、等待确认。打开 Web 即可使用。模型负责决定补读和提出变更，领域服务负责权限、版本、确认与执行。
+- **外部宿主** 在自己的循环里读取指南、规划并直接调用领域工具。两条入口使用相同的原件、笔记、证据修订和访问、写入确认规则。Web 运行状态按任务保存，聊天记录由各自宿主管理；索引所需 Embedding 另行计量。
+- **实际进度**见 [G2 第一轮报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。Codex 已在本机 Streamable HTTP 上调用列表和回读，DSH 桥接库已发现工具，完整宿主运行待核对；Antigravity 实连待验。图中的共享问答和内部任务运行时属于后续交付。
+
+例如用户问“第二节的公式在什么条件下成立”，内置 Agent 从当前任务取得原件修订，外部 Agent 则用宿主已确认的资料范围。两者都可收到带原文页码的候选回答。若其中一个条件缺少依据，调用方可按引用补读后再回答。Web 如何装配上下文、选择动作、限制预算及暂停恢复，见 [LangGraph 状态图](./execution/agent-runtime-design/PLAN.md#6-状态图与停止规则)。
 - **MCP 传输**按兼容性先选一种：Streamable HTTP 共连同一后端，或 stdio 薄代理转发到同一后端。DSH 的必要适配也不复制索引或业务逻辑，不维护所有传输组合。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
 
 ## 3. 用户资料、内部原子与主流程
@@ -91,16 +99,16 @@ flowchart TB
 
 目录归位和公开共享放在同一份具体提案或批次预览中，OWNER 确认位置与共享对象/范围一次即可，不为同一项操作增加第二次重复确认。变更目标或共享范围后才需要新的确认。该确认仅适用于列明资料，不自动公开已有私人笔记、批注及内部原子。
 
-### 3.3 固定单轮问答
+### 3.3 共享问答工具与证据回读
 
 ~~~text
-问题及显式范围
+调用方传入问题及显式范围
   → 服务端解析当前 AccessContext
   → 一次混合 search：词法召回 + 向量召回 + RRF
   → 按固定规则回读命中修订、同小节和必要来源锚点
   → 一次模型生成引用草稿，或直接返回结构化缺证状态
   → 复核授权、修订、撤回和引用定位
-  → 已核验回答 / 明确缺口 / 需要刷新
+  → 返回调用方：候选回答、所依据的引用、缺口或需刷新状态
 ~~~
 
 确定性回读可以读取多个命中及其同节上下文；它由固定预算与映射执行，不由模型决定再搜什么。笔记命中后可按已有绑定补读原文锚点，越权来源不得补读。
@@ -109,7 +117,7 @@ flowchart TB
 
 首版优先验证应用层统一规范化与预分词，再交给 PG simple 配置，避免先维护中文分词扩展镜像。分词器、词典/模式及查询词的 AND/OR 规则纳入索引配置；相同处理规则不保证长文与短查询切分粒度相同。G2 用中文术语、英文标识符和长问句查看实际 token 与查询，再决定最小策略，不预填召回提升。
 
-返回内容必须区分 SOURCE/NOTE、当前/历史、笔记 FRESH/STALE。片段只是候选，引用存在不代表语义支持成立。源在最终核验前已知发生变化时，草稿标需刷新，不自主二次检索。缺证不代表系统要把问题交给多轮循环。
+返回内容必须区分 SOURCE/NOTE、当前/历史、笔记 FRESH/STALE。片段只是候选，引用存在不代表语义支持成立。源在最终核验前已知发生变化时，草稿标需刷新，不自主二次检索。调用方可据此缩小范围、补读或说明缺证。内置 Agent 展示最终回答前复核所用证据的权限与定位。外部宿主负责自己的最终表述；服务核验其实际返回的内容和引用。
 
 ### 3.4 阅读单元规划、知识点原子生成与章节组装
 
@@ -242,19 +250,25 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 | --- | --- | --- |
 | get_guide | scope/topic 可选 | 获授权目录用途、命名规则、受信 Skill、skill_sha256 与 policy_version；不返回密钥或范围外目录详情 |
 | list_files | path_prefix、layer、status、title_query、metadata_filters、cursor、limit | 正式资料分页列表；metadata_filters 白名单支持 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status；SQL/标题词法过滤，不用 Top-K 冒充列全 |
+| ask_knowledge | question、可选资料/修订及检索范围 | 成功时返回候选回答及支持要点的引用（文件、修订、视图、页/行或锚点）；缺证时说明缺口，失效时返回需刷新。复用 search/read 的授权，模型出站前另查外发政策。该次工具调用无写入副作用 |
 | search | query、path_prefix、layer、metadata_filters、top_k | 相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中一次混合检索；返回修订、定位及新鲜度，不检索内部原子正文或触发规划 |
 | read | file_id、revision_id 可选；稳定 anchor_id 或 view_id + locator；原件可按 page 回读 | 引用通过 anchor → parsed_view → source_revision 唯一回查，定位必须属于该修订；历史仍执行当前授权，不按最新解析替换旧引用 |
 | place_file | input_ref 或已登记 file_id、目标目录/名称、expected_revision、目标可见性/共享范围、idempotency_key | 新投递不覆盖发布，已登记文件仅同卷移动；PRIVATE→SHARED 必须引用 OWNER 已确认位置和范围的提案，不能用目标目录默认值自动降密；不改原件正文 |
+| generate_note（拟名） | 已授权的源文件、修订、阅读范围、目标和幂等键 | 仅在宿主明确请求生成时启动共享笔记生成任务，继承调用者权限及外发政策。返回业务回执，候选沿统一审批和写入路径发布 |
 | save_note | content（Markdown）、kind、target、expected_note_revision、idempotency_key；SOURCE_BOUND 另含 source_file_id、source_revision_id、source_scope 及可选 reading_unit_key | 保存正文并校验源绑定、范围、权限及版本；新建必须目标不存在，更新须匹配已有修订。无原子清单也可 SOURCE_BOUND；不接收外部 assembly_manifest，不二次规划；生成身份由服务记录 |
-| status | job/operation/proposal/run 的 id | 当前调用者范围内的权威状态；外部合法投递者可查自己的回执及必要错误/待确认状态，默认不获得 Inbox 内容、其他任务或私密正文；生效共享资料仅按最终授权返回引用 |
+| status | 本服务发给调用方的业务回执标识 | 返回获授权操作的待确认、完成、冲突或失败状态，以及可见产物的引用。外部接口不接受内部 run_id、thread_id 或 checkpoint 标识，不返回对话、图节点或工具观察 |
 
-MVP 不强制提供委托整理的 MCP 总入口；Web 已能使用内部整理运行。若以后提供 delegate_organize，必须显式委托并继承调用者范围，不能把它藏在 search 或 place_file 后面。
+G2 第一轮实际暴露 `list_files(prefix, limit, offset)` 与 `read(file_id, revision_id?, view_id?, line_start?, line_end?, page?)`。上表描述目标契约，后续扩展需兼容已接入的客户端。
+
+外部 `save_note` 或 `place_file` 触发确认时，服务先保存提案并返回待审业务回执。OWNER 在 Web 审阅精确的候选、基础版本与共享范围。确认后由服务继续执行，原调用者用 `status` 取结果。相同幂等键和摘要重发复用原回执，实质变化生成新提案并重新确认。
+
+MVP 在 Web 提供内置任务入口，外部宿主通过上表领域工具按自己的规划执行。若以后提供 delegate_organize，须显式委托并继承调用者范围。
 
 metadata_filters 仅接受命名字段及受限值，不能提交 SQL；指定历史修订仍按当前授权过滤。NOTE 的 source_revision_id 过滤对应 bound_source_revision_id，笔记自身修订通过 revision_id 指定。首版 MCP 只暴露笔记/原文领域能力，不暴露内部原子格式或单独的原子枚举工具。
 
 Web/内部按第3.5节查看获授权的知识点与任务元数据；正文解释读取实际笔记及原文。save_note 不要求每个外部作者实现同一生成管道，也不把客户端源声明当作忠实度或共享批准。
 
-Web 内部路由承接整理/笔记运行、提案审批、固定问答、目录列表、知识点浏览和图谱查询。审批和取消采用 OWNER 会话，不用模型文本代替批准。较长任务先返回 job_id，MCP 用 status 查询，避免工具请求一直占用连接。
+Web 内部路由承接整理/笔记运行、追加约束、提案审批、工具调用结果展示、目录列表、知识点浏览和图谱查询。Web 内置任务按运行 ID 保存任务目标、已确认的资料或笔记、源修订和证据位置、笔记基础修订、目标小节、用户约束及待确认提案。「刚才那篇第二节」能唯一定位时继续原任务；有多个候选或证据不足以确定指代时，先追问并停在确认目标之前。局部改写先生成候选，页面按基础修订展示 Diff。审批和取消由 OWNER 会话操作。Web 可按任务 ID 读取归属本人的进度。MCP 长操作只交付对应的业务回执。
 
 结构化结果统一携带 request_id、status、data/error；错误至少区分 PATH_OUT_OF_SCOPE、TARGET_EXISTS、REVISION_CONFLICT、PERMISSION_DENIED、IDEMPOTENCY_CONFLICT、CROSS_VOLUME_UNSUPPORTED、PARSE_FAILED、NEEDS_OCR、INDEX_NOT_READY。真正名称在实现时冻结，前端不能解析堆栈猜错误。
 
@@ -294,6 +308,8 @@ PREPARED 也可能已经落盘，恢复不能只扫描 FILE_APPLIED。普通目�
 MVP 以单实例互斥保证一个 daemon 负责该库写入，单消费者处理后台任务。重启确认旧实例已退出后恢复未完成任务；不实现租约过期抢占或多 Worker 接管，不把 fencing 宣称为已有能力。
 
 运行首次执行前持久化稳定 action_id 和请求摘要。模型工具、审批恢复及任务重试复用同一幂等键；同请求返回原 operation/proposal，同键不同请求拒绝。LangGraph interrupt 恢复可能重跑节点，因此审批节点只引用既有提案，领域服务读取权威审批账本后执行。[官方恢复语义](https://docs.langchain.com/oss/python/langgraph/interrupts)
+
+批准绑定具体提案和请求摘要，包含变更目标、候选内容或动作、基础修订和共享范围。待执行的提案在用户追加约束后发生实质变化时，保存为新提案，旧提案停止执行，新提案等待 OWNER 确认。应用在执行前复核当前提案、批准、权限和基础修订。Web 与外部调用共用这条规则。
 
 服务内串行和哈希复核不等于对任意外部编辑器的文件系统 CAS。严格保护人工修改时另存候选并合并，不声称任意并发不丢写；历史快照也不等于任意时点整库一键回滚。
 
@@ -358,4 +374,4 @@ PRIVATE→SHARED 是可见性变更，必须在归位提案中列明 OWNER 将�
 
 解析、建索引、检索、生成和文件提交分别计时计费。图谱、笔记或解析产物不能给自身效果自证；用 [03 阶段评测](./03-refactor-keep-drop-and-roadmap.md) 的冻结样例判断，保留负结果。
 
-TXT、DOCX、Agentic RAG、实时监听、复杂重排/近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。
+TXT、DOCX、问答工具内部的自主循环检索、实时监听、复杂重排/近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。

@@ -78,17 +78,17 @@
 
 **验证：** 同样解析/切片对比纯词法、纯向量、RRF；按格式和题型记录原文证据召回、答案支持、延迟和费用。金标锚定源修订与页段，不能随 chunk_id 改变。复杂度没有收益就不加入。
 
-## ADR-07：MVP 固定 RAG，Agentic RAG 后置
+## ADR-07：两个 Agent 共用有界的资料问答工具
 
-**选择：** Web 问答固定为一次 search、按命中元数据回读/邻域扩展、一次生成和引用核验。没有模型决定的二次搜索或检索自评循环。
+**选择**　在领域层提供 `ask_knowledge`。单次调用执行一次授权检索、确定性回读、至多一次生成与引用核验。返回候选回答、引用和缺口，内置与外部 Agent 按各自上下文决定后续动作。
 
 **理由：** 先建立可测基线，才能分清解析、召回和生成的问题。更多模型调用不自动提高证据质量；个人项目应控制解释和调试负担。
 
-**Agent 的位置：** 自主性在整理和按阅读目标拆分/补读/生成笔记中体现。其本源阅读可以依据范围补读，但不会因此启动一个全库多步问答 Agent。
+**调用方的选择**　解释资料可用 `ask_knowledge`，寻找出处可用 `search`，打开已知页段可用 `read`。调用方可以再查证，有充分依据时直接采用候选回答。这样既能分别评测检索和生成，也能观察 Agent 何时补读。
 
-**后续条件：** 出现单轮确实找不到、补查可能解决的失败题后，再独立评估 Agentic RAG。对比须保留基线正常原文回读，并报告额外耗时/费用。[官方 RAG 架构区别](https://docs.langchain.com/oss/python/deepagents/retrieval#rag-architectures)
+**后续条件：** 出现单轮确实找不到、补查可能解决的失败题后，再独立评估工具内部的自主检索循环。对比须保留基线正常原文回读，并报告额外耗时/费用。[官方 RAG 架构区别](https://docs.langchain.com/oss/python/deepagents/retrieval#rag-architectures)
 
-## ADR-08：一个 LangGraph 运行时服务整理和笔记
+## ADR-08：一个 LangGraph 运行时承接 Web 问答、整理和笔记
 
 **选择：** 用显式状态与节点承载任务目标、调用者范围、受信 Skill、观察结果、计划单元、动作身份和预算；复用普通 Python 领域函数。模型 SDK 与持久检查点使用成熟组件。
 
@@ -122,9 +122,9 @@
 
 ## ADR-11：MCP 主接口与统一领域执行
 
-**选择：** MCP 暴露指南、列表、搜索、修订回读、文件放置、笔记保存、状态等领域能力，接入对象为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
+**选择：** MCP 暴露指南、列表、搜索、修订回读、资料问答、文件放置、笔记保存和业务回执查询，接入对象为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
 
-**理由：** 跨桌面宿主的工具描述与结构化调用更一致。协议不替代宿主规划，也不自动共享数据库、权限或聊天记忆。[MCP 架构](https://modelcontextprotocol.io/docs/learn/architecture)
+**理由：** 跨桌面宿主的工具描述与结构化调用更一致。协议不替代宿主规划，也不自动共享数据库、权限或聊天记忆。检查点归内部运行时，外部 `status` 只查询调用者获授权的业务结果。[MCP 架构](https://modelcontextprotocol.io/docs/learn/architecture)
 
 **公共接口取舍：** 外部 save_note 接收 Markdown 及合法来源绑定，内部生成器自行处理原子和组装清单，两者共用领域保存校验。首版不提供独立 list_note_units MCP 工具；原子元数据保留内部/Web 查询，减少宿主对内部生成结构的依赖。
 

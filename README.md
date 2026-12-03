@@ -19,10 +19,10 @@ G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固
 | 客户端授权与只读 MCP | 支持按文件、修订和视图授权、撤权，Codex 实际工具调用通过，其他宿主状态见 G2 第一轮报告 |
 | 混合检索与引用问答 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
-| Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |
+| Web 原文—笔记阅读、内置多轮 Agent 及轻量导航图 | 规划中 |
 | Codex / Antigravity / DSH 共用知识库、授权与恢复 | 规划中 |
 
-TXT、Word/DOCX、Agentic RAG、实时监听、复杂重排和多 Worker 不属于首版。轻量图谱属于 MVP，但只从共享笔记生成 Source、Note、TopicHub 及源自、主题、显式双链关系。
+TXT、Word/DOCX、工具内部自主循环检索、实时监听、复杂重排和多 Worker 不属于首版。轻量图谱属于 MVP，但只从共享笔记生成 Source、Note、TopicHub 及源自、主题、显式双链关系。
 
 ## 产品主线
 
@@ -33,6 +33,8 @@ Web / MCP ────────────── 共用一个本地领域服
 ~~~
 
 Inbox 是可选投递缓冲，默认 PRIVATE；资料归位不自动公开。每份原文可对应多篇笔记，原子单元保存在内部，最终章节保存为 Markdown。
+
+MVP 规划提供两种 Agent 入口。只开 Web 即可用内置 LangGraph 对话问答、精读、归档或局部改笔记。外部桌面 Agent 在自己的对话中通过 MCP 调用同一知识服务。两者都能向 `ask_knowledge` 提问，取得候选回答、引用及证据缺口，再决定直接回答、补读或追问。任务检查点仅供内部恢复，外部写入进度凭业务回执查询。见 [MVP 架构图与工具契约](docs/blueprint/02-opensource-benchmark-and-architecture.md)。
 
 外部 Agent 可以直接保存带合法来源绑定的 Markdown，无需构造内部原子清单；原子元数据保留给内部/Web 的生成与阅读查询。具体契约见蓝图架构文档。
 

@@ -1,6 +1,6 @@
 # NoodleKB：MVP 独立重构蓝图
 
-日期：2026-12-02。状态：完整设计文档待实施，产品功能与效果尚未验收。
+2026-12-03。G1 资料接入及 G2 第一轮受限回读已有验收记录。下文描述最终 MVP，后续阶段以各轮报告为准。
 
 本目录是新仓库的实施蓝图，最初择取旧工程的独立设计文稿；旧原稿、业务数据和源码保持原位。当前已按 Review 收敛原子持久化、编辑追踪及外部保存契约，技术栈和 MVP 功能边界不变，见 [本轮记录](./execution/design-refinement-2026-12-02/REPORT.md)。
 
@@ -32,8 +32,8 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 | 原子笔记 | 完整单知识点单元保存在内部，可独立生成/校验/重试；多个单元组装为章节 Markdown |
 | 元数据 | 笔记支持范围与状态过滤；内部/Web 可查原子元数据及生成修订的有序清单，不另做原子 MCP 工具 |
 | 外部笔记 | 直接保存 Markdown，可合法绑定单源修订；不要求内部原子清单，不进行二次规划 |
-| 问答 | 固定单轮混合检索、确定性原文回读、一次回答与引用核验；Agentic RAG 在 MVP 后考虑 |
-| Agent | 自主性用于整理和按阅读目标拆分/补读/生成，显式循环与领域工具分离 |
+| 资料问答 | 内置与外部 Agent 均可选用 `ask_knowledge`，接收候选回答、证据引用和缺口，再决定补读或作答 |
+| Agent | Web 用 LangGraph 管理问答、阅读和整理任务及私有检查点。外部宿主管理自己的循环，通过 MCP 调用领域工具及查询自己的操作回执 |
 | 图谱 | MVP 必交付轻量导航图：Source/Note/TopicHub；源自/主题/显式双链，PG 普通表可重建 |
 | 公开范围 | 图默认仅 SHARED 笔记及公开端点；private 可按授权检索，但不自动进入此图 |
 | 多宿主 | Codex、Antigravity、DeepSeek Harness；MCP 为主，必要薄适配共用同一 daemon，不二次规划 |
@@ -66,17 +66,17 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 5. 下一步实施入口
 
-实施计划单独放在 [execution/](./execution/README.md)，不增加第06份主文档。[独立仓库建立](./execution/step-00-repository-bootstrap/REPORT.md) 已交付，本轮 [设计收敛](./execution/design-refinement-2026-12-02/REPORT.md) 后先共同复盘；[Step 01 / G0](./execution/step-01-g0/REPORT.md) 已完成本轮准备，待共同复盘。其他阶段每步结束后再细化。
+当前从 [G2 五轮路线](./execution/g2-retrieval-and-reading/PLAN.md) 和 [第一轮实施报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 继续。下一轮建立可回读切片与词法基线。共享问答工具、Web 对话与跨宿主复用的交付顺序见 [阶段路线与验收](./03-refactor-keep-drop-and-roadmap.md)。
 
 新仓库根 AGENTS.md 已指向本目录，教学、最小验证和先复盘要求继续适用。旧代码路径仅表示来源，见 [旧工程参考说明](../LEGACY_REFERENCES.md)。不要把参考路径当成本仓库已有的实现。
 
 可交给 Antigravity 的启动口径：
 
-> 以本目录为新的 MVP 蓝图，从 execution 当前 PLAN 开始。在独立新仓库小步提交，旧工程只读参考。按一原文多篇章节笔记、内部原子组装、共享元数据和三节点三关系图实施。固定单轮 RAG，Agentic RAG 后置；不迁移旧知识库、不复制整套旧存储或 Concept 流程。每轮先解释选择与执行路径，交付实际验证和可读记录，同时维护 README，先与用户复盘并补问答，再制定下一步。
+> 以本目录为新的 MVP 蓝图，从 execution 当前 PLAN 开始。在独立新仓库小步提交，旧工程只读参考。按一原文多篇章节笔记、内部原子组装、共享元数据和三节点三关系图实施。两个 Agent 自行选择共享问答工具，工具单次执行有界；不迁移旧知识库、不复制整套旧存储或 Concept 流程。每轮先解释选择与执行路径，交付实际验证和可读记录，同时维护 README，先与用户复盘并补问答，再制定下一步。
 
 ## 6. 当前事实与证据入口
 
-G0 准备已交付，G1 第一轮已建立独立开发数据库与 Markdown 版本服务；实际验证和限制见 [本轮报告](./execution/step-02-g1/REPORT.md)。尚未运行模型生成、实现产品 PDF 解析管道或执行真实宿主联调。所有产品效果指标待对应阶段报告产生，旧四份 PDF 的历史成绩不移作新系统结果。
+G1 已验证 Markdown/PDF 接入、历史回读、目录同步、移动及撤回。G2 第一轮已验证受限 HTTP/MCP 读取和真实 Codex 调用。DSH 已发现工具，完整宿主运行待核对；Antigravity 实连待验。共享问答工具、Web LangGraph、笔记写入和导航图仍为规划。见 [G2 第一轮实测](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 和 [目标架构图](./02-opensource-benchmark-and-architecture.md)。
 
 仓库建立见 [首次实施报告](./execution/step-00-repository-bootstrap/REPORT.md)，本轮修改见 [设计收敛报告](./execution/design-refinement-2026-12-02/REPORT.md)，公开维护与版本安排见 [发布方案](../OPEN_SOURCE_AND_RELEASE.md)。当前检查以对应版本脚本实际输出为准，不复用旧文稿交付时的计数。
 
