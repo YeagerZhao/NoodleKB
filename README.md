@@ -4,6 +4,8 @@
 
 **G1 资料接入底座已通过验收。** Markdown 支持历史回读，PDF 可在后台解析，手动目录同步支持明确的移动和撤回。真实 MinerU 验收已用原 SVM 批次完成下载失败恢复、52 页回读和一张无图注裁图的按需保存。公式保真仍有缺口。
 
+G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固定版本回读。真实 Codex app-server 调用已通过，详情见 [第一轮实施报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。
+
 ## 当前已有与计划能力
 
 | 内容 | 状态 |
@@ -14,6 +16,7 @@
 | Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；支持指定历史解析视图；见 [G1 修补报告](docs/blueprint/execution/step-02-g1/REPORT-02.md) |
 | 单份 PDF 持久解析任务与按页回读 | 真实课件的下载恢复、按页回读及按需保存裁图通过。范围下载优先取 V1 清单，见 [第二轮 PDF 实施报告](docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md) |
 | 手动目录同步 | 本地验证通过，可发现和更新 Markdown、PDF，识别明确移动，撤回已移出资料。见 [G1 收尾报告](docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md) |
+| 客户端授权与只读 MCP | 支持按文件、修订和视图授权、撤权，Codex 实际工具调用通过，其他宿主状态见 G2 第一轮报告 |
 | 混合检索与引用问答 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |

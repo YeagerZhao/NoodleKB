@@ -1,7 +1,6 @@
 """Small HTTP entry point; document behavior stays in FileService."""
 
 import asyncio
-import hmac
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -14,8 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .errors import KnowledgeError
+from .access import AccessService, Actor
 from .folder_sync import sync_folder
 from .jobs import PdfWorker
+from .mcp_server import create_mcp_app
 from .parsing import pdf_assets
 from .parsing.mineru import MinerUParser
 from .service import FileService
@@ -42,6 +43,24 @@ class PdfImageRequest(BaseModel):
     visual_id: str = Field(min_length=1, max_length=64)
 
 
+class ClientCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: str = Field(min_length=1, max_length=64)
+
+
+class ClientEnabledRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+class ReadGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_id: str = Field(min_length=1, max_length=36)
+    revision_id: str = Field(min_length=1, max_length=36)
+    view_id: str = Field(min_length=1, max_length=36)
+    allowed: StrictBool
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Uvicorn uses this factory; importing this module does not connect to a DB."""
     settings = settings or Settings.from_env()
@@ -51,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings.database_url, pool_pre_ping=True)
         service = FileService(engine, settings.knowledge_root, settings.data_root)
         app.state.service = service
+        app.state.access = AccessService(service, settings.owner_key)
         parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
         app.state.pdf_parser = parser
         worker = PdfWorker(service, parser) if parser is not None else None
@@ -59,7 +79,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             service.start()
             if worker is not None:
                 worker.start()
-            yield
+            async with mcp.session_manager.run():
+                yield
         finally:
             try:
                 if worker is not None and not await asyncio.to_thread(worker.stop):
@@ -79,13 +100,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     bearer = HTTPBearer(auto_error=False)
 
-    def require_owner(
+    def require_actor(
         credential: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    ) -> None:
-        if credential is None or not hmac.compare_digest(
-            credential.credentials.encode("utf-8"), settings.owner_key.encode("utf-8")
-        ):
-            raise KnowledgeError("AUTH_REQUIRED", "需要有效的本人凭证。", status=401)
+    ) -> Actor:
+        return app.state.access.authenticate(credential.credentials if credential else None)
+
+    def require_owner(actor: Annotated[Actor, Depends(require_actor)]) -> None:
+        if not actor.is_owner:
+            raise KnowledgeError("OWNER_REQUIRED", "此操作需要本人凭证。", 403)
 
     @app.exception_handler(KnowledgeError)
     async def knowledge_error_handler(request, error: KnowledgeError):
@@ -107,37 +129,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health():
         return {"status": "alive"}
 
-    private = APIRouter(prefix="/v1", dependencies=[Depends(require_owner)])
+    private = APIRouter(prefix="/v1")
 
-    @private.post("/sync-markdown")
+    @private.post("/sync-markdown", dependencies=[Depends(require_owner)])
     def sync_markdown(body: SyncMarkdownRequest):
         return app.state.service.sync_markdown(body.relative_path)
 
-    @private.post("/folder-sync")
+    @private.post("/folder-sync", dependencies=[Depends(require_owner)])
     def folder_sync():
         return sync_folder(app.state.service)
 
-    @private.post("/sync-pdf", status_code=202)
+    @private.post("/sync-pdf", status_code=202, dependencies=[Depends(require_owner)])
     def sync_pdf(body: SyncPdfRequest):
         return app.state.service.sync_pdf(body.relative_path, body.allow_cloud)
 
-    @private.get("/pdf-jobs/{job_id}")
+    @private.get("/pdf-jobs/{job_id}", dependencies=[Depends(require_owner)])
     def get_pdf_job(job_id: str):
         return app.state.service.get_pdf_job(job_id)
 
-    @private.put("/pdf-jobs/{job_id}/permission")
+    @private.put("/pdf-jobs/{job_id}/permission", dependencies=[Depends(require_owner)])
     def set_pdf_permission(job_id: str, body: PdfPermissionRequest):
         return app.state.service.set_pdf_permission(job_id, body.allow_cloud)
 
-    @private.post("/pdf-jobs/{job_id}/retry", status_code=202)
+    @private.post("/pdf-jobs/{job_id}/retry", status_code=202, dependencies=[Depends(require_owner)])
     def retry_pdf_job(job_id: str):
         return app.state.service.retry_pdf_job(job_id)
 
     @private.get("/files")
-    def list_files():
-        return app.state.service.list_files()
+    def list_files(
+        actor: Annotated[Actor, Depends(require_actor)],
+        prefix: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        return app.state.service.list_files(actor=actor, prefix=prefix, limit=limit, offset=offset)
 
-    @private.post("/files/{file_id}/pdf-images")
+    @private.post("/files/{file_id}/pdf-images", dependencies=[Depends(require_owner)])
     def save_pdf_image(file_id: str, body: PdfImageRequest):
         data, media_type = pdf_assets.save_image(
             app.state.service, app.state.pdf_parser, file_id, body.view_id, body.visual_id,
@@ -147,6 +174,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @private.get("/files/{file_id}/read")
     def read_revision(
         file_id: str,
+        actor: Annotated[Actor, Depends(require_actor)],
         revision_id: Annotated[str | None, Query(min_length=1)] = None,
         line_start: Annotated[int | None, Query(ge=1)] = None,
         line_end: Annotated[int | None, Query(ge=1)] = None,
@@ -154,8 +182,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         page: Annotated[int | None, Query(ge=1)] = None,
     ):
         return app.state.service.read_revision(
-            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end, view_id=view_id, page=page
+            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end, view_id=view_id, page=page,
+            actor=actor,
         )
 
+    @private.post("/clients", dependencies=[Depends(require_owner)], status_code=201)
+    def create_client(body: ClientCreateRequest):
+        return JSONResponse(app.state.access.create_client(body.client_id), status_code=201, headers={"Cache-Control": "no-store"})
+
+    @private.put("/clients/{client_id}/enabled", dependencies=[Depends(require_owner)])
+    def set_client_enabled(client_id: str, body: ClientEnabledRequest):
+        return app.state.access.set_enabled(client_id, body.enabled)
+
+    @private.put("/clients/{client_id}/grants", dependencies=[Depends(require_owner)])
+    def set_client_grant(client_id: str, body: ReadGrantRequest):
+        return app.state.access.set_grant(client_id, body.file_id, body.revision_id, body.view_id, body.allowed)
+
     app.include_router(private)
+    mcp, mcp_app = create_mcp_app(app)
+    app.mount("/mcp", mcp_app)
     return app

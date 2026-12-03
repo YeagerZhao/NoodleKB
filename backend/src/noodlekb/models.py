@@ -9,6 +9,23 @@ class Base(DeclarativeBase):
     pass
 
 
+class ReadClient(Base):
+    __tablename__ = "read_clients"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+
+
+class ClientGrant(Base):
+    __tablename__ = "client_grants"
+
+    client_id: Mapped[str] = mapped_column(String(64), ForeignKey("read_clients.client_id"), primary_key=True)
+    file_id: Mapped[str] = mapped_column(String(36), ForeignKey("files.file_id"), primary_key=True)
+    revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"), primary_key=True)
+    view_id: Mapped[str] = mapped_column(String(36), ForeignKey("parsed_views.view_id"), primary_key=True)
+
+
 class LibraryBinding(Base):
     __tablename__ = "library_binding"
     __table_args__ = (CheckConstraint("slot = 1", name="ck_library_binding_singleton"),)

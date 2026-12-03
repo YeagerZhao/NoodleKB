@@ -122,3 +122,19 @@ uv run --locked --env-file ../.env pytest
 撤回后，资料退出默认列表。本人可指定历史修订或视图回读本地快照。已登记的文件变得不可读时，列表显示 `OBSERVATION_FAILED`。重新同步成功后清除错误。
 
 从旧版升级时，先停服务，用原有资料根和快照目录配置运行迁移，再启动后台。一个 PostgreSQL 资料库绑定一对目录。若要使用另一套目录，使用另一套数据库配置。移动、撤回和任务授权验收见 [G1 收尾报告](../docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md)。
+
+## 7. 只读客户端和 MCP
+
+本轮数据库版本为 `0004_read_clients`。沿用原启动命令，MCP 地址为 `http://127.0.0.1:8765/mcp/`。客户端和本人使用各自的 Bearer 凭证，客户端仅能列出和读取明确获授权的资料，管理操作需本人凭证。
+
+| 本人管理接口 | 请求 |
+| --- | --- |
+| POST /v1/clients | 提交 client_id，返回客户端凭证一次。服务只保存摘要 |
+| PUT /v1/clients/{client_id}/grants | 提交 file_id、revision_id、view_id 及 allowed，授予或撤销该组合的读取权 |
+| PUT /v1/clients/{client_id}/enabled | 提交 enabled，可整体停用客户端 |
+
+创建凭证后保存在本地私密配置或进程环境。首次授权前在原目录成功同步，以确认文件身份。授权具体修订不会自动开放未来修订或其他视图。已有文件移动后旧授权继续指向原 ID，旧路径上的新文件不继承。
+
+HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先范围过滤再分页。HTTP `GET /v1/files/{file_id}/read` 和 MCP `read` 接受相同的修订、视图及页/行范围。OWNER 的历史回读与客户端的历史回读都核对版本归属，客户端另行核对精确授权。
+
+公开或合成样例的联通方法与实际宿主验证范围见 [G2 第一轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。本轮没有在用户的宿主全局配置中保存客户端凭证。

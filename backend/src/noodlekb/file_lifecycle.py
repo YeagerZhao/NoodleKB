@@ -23,7 +23,12 @@ def file_identity(info) -> str | None:
     return None
 
 
-def _absent(service, relative_path):
+def require_same_identity(file, identity):
+    if file is not None and file.fs_identity is not None and file.fs_identity != identity:
+        raise KnowledgeError("FILE_IDENTITY_CHANGED", "此路径上的文件已更换，请先同步资料目录。", 409)
+
+
+def _path_info(service, relative_path):
     root = service.knowledge_root
     if root.is_symlink() or root.is_junction() or not root.is_dir():
         raise OSError("library root is unavailable")
@@ -34,14 +39,26 @@ def _absent(service, relative_path):
         try:
             info = target.lstat()
         except (FileNotFoundError, NotADirectoryError):
-            return True
+            return None
         # An ordinary managed file can be replaced by a link, directory or
         # other out-of-scope node. Treat the original as absent without following it.
         if getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
-            return True
+            return None
         expected = stat.S_ISREG if index == len(parts) else stat.S_ISDIR
         if not expected(info.st_mode):
-            return True
+            return None
+    return info
+
+
+def _displaced(service, file, relative_path, revision=None):
+    info = _path_info(service, relative_path)
+    if info is None or (file.fs_identity is not None and file_identity(info) != file.fs_identity):
+        return True
+    if file.fs_identity is None and revision is not None:
+        target, _, _ = service._source(
+            relative_path, Path(relative_path).suffix.lower(), folder_scan=True,
+        )
+        return not _move_matches(target, file_identity(info), revision)
     return False
 
 
@@ -71,56 +88,73 @@ def reconcile_paths(service, candidates, complete):
             select(SourceFile).where(SourceFile.withdrawn_at.is_(None))
         )}
         new = observed.keys() - by_path.keys()
-        if not complete:
-            pending = [observed[key] for key in sorted(new)] if by_path.keys() - observed.keys() else []
-            return moved, withdrawn, pending, True
+        available = set(new)
         try:
-            missing = [
-                file for key, file in by_path.items()
-                if key not in observed and _absent(service, file.relative_path)
-            ]
+            displaced = {}
+            for key, file in by_path.items():
+                if key not in observed and not complete:
+                    continue
+                seen_path = observed[key].as_posix() if key in observed else file.relative_path
+                revision = session.get(FileRevision, file.observed_revision_id) if file.fs_identity is None else None
+                if _displaced(service, file, seen_path, revision):
+                    displaced[key] = file
+                    if key in observed:
+                        available.add(key)
+
+            if not complete:
+                pending = available if displaced or by_path.keys() - observed.keys() else set()
+                return moved, withdrawn, [observed[key] for key in sorted(pending)], True
+
             targets = defaultdict(list)
-            if any(file.fs_identity for file in missing):
-                for key in sorted(new):
+            if any(file.fs_identity for file in displaced.values()):
+                for key in sorted(available):
                     relative = observed[key]
-                    target, _, _ = service._source(relative.as_posix(), relative.suffix.lower(), folder_scan=True)
+                    target, displayed, target_key = service._source(
+                        relative.as_posix(), relative.suffix.lower(), folder_scan=True,
+                    )
+                    if target_key != key:
+                        raise OSError("target path changed")
                     identity = file_identity(target.stat(follow_symlinks=False))
                     if identity:
-                        targets[identity].append(relative)
+                        targets[identity].append((target, displayed, target_key))
+
+            counts = Counter(file.fs_identity for file in by_path.values())
+            matches = {}
+            for key, file in sorted(displaced.items()):
+                possible = targets.get(file.fs_identity, [])
+                if len(possible) != 1 or counts[file.fs_identity] != 1:
+                    continue
+                target, displayed, target_key = possible[0]
+                if target.suffix.lower() != Path(file.relative_path).suffix.lower():
+                    continue
+                revision = session.get(FileRevision, file.observed_revision_id)
+                if revision is not None and _move_matches(target, file.fs_identity, revision):
+                    matches[key] = (displayed, target_key, revision.revision_id)
+
+            for key, file in displaced.items():
+                seen_path = observed[key].as_posix() if key in observed else file.relative_path
+                revision = session.get(FileRevision, file.observed_revision_id) if file.fs_identity is None else None
+                if not _displaced(service, file, seen_path, revision):
+                    raise OSError("source identity changed during reconciliation")
         except (OSError, KnowledgeError) as error:
             if isinstance(error, KnowledgeError) and error.status >= 500:
                 raise
-            return moved, withdrawn, [observed[key] for key in sorted(new)], True
+            return moved, withdrawn, [observed[key] for key in sorted(available)], True
 
-        counts = Counter(file.fs_identity for file in by_path.values())
-        accepted = set()
-        pending = []
-        for file in sorted(missing, key=lambda item: item.path_key):
-            possible = targets.get(file.fs_identity, [])
-            match = possible[0] if len(possible) == 1 and counts[file.fs_identity] == 1 else None
-            revision = session.get(FileRevision, file.observed_revision_id)
-            try:
-                if not _absent(service, file.relative_path):
-                    if match is not None:
-                        pending.append(match)
-                    continue
-                if match is not None and match.suffix.lower() == Path(file.relative_path).suffix.lower() and revision:
-                    target, displayed, key = service._source(match.as_posix(), match.suffix.lower(), folder_scan=True)
-                    if _move_matches(target, file.fs_identity, revision):
-                        if not _absent(service, file.relative_path):
-                            pending.append(match)
-                            continue
-                        moved.append({"from_path": file.relative_path, "to_path": displayed,
-                                      "file_id": file.file_id, "revision_id": revision.revision_id})
-                        file.relative_path, file.path_key = displayed, key
-                        file.last_sync_at = datetime.now(timezone.utc)
-                        file.observation_error = None
-                        accepted.add(key)
-                        continue
-            except (OSError, KnowledgeError) as error:
-                if isinstance(error, KnowledgeError) and error.status >= 500:
-                    raise
-                return moved, withdrawn, [observed[key] for key in sorted(new - accepted)], True
-            file.withdrawn_at = datetime.now(timezone.utc)
-            withdrawn.append({"relative_path": file.relative_path, "file_id": file.file_id})
-        return moved, withdrawn, pending, bool(pending)
+        now = datetime.now(timezone.utc)
+        for file in displaced.values():
+            file.withdrawn_at = now
+        # Release every displaced path before activating any moves, including path swaps.
+        session.flush()
+
+        for key, file in sorted(displaced.items()):
+            match = matches.get(key)
+            if match is None:
+                withdrawn.append({"relative_path": file.relative_path, "file_id": file.file_id})
+                continue
+            displayed, target_key, revision_id = match
+            moved.append({"from_path": file.relative_path, "to_path": displayed,
+                          "file_id": file.file_id, "revision_id": revision_id})
+            file.relative_path, file.path_key = displayed, target_key
+            file.withdrawn_at, file.observation_error, file.last_sync_at = None, None, now
+        return moved, withdrawn, [], False

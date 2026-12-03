@@ -41,6 +41,7 @@ def sync_pdf(service, relative_path: str, allow_cloud: bool, *, folder_scan: boo
     now = datetime.now(timezone.utc)
     with service._write_transaction() as session:
         file = service._active_file(session, key)
+        service._check_input_identity(session, file, identity, key, fingerprint)
         created = file is None
         if file is None:
             file = SourceFile(file_id=str(uuid4()), relative_path=displayed, path_key=key,

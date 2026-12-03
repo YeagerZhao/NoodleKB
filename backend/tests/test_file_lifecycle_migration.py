@@ -9,6 +9,7 @@ from sqlalchemy import text
 from noodlekb.errors import KnowledgeError
 from noodlekb.folder_sync import sync_folder
 from noodlekb.service import PARSE_PROFILE_HASH, FileService
+from test_pdf_ingest import FakeParser, complete, FIXTURES
 
 
 def test_upgrade_existing_library_without_rewriting_snapshots(database, roots):
@@ -59,3 +60,24 @@ def test_upgrade_existing_library_without_rewriting_snapshots(database, roots):
         service.stop()
     with pytest.raises(RuntimeError, match="Withdrawn history exists"):
         command.downgrade(config, "0002_pdf_parse_jobs")
+
+
+def test_old_pdf_view_survives_access_upgrade(database, roots):
+    knowledge, data = roots
+    (knowledge / "book.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    service = FileService(database, knowledge, data)
+    service.start()
+    try:
+        job = service.sync_pdf("book.pdf", allow_cloud=True)
+        ready = complete(service, FakeParser(), job["job_id"])
+        before = service.read_revision(ready["file_id"], view_id=ready["view_id"], page=2)
+    finally:
+        service.stop()
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.downgrade(config, "0002_pdf_parse_jobs")
+    command.upgrade(config, "head")
+    service.start()
+    try:
+        assert service.read_revision(ready["file_id"], view_id=ready["view_id"], page=2) == before
+    finally:
+        service.stop()

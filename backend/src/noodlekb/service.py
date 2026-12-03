@@ -15,9 +15,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
-from .file_lifecycle import file_identity, path_key
+from .access import OWNER, readable_view, require_read
+from .file_lifecycle import file_identity, path_key, require_same_identity
 from .library_binding import bind_library
-from .models import EvidenceAnchor, FileRevision, ParsedView, SourceFile
+from .models import ClientGrant, EvidenceAnchor, FileRevision, ParsedView, ReadClient, SourceFile
 from .parsing import ingest as pdf_ingest
 
 PARSE_PROFILE_HASH = hashlib.sha256(
@@ -173,6 +174,20 @@ class FileService:
             SourceFile.path_key == key, SourceFile.withdrawn_at.is_(None),
         ))
 
+    def _check_input_identity(self, session, file, identity, key, fingerprint):
+        require_same_identity(file, identity)
+        if file is not None and file.fs_identity is None and file.observed_revision_id:
+            previous = session.get(FileRevision, file.observed_revision_id)
+            if previous is None or previous.content_sha256 != fingerprint:
+                raise KnowledgeError("FILE_IDENTITY_UNCONFIRMED", "旧资料内容已变化，请先同步目录核对身份。", 409)
+        if file is None and identity is not None:
+            registered = session.scalar(select(SourceFile.file_id).where(
+                SourceFile.withdrawn_at.is_(None), SourceFile.fs_identity == identity,
+                SourceFile.path_key != key,
+            ).limit(1))
+            if registered:
+                raise KnowledgeError("FILE_IDENTITY_CHANGED", "此文件可能已移动，请先同步资料目录。", 409)
+
     @contextmanager
     def _observe_input(self, relative_path, suffix, limit, *, folder_scan):
         key = path_key(Path(relative_path).as_posix())
@@ -280,6 +295,7 @@ class FileService:
             fingerprint = hashlib.sha256(data).hexdigest()
             with self._write_transaction() as session:
                 file = self._active_file(session, key)
+                self._check_input_identity(session, file, identity, key, fingerprint)
                 created = file is None
                 if file is None:
                     file = SourceFile(
@@ -332,24 +348,57 @@ class FileService:
                     result["outcome"] = "created" if created else ("updated" if changed else "unchanged")
                 return result
 
-    def list_files(self) -> list[dict]:
+    def list_files(self, *, actor=OWNER, prefix=None, limit=None, offset=0) -> list[dict]:
         self._require_running()
+        if type(offset) is not int or offset < 0 or (limit is not None and (type(limit) is not int or not 1 <= limit <= 200)):
+            raise KnowledgeError("INVALID_RANGE", "分页范围无效。", 400)
+        if prefix:
+            candidate = PureWindowsPath(prefix)
+            if candidate.anchor or ".." in candidate.parts:
+                raise KnowledgeError("PATH_OUT_OF_SCOPE", "只允许资料目录内的相对范围。", 403)
+            prefix = path_key(Path(prefix.replace("\\", "/")).as_posix()).rstrip("/")
+        else:
+            prefix = None
         with Session(self.engine) as session:
-            return [{
+            query = select(SourceFile).where(SourceFile.withdrawn_at.is_(None))
+            if prefix and prefix != ".":
+                query = query.where((SourceFile.path_key == prefix) | SourceFile.path_key.startswith(prefix + "/", autoescape=True))
+            if not actor.is_owner:
+                query = query.where(
+                    SourceFile.observation_error.is_(None),
+                    select(ClientGrant.client_id).join(ReadClient).where(
+                        ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
+                        ClientGrant.file_id == SourceFile.file_id,
+                        ClientGrant.revision_id == SourceFile.observed_revision_id,
+                    ).exists(),
+                )
+            query = query.order_by(SourceFile.path_key).offset(offset)
+            if limit is not None:
+                query = query.limit(limit)
+            rows = list(session.scalars(query))
+            result = [{
                 "file_id": file.file_id, "relative_path": file.relative_path,
                 "observed_revision_id": file.observed_revision_id, "visibility": file.visibility,
                 "status": "OBSERVATION_FAILED" if file.observation_error else file.status,
                 "observation_error": file.observation_error, "last_sync_at": file.last_sync_at,
-            } for file in session.scalars(select(SourceFile).where(
-                SourceFile.withdrawn_at.is_(None),
-            ).order_by(SourceFile.path_key))]
+            } for file in rows]
+            if not actor.is_owner:
+                for file in rows:
+                    require_read(session, actor, file.file_id, file.observed_revision_id, None)
+            return result
 
-    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None, page=None) -> dict:
+    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None, page=None, *, actor=OWNER) -> dict:
         self._require_running()
         with Session(self.engine) as session:
             file = session.get(SourceFile, file_id)
             if file is None:
+                if not actor.is_owner:
+                    raise KnowledgeError("FILE_NOT_FOUND", "找不到获授权的资料或版本。", 404)
                 raise KnowledgeError("FILE_NOT_FOUND", "找不到该资料。", 404)
+            authorized_view = None
+            if not actor.is_owner:
+                target = revision_id if revision_id is not None else (None if view_id is not None else file.observed_revision_id)
+                authorized_view = readable_view(session, actor, file_id, target, view_id)
             if revision_id == "":
                 raise KnowledgeError("REVISION_NOT_FOUND", "必须指定有效版本，或省略版本参数。", 404)
             if revision_id is None and view_id is None:
@@ -357,7 +406,7 @@ class FileService:
                     raise KnowledgeError("FILE_WITHDRAWN", "资料已撤回，请指定历史版本或视图。", 409)
                 if file.observation_error:
                     raise KnowledgeError("FILE_OBSERVATION_FAILED", "本次未能读取资料，请指定历史版本或视图。", 409)
-            view = None
+            view = authorized_view
             if view_id is not None:
                 view = session.get(ParsedView, view_id) if view_id else None
                 if view is None:
@@ -378,7 +427,9 @@ class FileService:
             if file.kind == "PDF":
                 if line_start is not None or line_end is not None:
                     raise KnowledgeError("INVALID_RANGE", "PDF 请使用物理页码回读。", 400)
-                return pdf_ingest.read_pdf(self, session, file, revision, view, page)
+                result = pdf_ingest.read_pdf(self, session, file, revision, view, page)
+                require_read(session, actor, file_id, revision.revision_id, result["view_id"])
+                return result
             if page is not None:
                 raise KnowledgeError("INVALID_RANGE", "Markdown 请使用行范围回读。", 400)
             if view is None:
@@ -397,7 +448,9 @@ class FileService:
                 if any(not isinstance(value, int) or isinstance(value, bool) for value in (start, end)) or not 1 <= start <= end <= len(lines):
                     raise KnowledgeError("INVALID_RANGE", "行范围须从1开始，并位于该版本正文内。")
                 content = "".join(lines[start - 1:end])
-            return {
+            result = {
                 "file_id": file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
                 "text": content, "content_sha256": revision.content_sha256, "headings": view.headings,
             }
+            require_read(session, actor, file_id, revision.revision_id, view.view_id)
+            return result
