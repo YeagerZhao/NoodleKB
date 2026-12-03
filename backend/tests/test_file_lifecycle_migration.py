@@ -12,10 +12,17 @@ from noodlekb.service import PARSE_PROFILE_HASH, FileService
 from test_pdf_ingest import FakeParser, complete, FIXTURES
 
 
+def migrate(database, operation, revision):
+    """Run each historical migration on this test's existing schema connection."""
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    with database.connect() as connection:
+        config.attributes["connection"] = connection
+        operation(config, revision)
+
+
 def test_upgrade_existing_library_without_rewriting_snapshots(database, roots):
     knowledge, data = roots
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    command.downgrade(config, "0002_pdf_parse_jobs")
+    migrate(database, command.downgrade, "0002_pdf_parse_jobs")
     content = b"# Legacy"
     fingerprint = hashlib.sha256(content).hexdigest()
     reference = f"snapshots/{fingerprint}.md"
@@ -38,7 +45,7 @@ def test_upgrade_existing_library_without_rewriting_snapshots(database, roots):
         """), {"profile": PARSE_PROFILE_HASH})
         db.execute(text("UPDATE files SET observed_revision_id = 'old-revision' WHERE file_id = 'legacy'"))
 
-    command.upgrade(config, "head")
+    migrate(database, command.upgrade, "head")
     incorrect = data.parent / "bad-snapshots"
     (incorrect / "snapshots").mkdir(parents=True)
     (incorrect / reference).write_bytes(b"?" * len(content))
@@ -59,7 +66,7 @@ def test_upgrade_existing_library_without_rewriting_snapshots(database, roots):
     finally:
         service.stop()
     with pytest.raises(RuntimeError, match="Withdrawn history exists"):
-        command.downgrade(config, "0002_pdf_parse_jobs")
+        migrate(database, command.downgrade, "0002_pdf_parse_jobs")
 
 
 def test_old_pdf_view_survives_access_upgrade(database, roots):
@@ -73,9 +80,8 @@ def test_old_pdf_view_survives_access_upgrade(database, roots):
         before = service.read_revision(ready["file_id"], view_id=ready["view_id"], page=2)
     finally:
         service.stop()
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    command.downgrade(config, "0002_pdf_parse_jobs")
-    command.upgrade(config, "head")
+    migrate(database, command.downgrade, "0002_pdf_parse_jobs")
+    migrate(database, command.upgrade, "head")
     service.start()
     try:
         assert service.read_revision(ready["file_id"], view_id=ready["view_id"], page=2) == before

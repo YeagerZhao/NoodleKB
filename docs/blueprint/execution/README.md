@@ -1,6 +1,6 @@
 # 独立蓝图的逐步实施工作区
 
-日期：2026-12-03。G0 准备已交付。G1 的单份接入、版本回读、手动目录同步、移动识别和撤回均已验证，工程验收完成。
+日期：2026-12-04。G0 准备已交付。G1 的单份接入、版本回读、手动目录同步、移动识别和撤回均已验证，工程验收完成。
 
 本目录与旧执行目录相互独立，采用 [本版五份主文档](../README.md)。
 
@@ -19,7 +19,7 @@
 | G1 手动目录同步 | [实施方案](./step-04-g1-folder-sync/PLAN.md)、[实施报告](./step-04-g1-folder-sync/REPORT.md)；第一轮发现与更新已验证，复盘见报告 |
 | G1 收尾 | [实施方案](./step-05-g1-file-lifecycle/PLAN.md)、[实施报告](./step-05-g1-file-lifecycle/REPORT.md)；结题验收已通过，待共同复盘 |
 | G1 现状 Review | [审查报告](./G1-REVIEW-2026-12-03.md)；代码和隔离验收通过，日常开发库升级已在 G2 第一轮完成 |
-| G2 阶段规划 | [五轮实施路线](./g2-retrieval-and-reading/PLAN.md)；第一、二轮已验证，后三轮按当步细化 |
+| G2 阶段规划 | [五轮实施路线](./g2-retrieval-and-reading/PLAN.md)；第一、二轮及六项修补已验证；[修补报告](./g2-retrieval-and-reading/ROUND-02-REPORT-02.md)、[第三轮详细计划](./g2-retrieval-and-reading/ROUND-03-PLAN.md)，第三轮尚未实施 |
 | G2 第一轮 | [实施报告](./g2-retrieval-and-reading/ROUND-01-REPORT.md)；受限回读与 MCP，真实 Codex 宿主通过，待共同复盘 |
 | 当前 / G2 第二轮 | [实施方案](./g2-retrieval-and-reading/ROUND-02-PLAN.md)、[实施报告](./g2-retrieval-and-reading/ROUND-02-REPORT.md)；切片、词法搜索及固定回读，待共同复盘 |
 | G2 后续问答交付 | 沿用五轮安排。第四轮将单次问答包装为共享 `ask_knowledge` 并通过真实 MCP 宿主回读引用，第五轮 Web 阅读页复用；G3 验内置 Agent 的工具选择、已有结果综合及缺证后说明/澄清，不要求自主追加阅读。第四、五轮开工按 [最新蓝图验收](../03-refactor-keep-drop-and-roadmap.md) 细化 |

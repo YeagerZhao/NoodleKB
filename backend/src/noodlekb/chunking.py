@@ -10,7 +10,7 @@ import re
 from .markdown import markdown_lines, parse_markdown
 
 
-CHUNK_PROFILE = "structured-blocks-v1;markdown-one-based-lines;char-offsets-half-open;pdf-blocks"
+CHUNK_PROFILE = "structured-blocks-v2;markdown-one-based-lines;char-offsets-half-open;isolated-fences;nonblank-pdf-segments"
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,9 @@ def _section_path(headings, line):
 def _units(lines, start, end):
     """Keep paragraphs and fenced code/display math together when within budget.
 
-    Tables remain in their contiguous paragraph. Blank lines inside a fenced
-    block are not boundaries. Returned ranges are zero-based and half-open.
+    Tables remain in their contiguous paragraph. Fences have their own unit
+    even without surrounding blank lines, so preceding prose cannot force a
+    fitting code block to split. Returned ranges are zero-based and half-open.
     """
     unit_start, fence, math_close = start, None, None
     for index in range(start, end):
@@ -53,12 +54,17 @@ def _units(lines, start, end):
         if fence is not None:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1] and not marker[2].strip():
                 fence = None
+                yield unit_start, index + 1
+                unit_start = index + 1
             continue
         if math_close is not None:
             if line.strip() == math_close:
                 math_close = None
             continue
         if marker and not (marker[1][0] == "`" and "`" in marker[2]):
+            if unit_start < index:
+                yield unit_start, index
+            unit_start = index
             fence = (marker[1][0], len(marker[1]))
             continue
         if line.strip() in {"$$", r"\["}:
@@ -159,8 +165,11 @@ def chunk_pdf(artifact: dict, max_chars: int = 1800) -> list[ChunkSpec]:
         path = [row["title"] for row in stack]
         for offset in range(0, len(text), max_chars):
             stop = min(offset + max_chars, len(text))
+            segment = text[offset:stop]
+            if not segment.strip():
+                continue
             locator = {"page": block["page"], "block_id": block["block_id"]}
             if len(text) > max_chars:
                 locator |= {"char_start": offset, "char_end": stop}
-            chunks.append(ChunkSpec(text[offset:stop], locator, list(path)))
+            chunks.append(ChunkSpec(segment, locator, list(path)))
     return chunks

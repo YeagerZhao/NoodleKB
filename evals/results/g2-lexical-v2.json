@@ -1,0 +1,1266 @@
+{
+  "dataset_version": "g2-lexical-v1",
+  "corpus_sha256": {
+    "courses/svm.md": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8",
+    "courses/attention.md": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+    "engineering/postgres.md": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b",
+    "engineering/versioning.md": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+    "engineering/security.md": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+    "guides/markdown.md": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+    "guides/notes.md": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+    "guides/agent.md": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320",
+    "pdf/reading-guide.pdf": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc"
+  },
+  "questions_sha256": "435ea870f512d346db1ef72936bda2b9e9bc87b453cb0beec671b8318f2cf199",
+  "index_profile_hash": "e62b1e8ea41baf92fbba3c2f0494ab7ac581377ff5312e9580def8681a48da20",
+  "corpus_count": 9,
+  "chunk_count": 56,
+  "pdf_parse": "local-pypdf-lines; not a MinerU quality evaluation",
+  "top_k": 5,
+  "timing_scope": "search plus fixed readback verification",
+  "summary": {
+    "answerable_count": 18,
+    "recall_at_5": 1.0,
+    "hit_at_5": 1.0,
+    "mrr_at_5": 1.0,
+    "core_count": 5,
+    "core_hits": 5,
+    "readback_ok": true
+  },
+  "by_split": {
+    "dev": {
+      "answerable_count": 12,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1.0,
+      "mrr_at_5": 1.0
+    },
+    "heldout": {
+      "answerable_count": 6,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1.0,
+      "mrr_at_5": 1.0
+    }
+  },
+  "no_answer": [
+    {
+      "id": "q19",
+      "returned_count": 0
+    },
+    {
+      "id": "q20",
+      "returned_count": 0
+    }
+  ],
+  "questions": [
+    {
+      "id": "q01",
+      "query": "软间隔 惩罚参数 C",
+      "prefix": null,
+      "split": "dev",
+      "core": true,
+      "answerable": true,
+      "returned_count": 2,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 56.531,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "109d0820-c443-54e1-b9c8-6e218e7540f1",
+          "file_id": "ae9de1d9-0ce5-4e1e-bd2a-c70374e1c7b6",
+          "revision_id": "fda14ff1-ff57-4b27-bc29-06cd7eba9c50",
+          "view_id": "4b86e273-c9e8-4da7-9ab6-cb05822a8f2c",
+          "relative_path": "courses/svm.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 1.1,
+          "text": "## 软间隔\n软间隔 SVM 使用松弛变量处理不能完全线性分开的样本。惩罚参数 C 控制分类错误惩罚与间隔之间的权衡。\n\n",
+          "source_sha256": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "4000b0ad-5bd9-500d-a031-3fa46ae98567",
+          "file_id": "ae9de1d9-0ce5-4e1e-bd2a-c70374e1c7b6",
+          "revision_id": "fda14ff1-ff57-4b27-bc29-06cd7eba9c50",
+          "view_id": "4b86e273-c9e8-4da7-9ab6-cb05822a8f2c",
+          "relative_path": "courses/svm.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.1,
+          "text": "## 支持向量\n支持向量位于间隔边界附近，决策函数由相关样本及系数共同确定。\n",
+          "source_sha256": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q02",
+      "query": "RBF gamma",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 31.534,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "f1410b26-b9b9-5006-99d8-a056df337545",
+          "file_id": "ae9de1d9-0ce5-4e1e-bd2a-c70374e1c7b6",
+          "revision_id": "fda14ff1-ff57-4b27-bc29-06cd7eba9c50",
+          "view_id": "4b86e273-c9e8-4da7-9ab6-cb05822a8f2c",
+          "relative_path": "courses/svm.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.2,
+          "text": "## 核函数\n核函数通过内积形式表达特征映射；RBF 核常用 gamma 控制单个样本影响的范围。\n\n",
+          "source_sha256": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q03",
+      "query": "attention softmax",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 4,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 62.643,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "a105cb12-001c-557d-a71d-cc906ecedd6c",
+          "file_id": "158330aa-2402-4129-a31a-31492e185cf7",
+          "revision_id": "812f232a-e8aa-4564-8f17-fc227630d26d",
+          "view_id": "86caad7c-1709-4044-a1c8-2cbe29dffa4c",
+          "relative_path": "courses/attention.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.4,
+          "text": "## 缩放点积\nScaled dot-product attention 使用 query 与 key 的点积计算关联，除以键维度平方根后进行 softmax，再对 value 加权。\n\n",
+          "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "3506c24f-5f24-5eb9-b8ad-8507ab8b7922",
+          "file_id": "158330aa-2402-4129-a31a-31492e185cf7",
+          "revision_id": "812f232a-e8aa-4564-8f17-fc227630d26d",
+          "view_id": "86caad7c-1709-4044-a1c8-2cbe29dffa4c",
+          "relative_path": "courses/attention.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# Attention 阅读卡\n\n",
+          "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "461617ac-226e-5edf-8d72-f389e7f302b6",
+          "file_id": "158330aa-2402-4129-a31a-31492e185cf7",
+          "revision_id": "812f232a-e8aa-4564-8f17-fc227630d26d",
+          "view_id": "86caad7c-1709-4044-a1c8-2cbe29dffa4c",
+          "relative_path": "courses/attention.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.2,
+          "text": "## 因果掩码\n因果掩码限制当前位置访问未来 token，保证自回归生成只能使用此前位置。\n\n",
+          "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "b828c2af-ed13-57d3-ae10-3b0477a981f1",
+          "file_id": "158330aa-2402-4129-a31a-31492e185cf7",
+          "revision_id": "812f232a-e8aa-4564-8f17-fc227630d26d",
+          "view_id": "86caad7c-1709-4044-a1c8-2cbe29dffa4c",
+          "relative_path": "courses/attention.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.2,
+          "text": "## KV Cache\nKV Cache 缓存已有 token 的 key 和 value，避免逐步生成时重复计算这些投影。\n",
+          "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q04",
+      "query": "KV Cache",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 29.08,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "b828c2af-ed13-57d3-ae10-3b0477a981f1",
+          "file_id": "158330aa-2402-4129-a31a-31492e185cf7",
+          "revision_id": "812f232a-e8aa-4564-8f17-fc227630d26d",
+          "view_id": "86caad7c-1709-4044-a1c8-2cbe29dffa4c",
+          "relative_path": "courses/attention.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.6,
+          "text": "## KV Cache\nKV Cache 缓存已有 token 的 key 和 value，避免逐步生成时重复计算这些投影。\n",
+          "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q05",
+      "query": "TSVECTOR GIN",
+      "prefix": null,
+      "split": "dev",
+      "core": true,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 18.767,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "856e69a7-1cca-5873-beed-812b6b853f70",
+          "file_id": "f8a7dfee-468f-4786-9101-fca9a58ee500",
+          "revision_id": "200e228f-1fd0-40c9-a756-4773bc0ec292",
+          "view_id": "6be04e81-ba32-4dd2-be24-282d78b43e5c",
+          "relative_path": "engineering/postgres.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.2,
+          "text": "## 词法表示\nTSVECTOR 保存规范词项和出现位置；GIN 为词项建立倒排索引，减少逐段扫描。\n\n",
+          "source_sha256": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q06",
+      "query": "jieba 中文 分词",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 21.662,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "4e532c65-2f38-56e7-b255-3d25111a0087",
+          "file_id": "f8a7dfee-468f-4786-9101-fca9a58ee500",
+          "revision_id": "200e228f-1fd0-40c9-a756-4773bc0ec292",
+          "view_id": "6be04e81-ba32-4dd2-be24-282d78b43e5c",
+          "relative_path": "engineering/postgres.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.5,
+          "text": "## 中文处理\n中文材料先经过 jieba 搜索模式分词，再使用 PostgreSQL simple 配置；文档与查询使用同一规范化规则。\n\n",
+          "source_sha256": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q07",
+      "query": "expected_revision",
+      "prefix": null,
+      "split": "dev",
+      "core": true,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 116.7,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "f064a627-6e35-5158-8127-93a8c57acefc",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.5,
+          "text": "## 版本检查\nexpected_revision 指明修改依据的版本；当前正文已经更新时拒绝过期写入，保留修改候选。\n\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "fd0bffb4-726f-5182-acc7-b02387c54cd8",
+          "file_id": "0217458d-4817-45dd-976b-eac2aa25096e",
+          "revision_id": "808e6325-b8b0-4ba1-966a-2db4617a55d2",
+          "view_id": "5b998023-c1af-4219-a28c-e372fe2d9e5f",
+          "relative_path": "engineering/security.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.2,
+          "text": "## 精确授权\n客户端授权绑定 file_id、revision_id 和 view_id。只允许一个修订不代表允许全部历史或未来版本。\n\n",
+          "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "2cbae51e-82e4-552d-8ce4-cb7ede027073",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 2,
+            "block_id": "p2-b11"
+          },
+          "score": 0.1,
+          "text": "This page states expected behavior, not a passed test.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "367409ec-1f0c-5f2b-88cb-dc11c1fc0283",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 3,
+            "block_id": "p3-b14"
+          },
+          "score": 0.1,
+          "text": "A citation identifies a source revision and a location.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "5ca756fb-00ea-5380-949f-920681d0369d",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 3,
+            "block_id": "p3-b17"
+          },
+          "score": 0.1,
+          "text": "Read the selected revision when checking the evidence.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q08",
+      "query": "幂等键 操作账本",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 100.044,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "983b93ed-40c0-5255-a29f-b407e1e41c6a",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.90000004,
+          "text": "## 中断恢复\n幂等键标识一次请求，同键同内容复用原操作。文件操作账本记录准备、文件生效和数据库提交，恢复时核对实际文件归属。\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "28924e1c-b112-5914-8648-ed501bb6a23b",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# 版本与操作记录\n\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "656b4bb6-3cb1-599f-8dd7-e0b0e2f020d8",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.2,
+          "text": "## 文件身份\nfile_id 标识一份资料。改名和同卷移动保持文件身份，同内容副本仍可以是另一份资料。\n\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "f064a627-6e35-5158-8127-93a8c57acefc",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.2,
+          "text": "## 版本检查\nexpected_revision 指明修改依据的版本；当前正文已经更新时拒绝过期写入，保留修改候选。\n\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "b667f5dc-6577-5038-8a27-5afb2b9f97f7",
+          "file_id": "e4ceb637-acb8-4fb5-a77d-beb14908bb82",
+          "revision_id": "b7b74a6e-b3d6-4729-9528-36750ffe6fd5",
+          "view_id": "1009607b-5d51-4a95-976d-592abce644a6",
+          "relative_path": "guides/agent.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.2,
+          "text": "## 风险操作\n普通授权新建自动执行，修改人工笔记或扩大共享先说明影响并等待确认；目标占用和版本冲突直接拒绝。\n",
+          "source_sha256": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q09",
+      "query": "PRIVATE OWNER",
+      "prefix": null,
+      "split": "dev",
+      "core": true,
+      "answerable": true,
+      "returned_count": 2,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 39.001,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "064c0012-38cb-5269-aadb-6bf2be7eec7b",
+          "file_id": "0217458d-4817-45dd-976b-eac2aa25096e",
+          "revision_id": "808e6325-b8b0-4ba1-966a-2db4617a55d2",
+          "view_id": "5b998023-c1af-4219-a28c-e372fe2d9e5f",
+          "relative_path": "engineering/security.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.2,
+          "text": "## 私密范围\nPRIVATE 资料默认只对 OWNER 可见。移动到名为 shared 的目录不会自动扩大共享。\n\n",
+          "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "18706a7c-e7f9-554d-8af2-435356cc6fff",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 2,
+            "block_id": "p2-b8"
+          },
+          "score": 0.1,
+          "text": "Moving a private file does not make it shared.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q10",
+      "query": "撤权 搜索",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 2,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 44.806,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "fc276640-6d7c-5bb0-afe2-9be31f42166b",
+          "file_id": "0217458d-4817-45dd-976b-eac2aa25096e",
+          "revision_id": "808e6325-b8b0-4ba1-966a-2db4617a55d2",
+          "view_id": "5b998023-c1af-4219-a28c-e372fe2d9e5f",
+          "relative_path": "engineering/security.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.7,
+          "text": "## 撤权\n撤权后列表、搜索片段与原文回读重新检查当前授权；来源笔记不能绕过原文限制。\n",
+          "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "4e532c65-2f38-56e7-b255-3d25111a0087",
+          "file_id": "f8a7dfee-468f-4786-9101-fca9a58ee500",
+          "revision_id": "200e228f-1fd0-40c9-a756-4773bc0ec292",
+          "view_id": "6be04e81-ba32-4dd2-be24-282d78b43e5c",
+          "relative_path": "engineering/postgres.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.1,
+          "text": "## 中文处理\n中文材料先经过 jieba 搜索模式分词，再使用 PostgreSQL simple 配置；文档与查询使用同一规范化规则。\n\n",
+          "source_sha256": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q11",
+      "query": "sync_markdown",
+      "prefix": null,
+      "split": "dev",
+      "core": true,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 81.689,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "f0790844-34d0-59eb-95f8-86d6eb94001b",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 14,
+            "line_start": 6
+          },
+          "score": 0.7,
+          "text": "## 接口示例\n下面的标识符属于源代码，不能被当作标题。\n\n```python\ndef sync_markdown(relative_path):\n    return {\"path\": relative_path}\n# code heading is not a document heading\n```\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "26cd2671-1944-582e-a712-b3c82b1e06fb",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# Markdown 原文定位\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "e1c2aada-5ed9-57c4-97fc-6f70ebd08372",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.3,
+          "text": "## 行号\nMarkdown 行号从 1 开始，行范围包含首尾两行。末尾换行结束当前行，不凭空增加新行。\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "ff80fe59-e9a4-5b71-b271-93214c28a098",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 19,
+            "line_start": 15
+          },
+          "score": 0.3,
+          "text": "## 表格\n| 类型 | 定位 |\n| --- | --- |\n| PDF | 物理页码 |\n| Markdown | 固定修订行范围 |\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "30ba3a90-a7bf-5da6-89d4-e4a275906748",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.1,
+          "text": "## 生成\n内部知识点单元独立生成，按顺序组装章节 Markdown。保存单元进度和输入版本，失败时局部重试。\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q12",
+      "query": "Markdown 行号 末尾换行",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 87.509,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "e1c2aada-5ed9-57c4-97fc-6f70ebd08372",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.8,
+          "text": "## 行号\nMarkdown 行号从 1 开始，行范围包含首尾两行。末尾换行结束当前行，不凭空增加新行。\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "f0790844-34d0-59eb-95f8-86d6eb94001b",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 14,
+            "line_start": 6
+          },
+          "score": 0.4,
+          "text": "## 接口示例\n下面的标识符属于源代码，不能被当作标题。\n\n```python\ndef sync_markdown(relative_path):\n    return {\"path\": relative_path}\n# code heading is not a document heading\n```\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "26cd2671-1944-582e-a712-b3c82b1e06fb",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# Markdown 原文定位\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "ff80fe59-e9a4-5b71-b271-93214c28a098",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 19,
+            "line_start": 15
+          },
+          "score": 0.3,
+          "text": "## 表格\n| 类型 | 定位 |\n| --- | --- |\n| PDF | 物理页码 |\n| Markdown | 固定修订行范围 |\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "30ba3a90-a7bf-5da6-89d4-e4a275906748",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.1,
+          "text": "## 生成\n内部知识点单元独立生成，按顺序组装章节 Markdown。保存单元进度和输入版本，失败时局部重试。\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q13",
+      "query": "章节笔记 原文 修订",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 87.898,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "610e3998-2f53-5e77-a1ac-02b6af3c99e8",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.8,
+          "text": "## 来源\n一份原文可以生成多篇章节笔记，每篇来源笔记只绑定一份原文的具体修订和阅读范围。\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "fc276640-6d7c-5bb0-afe2-9be31f42166b",
+          "file_id": "0217458d-4817-45dd-976b-eac2aa25096e",
+          "revision_id": "808e6325-b8b0-4ba1-966a-2db4617a55d2",
+          "view_id": "5b998023-c1af-4219-a28c-e372fe2d9e5f",
+          "relative_path": "engineering/security.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.3,
+          "text": "## 撤权\n撤权后列表、搜索片段与原文回读重新检查当前授权；来源笔记不能绕过原文限制。\n",
+          "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "26cd2671-1944-582e-a712-b3c82b1e06fb",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# Markdown 原文定位\n\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "ff80fe59-e9a4-5b71-b271-93214c28a098",
+          "file_id": "a8586bcf-1c8d-4bb7-8a4c-66a030ab6423",
+          "revision_id": "bf70e12d-dceb-4557-83d2-1303a7bc8210",
+          "view_id": "f5fbd3de-1641-470f-9db4-781278ddd3fa",
+          "relative_path": "guides/markdown.md",
+          "locator": {
+            "line_end": 19,
+            "line_start": 15
+          },
+          "score": 0.3,
+          "text": "## 表格\n| 类型 | 定位 |\n| --- | --- |\n| PDF | 物理页码 |\n| Markdown | 固定修订行范围 |\n",
+          "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "217d039b-24bb-5d00-99fe-723d63584d1f",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# 阅读笔记组织\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q14",
+      "query": "TopicHub 双链",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 18.297,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "0462794f-2872-5334-bdbe-841414b58181",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.2,
+          "text": "## 导航\nSource、Note、TopicHub 三类节点通过源自、主题和显式双链关系导航；图谱不执行事实推理。\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q15",
+      "query": "证据不足 澄清",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 1,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 19.518,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "b5591d56-7e6d-51f9-8dbc-93e2da76f812",
+          "file_id": "e4ceb637-acb8-4fb5-a77d-beb14908bb82",
+          "revision_id": "b7b74a6e-b3d6-4729-9528-36750ffe6fd5",
+          "view_id": "1009607b-5d51-4a95-976d-592abce644a6",
+          "relative_path": "guides/agent.md",
+          "locator": {
+            "line_end": 8,
+            "line_start": 6
+          },
+          "score": 0.4,
+          "text": "## 缺证处理\n证据不足时说明缺口或提出澄清问题，等待用户，不自主追加检索或阅读。\n\n",
+          "source_sha256": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q16",
+      "query": "风险操作 人工笔记",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 5,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 73.283,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "b667f5dc-6577-5038-8a27-5afb2b9f97f7",
+          "file_id": "e4ceb637-acb8-4fb5-a77d-beb14908bb82",
+          "revision_id": "b7b74a6e-b3d6-4729-9528-36750ffe6fd5",
+          "view_id": "1009607b-5d51-4a95-976d-592abce644a6",
+          "relative_path": "guides/agent.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.6,
+          "text": "## 风险操作\n普通授权新建自动执行，修改人工笔记或扩大共享先说明影响并等待确认；目标占用和版本冲突直接拒绝。\n",
+          "source_sha256": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "983b93ed-40c0-5255-a29f-b407e1e41c6a",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 10,
+            "line_start": 9
+          },
+          "score": 0.4,
+          "text": "## 中断恢复\n幂等键标识一次请求，同键同内容复用原操作。文件操作账本记录准备、文件生效和数据库提交，恢复时核对实际文件归属。\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "610e3998-2f53-5e77-a1ac-02b6af3c99e8",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 5,
+            "line_start": 3
+          },
+          "score": 0.4,
+          "text": "## 来源\n一份原文可以生成多篇章节笔记，每篇来源笔记只绑定一份原文的具体修订和阅读范围。\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        },
+        {
+          "rank": 4,
+          "chunk_id": "28924e1c-b112-5914-8648-ed501bb6a23b",
+          "file_id": "798734f0-63bb-42ce-aa7c-97fbf3d963f2",
+          "revision_id": "8151056a-5128-4c64-bd7b-72ea2e04b92e",
+          "view_id": "bb00bf2f-7c91-42b4-bfa2-73b4bda4e6b7",
+          "relative_path": "engineering/versioning.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# 版本与操作记录\n\n",
+          "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+          "readback_ok": true
+        },
+        {
+          "rank": 5,
+          "chunk_id": "217d039b-24bb-5d00-99fe-723d63584d1f",
+          "file_id": "c5da5726-2914-4d93-b5f1-cc386da607f9",
+          "revision_id": "24d5b246-9547-4e61-8d3b-d3d98b750e75",
+          "view_id": "545569f1-c5db-4354-89c1-f25e4682e18f",
+          "relative_path": "guides/notes.md",
+          "locator": {
+            "line_end": 2,
+            "line_start": 1
+          },
+          "score": 0.3,
+          "text": "# 阅读笔记组织\n\n",
+          "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q17",
+      "query": "content hash identity",
+      "prefix": "pdf",
+      "split": "dev",
+      "core": false,
+      "answerable": true,
+      "returned_count": 3,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 75.171,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "baabeb14-f909-5ac0-93be-faf0a637d905",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 1,
+            "block_id": "p1-b5"
+          },
+          "score": 0.3,
+          "text": "A content hash detects bytes; it is not a file identity.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "45b447f1-6a21-530c-982f-0b1dac872c85",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 1,
+            "block_id": "p1-b1"
+          },
+          "score": 0.1,
+          "text": "Chapter 1 - Document identity",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        },
+        {
+          "rank": 3,
+          "chunk_id": "77bf6227-c5e7-530f-bcb4-0333febcb568",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 1,
+            "block_id": "p1-b3"
+          },
+          "score": 0.1,
+          "text": "Renaming a file does not have to change its identity.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q18",
+      "query": "citation parse view",
+      "prefix": "pdf",
+      "split": "heldout",
+      "core": false,
+      "answerable": true,
+      "returned_count": 2,
+      "group_ranks": [
+        1
+      ],
+      "covered_groups": 1,
+      "recall_at_5": 1.0,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "readback_ok": true,
+      "elapsed_ms": 41.947,
+      "hits": [
+        {
+          "rank": 1,
+          "chunk_id": "0d5ab026-7e23-501b-8d28-341c7319af4c",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 3,
+            "block_id": "p3-b15"
+          },
+          "score": 0.2,
+          "text": "Extracted text and coordinates also belong to a parse view.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        },
+        {
+          "rank": 2,
+          "chunk_id": "367409ec-1f0c-5f2b-88cb-dc11c1fc0283",
+          "file_id": "394ed387-e89c-4b78-ba88-398bfe422d84",
+          "revision_id": "5776f39a-4092-460e-abb3-d3e6ac27e561",
+          "view_id": "2c73a564-00dd-4ded-b28d-24c4ebb4e364",
+          "relative_path": "pdf/reading-guide.pdf",
+          "locator": {
+            "page": 3,
+            "block_id": "p3-b14"
+          },
+          "score": 0.1,
+          "text": "A citation identifies a source revision and a location.",
+          "source_sha256": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc",
+          "readback_ok": true
+        }
+      ]
+    },
+    {
+      "id": "q19",
+      "query": "量子纠错阈值",
+      "prefix": null,
+      "split": "dev",
+      "core": false,
+      "answerable": false,
+      "returned_count": 0,
+      "group_ranks": [],
+      "covered_groups": 0,
+      "recall_at_5": null,
+      "hit_at_5": null,
+      "mrr_at_5": null,
+      "readback_ok": true,
+      "elapsed_ms": 4.691,
+      "hits": []
+    },
+    {
+      "id": "q20",
+      "query": "火星地幔同位素",
+      "prefix": null,
+      "split": "heldout",
+      "core": false,
+      "answerable": false,
+      "returned_count": 0,
+      "group_ranks": [],
+      "covered_groups": 0,
+      "recall_at_5": null,
+      "hit_at_5": null,
+      "mrr_at_5": null,
+      "readback_ok": true,
+      "elapsed_ms": 11.794,
+      "hits": []
+    }
+  ]
+}

@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
+from .access_logging import install_access_log_filter
 from .errors import KnowledgeError
 from .access import AccessService, Actor
 from .folder_sync import sync_folder
@@ -69,6 +70,7 @@ class ReadGrantRequest(BaseModel):
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Uvicorn uses this factory; importing this module does not connect to a DB."""
     settings = settings or Settings.from_env()
+    install_access_log_filter()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

@@ -1,6 +1,13 @@
 """One shared search contract through HTTP and a real MCP protocol exchange."""
 import json
 
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from noodlekb.errors import KnowledgeError
+from noodlekb.models import FileRevision, KnowledgeChunk
+
 from fastapi.testclient import TestClient
 
 from test_read_access import OWNER, app_for, create_client, grant, rpc
@@ -47,3 +54,43 @@ def test_search_request_limits_are_consistent(database, roots):
             assert client.get("/v1/search", headers=OWNER, params=params).status_code in (403, 422)
             result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": params}).json()["result"]
             assert result["isError"] is True
+
+
+@pytest.mark.parametrize("failure, code, status", [
+    ("missing", "EVIDENCE_UNAVAILABLE", 503),
+    ("corrupt", "EVIDENCE_UNAVAILABLE", 503),
+    ("mismatch", "INDEX_EVIDENCE_MISMATCH", 409),
+    ("unavailable", "SERVICE_NOT_READY", 503),
+])
+def test_http_mcp_evidence_errors_are_explicit_and_do_not_leak(database, roots, monkeypatch, failure, code, status):
+    knowledge, data = roots
+    private_body = "SVM synthetic private sentence"
+    (knowledge / "private-guide.md").write_text("# SVM\n" + private_body, encoding="utf-8")
+    with TestClient(app_for(database, roots)) as client:
+        service = client.app.state.service
+        saved = service.sync_markdown("private-guide.md")
+        authorized = create_client(client, "allowed")
+        denied = create_client(client, "denied")
+        grant(client, "allowed", saved)
+        assert client.post("/v1/index", headers=OWNER, json={}).status_code == 200
+        with Session(service.engine) as session:
+            reference = session.get(FileRevision, saved["revision_id"]).snapshot_ref
+        if failure == "missing":
+            (data / reference).unlink()
+        elif failure == "corrupt":
+            (data / reference).write_bytes(b"corrupt private bytes")
+        elif failure == "mismatch":
+            with service.job_transaction() as session:
+                session.scalar(select(KnowledgeChunk)).text = "wrong fragment"
+        else:
+            def unavailable(*args, **kwargs):
+                raise KnowledgeError("SERVICE_NOT_READY", str(data / reference) + private_body, 503)
+            monkeypatch.setattr(service, "read_revision", unavailable)
+        http = client.get("/v1/search", headers=authorized, params={"query": "SVM", "top_k": 1})
+        assert http.status_code == status and http.json()["code"] == code
+        mcp = rpc(client, authorized, "tools/call", {"name": "search", "arguments": {"query": "SVM", "top_k": 1}}).json()["result"]
+        assert mcp.get("isError") is True and code in json.dumps(mcp)
+        for response in (http.text, json.dumps(mcp)):
+            assert private_body not in response and reference not in response
+            assert saved["file_id"] not in response and "private-guide.md" not in response
+        assert client.get("/v1/search", headers=denied, params={"query": "SVM"}).json()["matches"] == []

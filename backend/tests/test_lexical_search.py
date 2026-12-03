@@ -255,3 +255,109 @@ def test_search_rejects_invalid_inputs_without_sql_interpolation(lexical_service
     service, _ = lexical_service
     with pytest.raises(KnowledgeError):
         search(service, **kwargs)
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_authorized_snapshot_failure_is_not_an_empty_top_k(lexical_service, damage):
+    service, knowledge = lexical_service
+    first = put(service, knowledge, "first.md", "# SVM\nSVM first evidence.")
+    second = put(service, knowledge, "second.md", "# SVM\nSVM second evidence.")
+    index_documents(service)
+    access, actor = reader(service, first)
+    access.set_grant(actor.client_id, second["file_id"], second["revision_id"], second["view_id"], True)
+    top = search(service, "SVM", top_k=1, actor=actor)["matches"][0]
+    with Session(service.engine) as session:
+        reference = session.get(FileRevision, top["revision_id"]).snapshot_ref
+    snapshot = service.data_root / reference
+    if damage == "missing":
+        snapshot.unlink()
+    else:
+        snapshot.write_bytes(b"damaged snapshot with private content")
+    assert search(service, "unmatchedtoken", actor=actor)["matches"] == []
+    with pytest.raises(KnowledgeError) as caught:
+        search(service, "SVM", top_k=1, actor=actor)
+    assert caught.value.code == "EVIDENCE_UNAVAILABLE" and caught.value.status == 503
+    assert reference not in caught.value.message and "private content" not in caught.value.message
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_authorized_pdf_output_failure_is_explicit(lexical_service, damage):
+    service, knowledge = lexical_service
+    (knowledge / "book.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    pending = service.sync_pdf("book.pdf", allow_cloud=True)
+    ready = complete(service, FakeParser("outputfailure"), pending["job_id"])
+    index_documents(service)
+    with Session(service.engine) as session:
+        reference = session.get(ParsedView, ready["view_id"]).internal_output_ref
+    output = service.data_root / reference
+    if damage == "missing":
+        output.unlink()
+    else:
+        output.write_bytes(b"{}")
+    with pytest.raises(KnowledgeError) as caught:
+        search(service, "outputfailure", top_k=1)
+    assert caught.value.code == "EVIDENCE_UNAVAILABLE" and caught.value.status == 503
+    assert reference not in caught.value.message
+
+
+def test_index_text_mismatch_is_an_error(lexical_service):
+    service, knowledge = lexical_service
+    put(service, knowledge, "guide.md", "# SVM\nSVM original evidence.")
+    index_documents(service)
+    with service.job_transaction() as session:
+        session.scalar(select(KnowledgeChunk)).text = "not the fixed source fragment"
+    with pytest.raises(KnowledgeError) as caught:
+        search(service, "SVM", top_k=1)
+    assert caught.value.code == "INDEX_EVIDENCE_MISMATCH" and caught.value.status == 409
+    assert "not the fixed source fragment" not in caught.value.message
+
+
+@pytest.mark.parametrize("change", ["revoke", "withdraw", "revision"])
+def test_read_error_rechecks_visibility_before_disclosing_failure(lexical_service, monkeypatch, change):
+    service, knowledge = lexical_service
+    saved = put(service, knowledge, "guide.md", "# SVM\nSVM private evidence.")
+    index_documents(service)
+    access, actor = reader(service, saved)
+
+    def changed_before_failed_read(*args, **kwargs):
+        if change == "revoke":
+            access.set_grant(actor.client_id, saved["file_id"], saved["revision_id"], saved["view_id"], False)
+        elif change == "withdraw":
+            (knowledge / "guide.md").unlink()
+            sync_folder(service)
+        else:
+            put(service, knowledge, "guide.md", "# New\nChanged original.")
+        raise KnowledgeError("SNAPSHOT_MISSING", "private path and private evidence", 409)
+
+    monkeypatch.setattr(service, "read_revision", changed_before_failed_read)
+    assert search(service, "SVM", actor=actor)["matches"] == []
+
+
+@pytest.mark.parametrize("had_index", [False, True])
+def test_cross_directory_move_before_publish_rechecks_scope_and_preserves_old_index(lexical_service, monkeypatch, had_index):
+    service, knowledge = lexical_service
+    saved = put(service, knowledge, "course/guide.md", "# SVM\nSVM source keeps its identity.")
+    if had_index:
+        assert index_documents(service)["indexed_count"] == 1
+    with Session(service.engine) as session:
+        previous = list(session.scalars(select(KnowledgeChunk.chunk_id)))
+    original = indexing.chunk_markdown
+
+    def move_after_chunking(*args, **kwargs):
+        specs = original(*args, **kwargs)
+        (knowledge / "course-other").mkdir()
+        (knowledge / "course/guide.md").rename(knowledge / "course-other/moved.md")
+        sync_folder(service)
+        return specs
+
+    monkeypatch.setattr(indexing, "chunk_markdown", move_after_chunking)
+    result = index_documents(service, prefix="course/")
+    assert result["indexed_count"] == result["unchanged_count"] == 0
+    assert result["errors"][0]["code"] == "INDEX_SCOPE_CHANGED"
+    with Session(service.engine) as session:
+        file = session.get(SourceFile, saved["file_id"])
+        assert file.path_key == "course-other/moved.md" and file.observed_revision_id == saved["revision_id"]
+        assert list(session.scalars(select(KnowledgeChunk.chunk_id))) == previous
+        assert file.indexed_view_id == (saved["view_id"] if had_index else None)
+    assert search(service, "SVM", prefix="course")["matches"] == []
+    assert bool(search(service, "SVM", prefix="course-other")["matches"]) is had_index

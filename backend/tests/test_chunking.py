@@ -88,6 +88,47 @@ def test_pdf_blocks_captions_and_long_text_have_fixed_locations():
     assert chunk_pdf({"blocks": [], "headings": [], "visuals": artifact["visuals"]}) == []
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("opening,closing", [("```", "```"), ("```python", "```"), ("````text", "`````"), ("~~~python", "~~~~")])
+def test_fence_adjacent_to_prose_remains_complete(newline, opening, closing):
+    fence = newline.join([opening, "x", closing])
+    # The opening delimiter fits after the prose; the full fenced block does not.
+    prefix_size = 1800 - len(opening) - 2 * len(newline)
+    prose = "p" * prefix_size + newline
+    content = prose + fence
+    chunks = chunk_markdown(content, headings=[])
+    assert [chunk.text for chunk in chunks] == [prose, fence]
+    assert all(chunk.text.strip() for chunk in chunks)
+    assert "".join(chunk.text for chunk in chunks) == content
+    assert all(resolve_markdown(content, chunk.locator) == chunk.text for chunk in chunks)
+
+
+def test_default_limit_regression_fence_opening_stays_with_its_code():
+    prose = "p" * 1794 + "\n"
+    fence = "```\nx\n```"
+    chunks = chunk_markdown(prose + fence, headings=[])
+    assert [chunk.text for chunk in chunks] == [prose, fence]
+    assert all(resolve_markdown(prose + fence, chunk.locator) == chunk.text for chunk in chunks)
+
+
+@pytest.mark.parametrize("text,expected_offsets", [
+    ("a" * 8 + " " * 8, [(0, 8)]),
+    ("a" * 8 + " " * 8 + "b" * 8, [(0, 8), (16, 24)]),
+])
+def test_pdf_blank_subchunks_are_skipped_without_shifting_later_offsets(text, expected_offsets):
+    artifact = {
+        "blocks": [{"block_id": "p1-b1", "page": 1, "type": "text", "text": text}],
+        "headings": [{"block_id": "p1-b1", "page": 1, "title": "Chapter", "level": 1}],
+    }
+    chunks = chunk_pdf(artifact, max_chars=8)
+    assert all(chunk.text.strip() for chunk in chunks)
+    assert [(chunk.locator["char_start"], chunk.locator["char_end"]) for chunk in chunks] == expected_offsets
+    assert all(chunk.section_path == ["Chapter"] for chunk in chunks)
+    for chunk in chunks:
+        assert chunk.locator["page"] == 1 and chunk.locator["block_id"] == "p1-b1"
+        assert text[chunk.locator["char_start"]:chunk.locator["char_end"]] == chunk.text
+
+
 @pytest.mark.parametrize("limit", [0, -1, True, 1.5])
 def test_chunk_limits_are_positive_integers(limit):
     with pytest.raises(ValueError):

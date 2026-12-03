@@ -49,7 +49,7 @@ def _chunk_identity(view_id, ordinal, spec):
     return str(uuid5(NAMESPACE_URL, f"noodlekb:{view_id}:{INDEX_PROFILE_HASH}:{ordinal}:{digest}"))
 
 
-def _publish(service, file_id, document, specs):
+def _publish(service, file_id, document, specs, prefix=None):
     revision_id, view_id = document["revision_id"], document["view_id"]
     ids = [_chunk_identity(view_id, number, spec) for number, spec in enumerate(specs)]
     with service.job_transaction() as session:
@@ -62,6 +62,8 @@ def _publish(service, file_id, document, specs):
                 or revision.content_sha256 != document["content_sha256"]
                 or view is None or view.revision_id != revision_id or view.status != "PARSED"):
             raise KnowledgeError("INDEX_INPUT_CHANGED", "资料输入已变化，未发布本次索引。", 409)
+        if prefix and file.path_key != prefix and not file.path_key.startswith(prefix + "/"):
+            raise KnowledgeError("INDEX_SCOPE_CHANGED", "资料已移出指定目录，未发布本次索引。", 409)
         try:
             current_view = service._default_parsed_view(session, revision_id, file.kind)
         except KnowledgeError:
@@ -118,7 +120,7 @@ def index_documents(service, prefix=None):
             else:
                 result["skipped_count"] += 1
                 continue
-            outcome = _publish(service, file_id, document, specs)
+            outcome = _publish(service, file_id, document, specs, prefix=prefix)
             result[outcome + "_count"] += 1
             result["files"].append({"file_id": file_id, "revision_id": revision_id,
                                     "view_id": document["view_id"], "outcome": outcome,

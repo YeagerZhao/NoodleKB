@@ -155,3 +155,13 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；新迁移是0005_lexical_search。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
 
 [公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测约定](../docs/blueprint/execution/g2-retrieval-and-reading/EVALUATION.md)。
+
+## G2 第二轮修补说明
+
+默认启动应用会给Uvicorn访问日志安装查询串过滤器，保留方法、路径和状态，不记录搜索词或目录参数。自定义反向代理及其他日志需要各自配置；`Cache-Control: no-store`只管响应缓存。
+
+search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDENCE_UNAVAILABLE`（503），片段与原文不一致返回 `INDEX_EVIDENCE_MISMATCH`（409）。撤权及失效资料仍先剔除。索引构建后移出请求目录返回 `INDEX_SCOPE_CHANGED`，原有效索引不被本次操作覆盖。
+
+测试与公开评测共用 `checked_test_database`：只接受明确的本地测试库、`postgresql+psycopg`及无查询参数的URL，数据库名中test须为独立名称段，如 `noodlekb_test`。显式固定地址、端口及UUID测试schema；冲突的PGHOSTADDR/PGPORT和启用的PGSERVICE/PGOPTIONS在创建引擎前拒绝。迁移与HTTP测试额外连接复用同一校验配置，不再靠全局PGOPTIONS切换。运行前自行准备独立测试库，不能用日常开发库代替。
+
+切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [修补报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。

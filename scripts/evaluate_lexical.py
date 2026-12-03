@@ -25,11 +25,11 @@ from alembic import command
 from alembic.config import Config
 from pypdf import PdfReader
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 
 from noodlekb.jobs import PdfWorker
 from noodlekb.parsing.pdf import normalize_blocks
 from noodlekb.service import FileService
+from noodlekb.test_database import checked_test_database
 
 FIXTURES = ROOT / "evals/fixtures/g2-lexical"
 
@@ -83,28 +83,22 @@ class FixtureParser:
 
 @contextmanager
 def evaluation_service():
-    url = make_url(os.environ.get("NOODLE_TEST_DATABASE_URL", ""))
-    # Driver query parameters can override the apparent host, database or search_path.
-    # This runner needs none, so reject all of them before constructing an engine.
-    if (url.query or url.drivername != "postgresql+psycopg" or url.host not in {"localhost", "127.0.0.1", "::1"}
-            or not url.database or "test" not in url.database.lower() or url.database.lower() == "noodlekb_dev"):
-        raise ValueError("Use an explicitly named local test database, never the development database")
+    database_config = checked_test_database(os.environ.get("NOODLE_TEST_DATABASE_URL", ""))
     schema = "g2eval_" + uuid4().hex
-    admin = create_engine(url, connect_args={"options": "-csearch_path=public"})
-    saved = {key: os.environ.get(key) for key in ("PGOPTIONS", "NOODLE_DATABASE_URL")}
+    admin = create_engine(database_config.url, connect_args=database_config.connect_args("public"))
     engine, service, created = None, None, False
     temp_root = ROOT / ".local/g2-r2/eval-tmp"
-    temp_root.mkdir(parents=True, exist_ok=True)
     try:
         with admin.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         created = True
-        os.environ["PGOPTIONS"] = "-csearch_path=" + schema
-        os.environ["NOODLE_DATABASE_URL"] = url.render_as_string(hide_password=False)
+        engine = create_engine(database_config.url, connect_args=database_config.connect_args(schema))
         config = Config(str(ROOT / "backend/alembic.ini"))
         config.set_main_option("script_location", str(ROOT / "backend/alembic"))
-        command.upgrade(config, "head")
-        engine = create_engine(url, connect_args={"options": "-csearch_path=" + schema})
+        with engine.connect() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+        temp_root.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix="g2eval_", dir=temp_root) as temporary:
             knowledge, data = Path(temporary) / "knowledge", Path(temporary) / "data"
             knowledge.mkdir()
@@ -116,20 +110,18 @@ def evaluation_service():
                 service.stop()
     finally:
         try:
-            if engine is not None:
-                engine.dispose()
-            if created:
-                if not re.fullmatch(r"g2eval_[0-9a-f]{32}", schema):
-                    raise ValueError("Refusing unexpected cleanup target")
-                with admin.begin() as connection:
-                    connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            try:
+                if engine is not None:
+                    engine.dispose()
+            finally:
+                if created:
+                    if not re.fullmatch(r"g2eval_[0-9a-f]{32}", schema):
+                        raise ValueError("Refusing unexpected cleanup target")
+                    with admin.begin() as connection:
+                        connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         finally:
             admin.dispose()
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+
 
 
 def readback(service, hit):

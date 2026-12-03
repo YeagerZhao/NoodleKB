@@ -46,6 +46,17 @@ def _joined_query(*columns):
     )
 
 
+def _candidate_is_current(service, candidate, actor, prefix, kind):
+    # A failed historical read can race with revocation or a new source revision.
+    # Check visibility again before disclosing even the existence of a fault.
+    service._require_running()
+    with Session(service.engine) as session:
+        return session.scalar(_joined_query(KnowledgeChunk.chunk_id).where(
+            *_current_conditions(actor, prefix, kind),
+            KnowledgeChunk.chunk_id == candidate["chunk_id"],
+        ).limit(1)) is not None
+
+
 def _read_args(file_id, revision_id, view_id, locator):
     args = {"file_id": file_id, "revision_id": revision_id, "view_id": view_id}
     if "page" in locator:
@@ -98,10 +109,17 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER):
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], candidate["locator"])
         try:
             document = service.read_revision(**args, actor=actor)
-        except KnowledgeError:
-            continue
-        if _fragment_matches(document, candidate["locator"], candidate["text"]):
-            verified.append(candidate | {"read_args": args})
+        except KnowledgeError as error:
+            if error.code == "SERVICE_NOT_READY":
+                raise KnowledgeError("SERVICE_NOT_READY", "资料服务暂不可用。", 503) from None
+            if not _candidate_is_current(service, candidate, actor, prefix, kind):
+                continue
+            raise KnowledgeError("EVIDENCE_UNAVAILABLE", "检索证据暂不可读取。", 503) from None
+        if not _fragment_matches(document, candidate["locator"], candidate["text"]):
+            if not _candidate_is_current(service, candidate, actor, prefix, kind):
+                continue
+            raise KnowledgeError("INDEX_EVIDENCE_MISMATCH", "检索证据与固定原文不一致。", 409)
+        verified.append(candidate | {"read_args": args})
     if verified:
         # A new session/query avoids ORM identity-map caching and sees current
         # grants, disabled clients, moves, withdrawal and observed-revision changes.
