@@ -110,3 +110,11 @@ uv run --locked --env-file ../.env pytest
 数据库集成测试需要 NOODLE_TEST_DATABASE_URL，指向允许创建临时测试结构的开发或测试库，不能指向正式用户库。未配置时会跳过这些测试；“跳过”不等于通过。本轮实际跑了哪些检查、是否通过，查看本轮 REPORT，本文不预写成绩。
 
 当前资料接口只供本人凭证访问，默认 PRIVATE。本地 HTTP 端口监听 127.0.0.1。
+
+## 6. 手动同步整个资料目录
+
+本机服务启动后，用本人凭证向 `POST /v1/folder-sync` 发起无请求体的调用。扫描范围来自 `NOODLE_KNOWLEDGE_ROOT`。它会登记 Markdown 和 PDF，跳过内部目录、配置的数据目录和链接。该入口和单文件同步共用保存版本的逻辑。
+
+结果中的 `files` 给出相对路径、文件和修订编号及 `outcome`。新文件为 `created`，同一文件的新修订为 `updated`，版本复用为 `unchanged`。PDF 另有任务编号，新版本需要独立授权。
+
+`unsupported_file_count` 只统计发现的不支持格式的普通文件。部分目录或文件处理失败时，`status` 为 `partial`，逐项原因在 `errors`。本轮扫描只处理发现和更新，文件移走后暂需等下一阶段的移动与撤回能力。三次同步、版本回读和 Windows 边界验证详见 [实施报告](../docs/blueprint/execution/step-04-g1-folder-sync/REPORT.md)。

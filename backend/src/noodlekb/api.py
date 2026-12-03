@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .errors import KnowledgeError
+from .folder_sync import sync_folder
 from .jobs import PdfWorker
 from .parsing import pdf_assets
 from .parsing.mineru import MinerUParser
@@ -111,6 +112,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @private.post("/sync-markdown")
     def sync_markdown(body: SyncMarkdownRequest):
         return app.state.service.sync_markdown(body.relative_path)
+
+    @private.post("/folder-sync")
+    def folder_sync():
+        return sync_folder(app.state.service)
 
     @private.post("/sync-pdf", status_code=202)
     def sync_pdf(body: SyncPdfRequest):

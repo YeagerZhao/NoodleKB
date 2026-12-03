@@ -25,6 +25,14 @@ MAX_MARKDOWN_BYTES = 10 * 1024 * 1024
 INTERNAL_PARTS = {".git", ".noodle", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
 
 
+def check_unlinked_path(root: Path, relative: Path):
+    current = root
+    for part in ("", *relative.parts):
+        current = current / part
+        if current.is_symlink() or current.is_junction():
+            raise KnowledgeError("PATH_OUT_OF_SCOPE", "同步不跟随符号链接或目录联接。", 403)
+
+
 def parse_markdown(content: str, fallback_title: str) -> tuple[str, list, str]:
     """只识别 # 标题；围栏代码中的 # 不是标题，位置始终指原文行。"""
     lines, headings, stack = content.splitlines(), [], []
@@ -133,7 +141,7 @@ class FileService:
                 ) from None
             raise
 
-    def _source(self, relative_path: str, suffix=".md") -> tuple[Path, str, str]:
+    def _source(self, relative_path: str, suffix=".md", *, folder_scan: bool = False) -> tuple[Path, str, str]:
         requested = Path(relative_path)
         windows_path = PureWindowsPath(relative_path)
         if not relative_path or requested.anchor or windows_path.anchor or ".." in windows_path.parts:
@@ -141,6 +149,9 @@ class FileService:
         if any(part.casefold() in INTERNAL_PARTS for part in windows_path.parts):
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部文件不能作为资料接入。", 403)
         try:
+            if folder_scan:
+                # Recheck inside the file write lock, just before opening the discovered path.
+                check_unlinked_path(self.knowledge_root, requested)
             source = (self.knowledge_root / requested).resolve(strict=True)
         except (OSError, RuntimeError):
             raise KnowledgeError("FILE_NOT_FOUND", "找不到指定资料。", 404) from None
@@ -199,10 +210,10 @@ class FileService:
             with self._write_transaction() as session:
                 yield session
 
-    def sync_pdf(self, relative_path: str, allow_cloud: bool = False) -> dict:
+    def sync_pdf(self, relative_path: str, allow_cloud: bool = False, *, folder_scan: bool = False) -> dict:
         with self._write_lock:
             self._require_running()
-            return pdf_ingest.sync_pdf(self, relative_path, allow_cloud)
+            return pdf_ingest.sync_pdf(self, relative_path, allow_cloud, folder_scan=folder_scan)
 
     def get_pdf_job(self, job_id: str) -> dict:
         return pdf_ingest.get_pdf_job(self, job_id)
@@ -226,10 +237,10 @@ class FileService:
         except UnicodeDecodeError:
             raise KnowledgeError("INVALID_ENCODING", "Markdown 必须是 UTF-8 编码。", 422) from None
 
-    def sync_markdown(self, relative_path: str) -> dict:
+    def sync_markdown(self, relative_path: str, *, folder_scan: bool = False) -> dict:
         with self._write_lock:
             self._require_running()
-            source, displayed, path_key = self._source(relative_path)
+            source, displayed, path_key = self._source(relative_path, folder_scan=folder_scan)
             try:
                 with source.open("rb") as stream:
                     data = stream.read(MAX_MARKDOWN_BYTES + 1)
@@ -237,9 +248,12 @@ class FileService:
                 raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
             if len(data) > MAX_MARKDOWN_BYTES:
                 raise KnowledgeError("FILE_TOO_LARGE", "本步 Markdown 大小上限为 10 MiB。", 413)
+            if b"\0" in data:
+                raise KnowledgeError("INVALID_MARKDOWN_CONTENT", "Markdown 包含无法保存的空字符。", 422)
             fingerprint = hashlib.sha256(data).hexdigest()
             with self._write_transaction() as session:
                 file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+                created = file is None
                 if file is None:
                     file = SourceFile(
                         file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
@@ -285,11 +299,14 @@ class FileService:
                         ))
                 file.relative_path, file.observed_revision_id = displayed, revision.revision_id
                 file.status, file.last_sync_at = view.status, datetime.now(timezone.utc)
-                return {
+                result = {
                     "file_id": file.file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
                     "relative_path": displayed, "content_sha256": fingerprint, "status": view.status,
                     "changed": changed, "title": view.title,
                 }
+                if folder_scan:
+                    result["outcome"] = "created" if created else ("updated" if changed else "unchanged")
+                return result
 
     def list_files(self) -> list[dict]:
         self._require_running()

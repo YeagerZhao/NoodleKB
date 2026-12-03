@@ -1,0 +1,80 @@
+"""Discover local documents and delegate versioning to single-file ingestion."""
+
+from os import scandir
+from pathlib import Path
+
+from .errors import KnowledgeError
+from .service import INTERNAL_PARTS, FileService, check_unlinked_path
+
+_SUPPORTED = {".md", ".pdf"}
+
+
+def _error(path: Path, code: str, message: str) -> dict:
+    return {"relative_path": path.as_posix(), "code": code, "message": message}
+
+
+def _discover(service: FileService, errors: list):
+    root = service.knowledge_root
+    pending = [Path(".")]
+    candidates = []
+    visited = unsupported = 0
+    while pending:
+        directory = pending.pop()
+        try:
+            check_unlinked_path(root, directory)
+            with scandir(root / directory) as entries:
+                for entry in entries:
+                    visited += 1
+                    relative = directory / entry.name
+                    path = root / relative
+                    if entry.name.casefold() in INTERNAL_PARTS or path == service.data_root:
+                        continue
+                    try:
+                        if entry.is_symlink() or path.is_junction():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(relative)
+                        elif entry.is_file(follow_symlinks=False):
+                            if relative.suffix.lower() in _SUPPORTED:
+                                candidates.append(relative)
+                            else:
+                                unsupported += 1
+                    except OSError:
+                        errors.append(_error(relative, "FILE_UNREADABLE", "无法检查目录项。"))
+        except KnowledgeError as error:
+            errors.append(_error(directory, error.code, error.message))
+        except OSError:
+            errors.append(_error(directory, "DIRECTORY_UNREADABLE", "无法完整读取目录。"))
+    return sorted(candidates, key=Path.as_posix), visited, unsupported
+
+
+def sync_folder(service: FileService) -> dict:
+    service._require_running()
+    files, errors = [], []
+    candidates, visited, unsupported = _discover(service, errors)
+    for relative in candidates:
+        try:
+            if relative.suffix.lower() == ".md":
+                item = service.sync_markdown(relative.as_posix(), folder_scan=True)
+                fields = ("file_id", "revision_id", "view_id", "outcome", "status")
+            else:
+                item = service.sync_pdf(relative.as_posix(), allow_cloud=False, folder_scan=True)
+                fields = ("file_id", "revision_id", "view_id", "job_id", "outcome", "status")
+        except KnowledgeError as error:
+            if error.status >= 500:
+                raise
+            errors.append(_error(relative, error.code, error.message))
+        except OSError:
+            errors.append(_error(relative, "FILE_UNREADABLE", "无法完成该文件的同步。"))
+        else:
+            files.append({"relative_path": relative.as_posix(), **{name: item[name] for name in fields}})
+    return {
+        "status": "partial" if errors else "completed",
+        "visited_entry_count": visited,
+        "processed_count": len(candidates),
+        "success_count": len(files),
+        "failed_count": len(errors),
+        "unsupported_file_count": unsupported,
+        "files": files,
+        "errors": sorted(errors, key=lambda entry: entry["relative_path"]),
+    }

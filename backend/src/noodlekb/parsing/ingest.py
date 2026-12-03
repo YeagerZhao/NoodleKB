@@ -32,8 +32,8 @@ def _get_job(session, job_id):
     return job
 
 
-def sync_pdf(service, relative_path: str, allow_cloud: bool):
-    path, displayed, path_key = service._source(relative_path, ".pdf")
+def sync_pdf(service, relative_path: str, allow_cloud: bool, *, folder_scan: bool = False):
+    path, displayed, path_key = service._source(relative_path, ".pdf", folder_scan=folder_scan)
     try:
         with path.open("rb") as source:
             data = source.read(MAX_PDF_BYTES + 1)
@@ -47,13 +47,15 @@ def sync_pdf(service, relative_path: str, allow_cloud: bool):
     now = datetime.now(timezone.utc)
     with service._write_transaction() as session:
         file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+        created = file is None
         if file is None:
             file = SourceFile(file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
                               kind="PDF", status="QUEUED", last_sync_at=now)
             session.add(file)
             session.flush()
         revision = session.get(FileRevision, file.observed_revision_id) if file.observed_revision_id else None
-        if revision is None or revision.content_sha256 != fingerprint:
+        changed = revision is None or revision.content_sha256 != fingerprint
+        if changed:
             reference = service._save_snapshot(data, fingerprint, ".pdf")
             revision = FileRevision(revision_id=str(uuid4()), file_id=file.file_id, content_sha256=fingerprint,
                                     snapshot_ref=reference, byte_size=len(data), created_at=now)
@@ -72,7 +74,10 @@ def sync_pdf(service, relative_path: str, allow_cloud: bool):
         # Repeated sync reuses the job and its consent. Permission has its own endpoint.
         file.relative_path = displayed
         file.observed_revision_id, file.status, file.last_sync_at = revision.revision_id, job.status, now
-        return _job_details(job, file.file_id)
+        result = _job_details(job, file.file_id)
+        if folder_scan:
+            result["outcome"] = "created" if created else ("updated" if changed else "unchanged")
+        return result
 
 
 def get_pdf_job(service, job_id):

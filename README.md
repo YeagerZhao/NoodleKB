@@ -13,6 +13,7 @@
 | 文档检查脚本与 CI 配置 | 已建立；远端 CI 尚未运行 |
 | Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；支持指定历史解析视图；见 [G1 修补报告](docs/blueprint/execution/step-02-g1/REPORT-02.md) |
 | 单份 PDF 持久解析任务与按页回读 | 真实课件的下载恢复、按页回读及按需保存裁图通过。范围下载优先取 V1 清单，见 [第二轮 PDF 实施报告](docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md) |
+| 手动目录同步 | 本地验证通过，一次发现 Markdown 和 PDF，按内容更新版本。见 [目录同步实施报告](docs/blueprint/execution/step-04-g1-folder-sync/REPORT.md) |
 | 混合检索与引用问答 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |
@@ -63,7 +64,7 @@ G0 样例和准备报告已交付。G1 已完成 Markdown 版本回读、单份 
 
 G2 提前验证三个接入对象只读兼容；G3 从不依赖模型的笔记保存/编辑开始，再接内部生成与自主整理。G0 实际结果见 [实施报告](docs/blueprint/execution/step-01-g0/REPORT.md)。G0 前最后修复见 [记录](docs/blueprint/execution/PRE-G0-FIXES-2026-12-02.md)。
 
-[单份 PDF 接入报告](docs/blueprint/execution/step-03-g1-pdf/REPORT.md) 记录后台任务、页码定位、真实调用与质量核对结果。G1 后续还有目录同步、移动识别和撤回状态。
+[单份 PDF 接入报告](docs/blueprint/execution/step-03-g1-pdf/REPORT.md) 记录后台任务、页码定位、真实调用与质量核对结果。G1 已验证目录同步的发现和更新，后续还有移动识别和撤回状态。
 
 应用第一次可试用后再考虑预览版本；MVP 验收通过后才发布 v0.1.0。当前未创建远端、未 push、未创建发布标签或 GitHub Release。
 
