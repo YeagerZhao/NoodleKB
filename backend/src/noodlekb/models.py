@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -19,6 +19,7 @@ class SourceFile(Base):
     file_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     relative_path: Mapped[str] = mapped_column(Text)
     path_key: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(16), default="MARKDOWN", server_default="MARKDOWN")
     visibility: Mapped[str] = mapped_column(String(16), default="PRIVATE", server_default="PRIVATE")
     observed_revision_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -57,6 +58,8 @@ class ParsedView(Base):
     title: Mapped[str] = mapped_column(Text)
     headings: Mapped[list] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16))
+    internal_output_ref: Mapped[str | None] = mapped_column(Text)
+    output_sha256: Mapped[str | None] = mapped_column(String(64))
 
 
 class EvidenceAnchor(Base):
@@ -70,3 +73,29 @@ class EvidenceAnchor(Base):
         String(36), ForeignKey("file_revisions.revision_id", name="fk_evidence_anchors_revision")
     )
     locator: Mapped[dict] = mapped_column(JSONB)
+
+
+class ParseJob(Base):
+    __tablename__ = "pdf_parse_jobs"
+    __table_args__ = (
+        UniqueConstraint("revision_id", "parse_profile_hash", name="uq_pdf_parse_job_input"),
+        CheckConstraint("page_count > 0 AND poll_count >= 0", name="ck_pdf_parse_job_counts"),
+        CheckConstraint(
+            "status IN ('QUEUED', 'RESERVING', 'UPLOADING', 'POLLING', 'READY', 'FAILED', 'NEEDS_REVIEW')",
+            name="ck_pdf_parse_job_status",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"))
+    parse_profile_hash: Mapped[str] = mapped_column(String(64))
+    profile: Mapped[dict] = mapped_column(JSONB)
+    page_count: Mapped[int] = mapped_column(Integer)
+    allow_cloud: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(16))
+    remote_batch_id: Mapped[str | None] = mapped_column(Text)
+    view_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("parsed_views.view_id"))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    poll_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

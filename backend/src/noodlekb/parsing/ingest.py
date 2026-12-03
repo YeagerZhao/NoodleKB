@@ -1,0 +1,158 @@
+"""PDF submission and reading. The worker publishes the actual parse result."""
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..errors import KnowledgeError
+from ..jobs import profile_hash
+from ..models import FileRevision, ParseJob, ParsedView, SourceFile
+from .mineru import MINERU_PROFILE
+from .pdf import inspect_pdf, validate_artifact
+
+MAX_PDF_BYTES = 50 * 1024 * 1024
+
+
+def _job_details(job, file_id):
+    return {
+        "job_id": job.job_id, "file_id": file_id, "revision_id": job.revision_id,
+        "view_id": job.view_id, "status": job.status, "page_count": job.page_count,
+        "allow_cloud": job.allow_cloud, "error_code": job.error_code, "poll_count": job.poll_count,
+    }
+
+
+def _get_job(session, job_id):
+    job = session.get(ParseJob, job_id)
+    if job is None:
+        raise KnowledgeError("PDF_JOB_NOT_FOUND", "找不到这项 PDF 解析任务。", 404)
+    return job
+
+
+def sync_pdf(service, relative_path: str, allow_cloud: bool):
+    path, displayed, path_key = service._source(relative_path, ".pdf")
+    try:
+        with path.open("rb") as source:
+            data = source.read(MAX_PDF_BYTES + 1)
+    except OSError:
+        raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
+    if len(data) > MAX_PDF_BYTES:
+        raise KnowledgeError("FILE_TOO_LARGE", "本步 PDF 大小上限为 50 MiB。", 413)
+    page_count = inspect_pdf(data)
+    fingerprint = hashlib.sha256(data).hexdigest()
+    profile_id = profile_hash(MINERU_PROFILE)
+    now = datetime.now(timezone.utc)
+    with service._write_transaction() as session:
+        file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+        if file is None:
+            file = SourceFile(file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
+                              kind="PDF", status="QUEUED", last_sync_at=now)
+            session.add(file)
+            session.flush()
+        revision = session.get(FileRevision, file.observed_revision_id) if file.observed_revision_id else None
+        if revision is None or revision.content_sha256 != fingerprint:
+            reference = service._save_snapshot(data, fingerprint, ".pdf")
+            revision = FileRevision(revision_id=str(uuid4()), file_id=file.file_id, content_sha256=fingerprint,
+                                    snapshot_ref=reference, byte_size=len(data), created_at=now)
+            session.add(revision)
+            session.flush()
+        else:
+            service._snapshot_bytes(revision)
+        job = session.scalar(select(ParseJob).where(
+            ParseJob.revision_id == revision.revision_id, ParseJob.parse_profile_hash == profile_id,
+        ))
+        if job is None:
+            job = ParseJob(job_id=str(uuid4()), revision_id=revision.revision_id, parse_profile_hash=profile_id,
+                           profile=MINERU_PROFILE, page_count=page_count, allow_cloud=allow_cloud,
+                           status="QUEUED", poll_count=0, created_at=now, updated_at=now)
+            session.add(job)
+        # Repeated sync reuses the job and its consent. Permission has its own endpoint.
+        file.relative_path = displayed
+        file.observed_revision_id, file.status, file.last_sync_at = revision.revision_id, job.status, now
+        return _job_details(job, file.file_id)
+
+
+def get_pdf_job(service, job_id):
+    service._require_running()
+    with Session(service.engine) as session:
+        job = _get_job(session, job_id)
+        revision = session.get(FileRevision, job.revision_id)
+        return _job_details(job, revision.file_id)
+
+
+def set_pdf_permission(service, job_id, allowed):
+    with service.job_transaction() as session:
+        job = _get_job(session, job_id)
+        job.allow_cloud = allowed
+        revision = session.get(FileRevision, job.revision_id)
+        return _job_details(job, revision.file_id)
+
+
+def retry_pdf_job(service, job_id):
+    with service.job_transaction() as session:
+        job = _get_job(session, job_id)
+        require_pdf_permission(service, job_id, session)
+        if job.status != "FAILED" or job.error_code != "MINERU_AUTH_FAILED" or job.remote_batch_id is not None:
+            raise KnowledgeError("PDF_RETRY_UNAVAILABLE", "仅能重试申请上传地址时被认证拒绝的任务。", 409)
+        job.status, job.error_code = "QUEUED", None
+        job.updated_at = datetime.now(timezone.utc)
+        revision = session.get(FileRevision, job.revision_id)
+        source = session.get(SourceFile, revision.file_id)
+        if source.observed_revision_id == job.revision_id and job.parse_profile_hash == profile_hash(MINERU_PROFILE):
+            source.status = "QUEUED"
+        return _job_details(job, revision.file_id)
+
+
+def require_pdf_permission(service, job_id, session=None):
+    if session is None:
+        with Session(service.engine) as read_session:
+            require_pdf_permission(service, job_id, read_session)
+        return
+    if not _get_job(session, job_id).allow_cloud:
+        raise KnowledgeError("PDF_CLOUD_NOT_ALLOWED", "这项任务目前未获外发授权。", 403)
+
+
+def save_pdf_artifact(service, artifact: dict) -> tuple[str, str]:
+    data = json.dumps(artifact, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    fingerprint = hashlib.sha256(data).hexdigest()
+    return service._save_snapshot(data, fingerprint, ".pdf-view.json"), fingerprint
+
+
+def read_pdf(service, session, file, revision, view, page):
+    if view is None:
+        views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
+        view = next((row for row in views if row.parse_profile_hash == profile_hash(MINERU_PROFILE)), None)
+        if view is None and len(views) == 1:
+            view = views[0]
+        if view is None and views:
+            raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的 PDF 视图，请明确指定。", 409)
+    if view is None or not view.internal_output_ref or not view.output_sha256:
+        raise KnowledgeError("PDF_NOT_READY", "PDF 还没有可读取的解析结果。", 409)
+    path = (service.data_root / view.internal_output_ref).resolve()
+    if not path.is_relative_to(service.data_root):
+        raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "解析产物引用不合法。", 409)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise KnowledgeError("PARSE_OUTPUT_MISSING", "找不到该视图的解析产物。", 409) from None
+    if hashlib.sha256(data).hexdigest() != view.output_sha256:
+        raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "解析产物与保存时的指纹不一致。", 409)
+    try:
+        result = json.loads(data)
+        job = session.scalar(select(ParseJob).where(ParseJob.view_id == view.view_id).limit(1))
+        if job is None or job.revision_id != revision.revision_id:
+            raise ValueError("missing publication record")
+        artifact = validate_artifact(result, job.page_count)
+    except (ValueError, KnowledgeError):
+        raise KnowledgeError("PARSE_OUTPUT_CORRUPTED", "当前无法验证解析产物。", 409) from None
+    if page is not None and (type(page) is not int or not 1 <= page <= artifact["page_count"]):
+        raise KnowledgeError("INVALID_RANGE", "物理页码超出原 PDF 范围。", 400)
+    blocks = [block for block in artifact["blocks"] if page is None or block["page"] == page]
+    return {
+        "file_id": file.file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
+        "content_sha256": revision.content_sha256, "text": "\n\n".join(block["text"] for block in blocks),
+        "headings": artifact["headings"], "page_count": artifact["page_count"], "page": page, "blocks": blocks,
+    }

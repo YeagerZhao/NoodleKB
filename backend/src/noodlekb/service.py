@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
 from .models import EvidenceAnchor, FileRevision, ParsedView, SourceFile
+from .parsing import ingest as pdf_ingest
 
 PARSE_PROFILE_HASH = hashlib.sha256(
     b"markdown-atx-v2;utf8-sig;fenced-code;valid-backtick-info;one-based-lines"
@@ -132,7 +133,7 @@ class FileService:
                 ) from None
             raise
 
-    def _source(self, relative_path: str) -> tuple[Path, str, str]:
+    def _source(self, relative_path: str, suffix=".md") -> tuple[Path, str, str]:
         requested = Path(relative_path)
         windows_path = PureWindowsPath(relative_path)
         if not relative_path or requested.anchor or windows_path.anchor or ".." in windows_path.parts:
@@ -149,8 +150,8 @@ class FileService:
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部目录的链接也不能作为资料接入。", 403)
         if not source.is_file():
             raise KnowledgeError("FILE_NOT_FOUND", "指定对象不是文件。", 404)
-        if source.suffix.lower() != ".md":
-            raise KnowledgeError("UNSUPPORTED_FORMAT", "这一步只支持 Markdown 文件。", 415)
+        if source.suffix.lower() != suffix:
+            raise KnowledgeError("UNSUPPORTED_FORMAT", f"此接口只接受 {suffix} 文件。", 415)
         displayed = source.relative_to(self.knowledge_root).as_posix()
         return source, displayed, os.path.normcase(displayed).replace("\\", "/")
 
@@ -166,8 +167,8 @@ class FileService:
             raise KnowledgeError("SNAPSHOT_CORRUPTED", "已保存的内容与记录不一致。", 409)
         return data
 
-    def _save_snapshot(self, data: bytes, fingerprint: str) -> str:
-        relative = f"snapshots/{fingerprint}.md"
+    def _save_snapshot(self, data: bytes, fingerprint: str, suffix=".md") -> str:
+        relative = f"snapshots/{fingerprint}{suffix}"
         destination = self.data_root / relative
         if destination.exists():
             if destination.read_bytes() != data:
@@ -186,6 +187,33 @@ class FileService:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
         return relative
+
+    @contextmanager
+    def job_transaction(self):
+        with self._write_lock:
+            self._require_running()
+            with self._write_transaction() as session:
+                yield session
+
+    def sync_pdf(self, relative_path: str, allow_cloud: bool = False) -> dict:
+        with self._write_lock:
+            self._require_running()
+            return pdf_ingest.sync_pdf(self, relative_path, allow_cloud)
+
+    def get_pdf_job(self, job_id: str) -> dict:
+        return pdf_ingest.get_pdf_job(self, job_id)
+
+    def set_pdf_permission(self, job_id: str, allowed: bool) -> dict:
+        return pdf_ingest.set_pdf_permission(self, job_id, allowed)
+
+    def retry_pdf_job(self, job_id: str) -> dict:
+        return pdf_ingest.retry_pdf_job(self, job_id)
+
+    def require_pdf_permission(self, job_id, session=None):
+        return pdf_ingest.require_pdf_permission(self, job_id, session)
+
+    def save_pdf_artifact(self, artifact: dict) -> tuple[str, str]:
+        return pdf_ingest.save_pdf_artifact(self, artifact)
 
     @staticmethod
     def _decode(data: bytes) -> str:
@@ -268,7 +296,7 @@ class FileService:
                 "status": file.status, "last_sync_at": file.last_sync_at,
             } for file in session.scalars(select(SourceFile).order_by(SourceFile.path_key))]
 
-    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None) -> dict:
+    def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None, page=None) -> dict:
         self._require_running()
         with Session(self.engine) as session:
             file = session.get(SourceFile, file_id)
@@ -294,6 +322,12 @@ class FileService:
                 raise KnowledgeError("REVISION_NOT_FOUND", "该版本不属于指定资料。", 404)
             if view is not None and view.revision_id != revision.revision_id:
                 raise KnowledgeError("VIEW_NOT_FOUND", "该解析结果不属于指定版本。", 404)
+            if file.kind == "PDF":
+                if line_start is not None or line_end is not None:
+                    raise KnowledgeError("INVALID_RANGE", "PDF 请使用物理页码回读。", 400)
+                return pdf_ingest.read_pdf(self, session, file, revision, view, page)
+            if page is not None:
+                raise KnowledgeError("INVALID_RANGE", "Markdown 请使用行范围回读。", 400)
             if view is None:
                 views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
                 view = next((row for row in views if row.parse_profile_hash == PARSE_PROFILE_HASH), None)

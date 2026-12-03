@@ -12,6 +12,7 @@ class Settings:
     knowledge_root: Path
     data_root: Path
     owner_key: str = field(repr=False)
+    mineru_api_token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         if not self.database_url.startswith("postgresql+psycopg://"):
@@ -39,4 +40,5 @@ class Settings:
             knowledge_root=Path(required("NOODLE_KNOWLEDGE_ROOT")),
             data_root=Path(required("NOODLE_DATA_DIR")),
             owner_key=required("NOODLE_OWNER_KEY"),
+            mineru_api_token=os.environ.get("MINERU_API_TOKEN", "").strip(),
         )

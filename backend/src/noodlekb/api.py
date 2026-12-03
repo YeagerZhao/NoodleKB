@@ -1,6 +1,8 @@
 """Small HTTP entry point; document behavior stays in FileService."""
 
+import asyncio
 import hmac
+import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -8,10 +10,12 @@ from fastapi import APIRouter, Depends, FastAPI, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .errors import KnowledgeError
+from .jobs import PdfWorker
+from .parsing.mineru import MinerUParser
 from .service import FileService
 from .settings import Settings
 
@@ -19,6 +23,15 @@ from .settings import Settings
 class SyncMarkdownRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     relative_path: str = Field(min_length=1, max_length=4096)
+
+
+class SyncPdfRequest(SyncMarkdownRequest):
+    allow_cloud: StrictBool = False
+
+
+class PdfPermissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow_cloud: StrictBool
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,15 +43,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings.database_url, pool_pre_ping=True)
         service = FileService(engine, settings.knowledge_root, settings.data_root)
         app.state.service = service
+        worker = PdfWorker(service, MinerUParser(settings.mineru_api_token)) if settings.mineru_api_token else None
         try:
             # 迁移需要事先执行；应用只启动服务，不悄悄创建数据库表。
             service.start()
+            if worker is not None:
+                worker.start()
             yield
         finally:
             try:
-                service.stop()
+                if worker is not None and not await asyncio.to_thread(worker.stop):
+                    logging.getLogger(__name__).warning("PDF worker is still closing a bounded provider request")
             finally:
-                engine.dispose()
+                try:
+                    service.stop()
+                finally:
+                    engine.dispose()
 
     app = FastAPI(
         title="NoodleKB",
@@ -83,6 +103,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def sync_markdown(body: SyncMarkdownRequest):
         return app.state.service.sync_markdown(body.relative_path)
 
+    @private.post("/sync-pdf", status_code=202)
+    def sync_pdf(body: SyncPdfRequest):
+        return app.state.service.sync_pdf(body.relative_path, body.allow_cloud)
+
+    @private.get("/pdf-jobs/{job_id}")
+    def get_pdf_job(job_id: str):
+        return app.state.service.get_pdf_job(job_id)
+
+    @private.put("/pdf-jobs/{job_id}/permission")
+    def set_pdf_permission(job_id: str, body: PdfPermissionRequest):
+        return app.state.service.set_pdf_permission(job_id, body.allow_cloud)
+
+    @private.post("/pdf-jobs/{job_id}/retry", status_code=202)
+    def retry_pdf_job(job_id: str):
+        return app.state.service.retry_pdf_job(job_id)
+
     @private.get("/files")
     def list_files():
         return app.state.service.list_files()
@@ -94,9 +130,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         line_start: Annotated[int | None, Query(ge=1)] = None,
         line_end: Annotated[int | None, Query(ge=1)] = None,
         view_id: Annotated[str | None, Query(min_length=1)] = None,
+        page: Annotated[int | None, Query(ge=1)] = None,
     ):
         return app.state.service.read_revision(
-            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end, view_id=view_id
+            file_id, revision_id=revision_id, line_start=line_start, line_end=line_end, view_id=view_id, page=page
         )
 
     app.include_router(private)

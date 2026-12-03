@@ -2,7 +2,10 @@
 
 本独立仓库从 [原 Noodle_Agent 工程](https://github.com/JaegerZhao/Noodle_Agent) 的产品探索和设计工作开始。许可证保持原工程的 AGPL-3.0，原 LICENSE 文本未改。
 
-当前仅带入新撰写的 MVP 蓝图和仓库治理文件，没有复制旧业务源码、数据库、用户笔记、模型或第三方运行组件。
+G1 PDF 接入参考旧项目 adapters/mineru.py 的申请上传地址、轮询和 content_list 规范化流程。新适配器按 MinerU v4 官方接口独立实现，保留明确的页码检查和出站授权。
+
+- [MinerU v4 API](https://mineru.net/doc/docs/index_en/) 以 HTTPS 服务方式调用，解析模型和权重由服务提供方运行。
+- [pypdf](https://github.com/py-pdf/pypdf) 由依赖锁安装，本次版本7.2.0，用于验证 PDF 页树、页数和加密状态。
 
 [旧代码参考清单](docs/legacy-reference-manifest.json) 只记录本地定向阅读文件的相对路径、大小和哈希。原工程当时含未提交修改，远端 HEAD 不能当作相同代码版本；此记录不代表新实现已复用通过。
 

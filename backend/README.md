@@ -1,6 +1,6 @@
-# G1 首步后端：保存 Markdown 并读回指定版本
+# G1 后端：Markdown 版本与单份 PDF 解析任务
 
-当前为本地开发版本。首步已有实际 HTTP 演示，本轮修补通过16项后端测试（含真实 PostgreSQL 与接口验证），详情见 [修补报告](../docs/blueprint/execution/step-02-g1/REPORT-02.md)。首步只做 Markdown 的文件编号、版本保存、标题/行位置及本人认证回读；PDF、后台解析任务、检索、Agent、Web 和 MCP 后续逐步实现。
+Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT.md)。
 
 ## 1. 环境与配置
 
@@ -15,6 +15,7 @@
 | NOODLE_OWNER_KEY | 本人调用接口的凭证，至少32个随机字符；不要给外部 Agent 当通用凭证 |
 | NOODLE_KNOWLEDGE_ROOT | 允许读取的资料目录 |
 | NOODLE_DATA_DIR | 内部快照目录，用来保留旧内容；不要与资料目录相同 |
+| MINERU_API_TOKEN | 选填，写入仓库根忽略的 .env.local，仅用于请求 MinerU；无凭证时可登记任务，任务留在 QUEUED |
 
 模板不含可用密码。数据库密码与连接地址中的密码需要一致；若密码含有特殊 URL 字符，需先做 URL 编码。可以使用随机生成的字母、数字、连字符和下划线，减少手工配置出错。
 
@@ -45,7 +46,7 @@ uv run --locked --env-file ../.env alembic upgrade head
 uv run --locked --env-file ../.env uvicorn noodlekb.api:create_app --factory --host 127.0.0.1 --port 8765
 ~~~
 
-“迁移”是按版本建立数据库表。必须先执行它，应用启动不会偷偷建表。当前迁移只有 files、file_revisions、parsed_views、evidence_anchors 四张表，分别记录文件、内容版本、读取结构和出处位置。
+迁移按版本创建和更新表结构。0001 创建四张资料业务表，0002 扩展文件类型及解析产物引用，并新增 pdf_parse_jobs 记录后台任务。旧 Markdown 记录获得 MARKDOWN 类型默认值，仍可按原来编号回读。
 
 上述是常规安装方式。本轮在线安装受网络影响未完整通过，实际采用锁定校验值的离线安装；当前本机独立环境已装好，临时 uv 工具保存在被忽略的 .local/tools 中。在 backend 可用以下命令复用已安装环境，不重新下载依赖：
 
@@ -79,10 +80,30 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 
 ## 5. 开发检查与限制
 
+从 backend 目录启动云解析消费者时，在上述 Uvicorn 命令里同时加载两个环境文件：
+
+~~~powershell
+uv run --locked --env-file ../.env --env-file ../.env.local uvicorn noodlekb.api:create_app --factory --host 127.0.0.1 --port 8765
+~~~
+
+已有本地依赖环境可用 .local/tools 中的 uv，沿用上文的 --cache-dir 和 --no-sync。凭证修改后重新启动后端，启动时才读取凭证。
+
+| PDF 操作 | 请求与结果 |
+| --- | --- |
+| POST /v1/sync-pdf | 提交相对路径和可选 allow_cloud，默认 false；202 返回 job_id、file_id 和 revision_id |
+| GET /v1/pdf-jobs/{job_id} | 查看状态、许可、错误码、页数及已发布的 view_id |
+| PUT /v1/pdf-jobs/{job_id}/permission | 传 allow_cloud 为 true 或 false，授权或暂停后续外发 |
+| POST /v1/pdf-jobs/{job_id}/retry | 换凭证并重启后，可手动重试上传前被认证拒绝且仍获授权的任务 |
+| GET /v1/files/{file_id}/read | PDF 可用 view_id 和 page，例如指定视图的物理第2页 |
+
+放入资料目录的一份自建 PDF 可先用 {"relative_path":"guide.pdf"} 登记。确认可发送后，再用任务授权接口传 {"allow_cloud":true}，也可在首次登记时明确授权。重复登记复用任务，权限由独立接口修改。每次出站前检查授权，撤权无法撤回已发请求，也不会删除远端已有数据。
+
+物理页从1开始，来自已保存的解析块。高亮坐标当前保留为页级定位，PDF 使用 page，Markdown 使用行号。可核对资料体积上限为 50 MiB、页数上限为 600，解析服务的账户限制另按实际响应处理。
+
 ~~~powershell
 uv run --locked --env-file ../.env pytest
 ~~~
 
 数据库集成测试需要 NOODLE_TEST_DATABASE_URL，指向允许创建临时测试结构的开发或测试库，不能指向正式用户库。未配置时会跳过这些测试；“跳过”不等于通过。本轮实际跑了哪些检查、是否通过，查看本轮 REPORT，本文不预写成绩。
 
-当前所有资料只供本人凭证访问，默认 PRIVATE；没有实现外部客户端分享规则、PDF 解析、向量检索或笔记生成。端口只监听本机也不能替代凭证；尚无多用户或面向公网的部署方案。
+当前资料接口只供本人凭证访问，默认 PRIVATE。本地 HTTP 端口监听 127.0.0.1。

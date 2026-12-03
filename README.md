@@ -2,7 +2,7 @@
 
 本地文件夹驱动的个人知识管理 Agent，面向资料整理、阅读笔记、引用问答和多个桌面 Agent 共用知识库。
 
-**当前状态：G1 第一小步已通过本地验证。** Markdown 资料的编号、版本保存和受控回读已通过真实 PostgreSQL 测试及 HTTP 演示；PDF、检索、Agent、Web 和 MCP 尚未实现，也没有发布可用 MVP。旧数据库、用户资料和旧业务源码没有整体迁入。
+**当前状态：G1 已实现 Markdown 历史回读和单份 PDF 的后台接入。** PDF 任务、权限检查和按页回读已通过真实 PostgreSQL 与解析服务替身核验。MinerU 凭证过期，真实课件的解析质量验收待完成，详见本轮报告。
 
 ## 当前已有与计划能力
 
@@ -12,7 +12,8 @@
 | 本地 Git、忽略规则、协作与发布说明 | 已建立 |
 | 文档检查脚本与 CI 配置 | 已建立；远端 CI 尚未运行 |
 | Markdown 编号、版本快照、回读和最小 HTTP 接口 | 本地验证通过；支持指定历史解析视图；见 [G1 修补报告](docs/blueprint/execution/step-02-g1/REPORT-02.md) |
-| PDF 解析、混合检索与引用问答 | 规划中 |
+| 单份 PDF 持久解析任务与按页回读 | 已实现并通过本地集成，真实 MinerU 解析待有效凭证验收 |
+| 混合检索与引用问答 | 规划中 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、编辑及轻量导航图 | 规划中 |
 | Codex / Antigravity / DSH 共用知识库、授权与恢复 | 规划中 |
@@ -62,7 +63,7 @@ G0 样例和准备报告已交付。当前进入 G1 第一小步：先让 Markdo
 
 G2 提前验证三个接入对象只读兼容；G3 从不依赖模型的笔记保存/编辑开始，再接内部生成与自主整理。G0 实际结果见 [实施报告](docs/blueprint/execution/step-01-g0/REPORT.md)。G0 前最后修复见 [记录](docs/blueprint/execution/PRE-G0-FIXES-2026-12-02.md)。
 
-下一阶段的 [单份 PDF 接入方案](docs/blueprint/execution/step-03-g1-pdf/PLAN.md) 已制定，包含后台任务、页码定位及真实解析验收；当前只交付方案，PDF 尚未实施。
+[单份 PDF 接入报告](docs/blueprint/execution/step-03-g1-pdf/REPORT.md) 记录后台任务、定位、实测费用和待验收项。G1 后续还有目录同步、移动识别和撤回状态。
 
 应用第一次可试用后再考虑预览版本；MVP 验收通过后才发布 v0.1.0。当前未创建远端、未 push、未创建发布标签或 GitHub Release。
 
