@@ -6,7 +6,7 @@
 
 G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固定版本回读。真实 Codex app-server 调用已通过，详情见 [第一轮实施报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。
 
-G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP 共用授权与固定回读；后续六项修补已验证，包含测试库隔离、证据故障区分与默认日志保护。最新验证范围与v2小型诊断基线见 [修补报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。[第三轮详细计划](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-PLAN.md) 已建立，向量、融合与生成回答尚未实现。
+G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP 共用授权与固定回读；后续六项修补已验证，包含测试库隔离、证据故障区分与默认日志保护。最新验证范围与v2小型诊断基线见 [修补报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。[第三轮详细计划](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-PLAN.md) 已按真实课程来源更新：先用开发题比较切片和词法，再固定片段对照向量与RRF；900 tokens/15%重叠为待测候选。向量、融合与生成回答尚未实现。
 
 ## 当前已有与计划能力
 
