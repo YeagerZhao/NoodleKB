@@ -1229,14 +1229,14 @@
   "schema": "noodlekb-g2-round3-aggregate-v1",
   "source_code_parent_commit": "87db1d0",
   "runtime_sha256": {
-    "scripts\\evaluate_hybrid.py": "7c5131d09834b6cee2fd05944ae08b80959bd0a2bfbbc3ab91fa52a2d822119e",
-    "backend\\src\\noodlekb\\index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
-    "backend\\src\\noodlekb\\chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
-    "backend\\src\\noodlekb\\embeddings.py": "39ff1540f411e034f6e7b1b6f9332137074a6584c1ea0b6235035ace40d985cd",
-    "backend\\src\\noodlekb\\vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
-    "backend\\src\\noodlekb\\vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
-    "backend\\src\\noodlekb\\retrieval.py": "4ff12c377a097be187788ca46341815c31ab320e69290666827bf1b5ba2d6a42",
-    "backend\\src\\noodlekb\\hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1"
+    "scripts/evaluate_hybrid.py": "8f4cc91ba11cb930f85a3dd2a65d86cfc62499958f039eb0fb35944bc7d292ff",
+    "backend/src/noodlekb/index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+    "backend/src/noodlekb/chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+    "backend/src/noodlekb/embeddings.py": "0ef98f570f0af0fa7cde404fcb06ad65635167404abc691840f305a559c5f329",
+    "backend/src/noodlekb/vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+    "backend/src/noodlekb/vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+    "backend/src/noodlekb/retrieval.py": "4ff12c377a097be187788ca46341815c31ab320e69290666827bf1b5ba2d6a42",
+    "backend/src/noodlekb/hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1"
   },
   "course_dataset_fingerprint": "2e8170506727d31378143010246d3f9933f81ff2f2673e00fbb9f85a898ae9b8",
   "document_vector_inputs": {
@@ -1342,5 +1342,6 @@
       "hit_at_5": 1,
       "mrr_at_5": 1
     }
-  }
+  },
+  "runtime_sha256_basis": "committed Git blob bytes; independent of checkout newline conversion"
 }
