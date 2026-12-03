@@ -5,6 +5,33 @@ from noodlekb.errors import KnowledgeError
 from noodlekb.service import FileService
 
 
+def test_library_database_rejects_different_root_and_snapshot_directory(database, roots, tmp_path):
+    knowledge, data = roots
+    other_knowledge = tmp_path / "other-knowledge"
+    other_knowledge.mkdir()
+    (knowledge / "guide.md").write_bytes(b"# Original")
+    (other_knowledge / "guide.md").write_bytes(b"# Different")
+    first = FileService(database, knowledge, data)
+    first.start()
+    try:
+        original = first.sync_markdown("guide.md")
+        second = FileService(database, other_knowledge, data)
+        with pytest.raises(KnowledgeError) as error:
+            second.start()
+        assert error.value.code == "INSTANCE_ALREADY_RUNNING"
+    finally:
+        first.stop()
+    for candidate in (second, FileService(database, knowledge, tmp_path / "other-data")):
+        with pytest.raises(KnowledgeError) as error:
+            candidate.start()
+        assert error.value.code == "LIBRARY_ROOT_MISMATCH"
+    first.start()
+    try:
+        assert first.read_revision(original["file_id"])["text"] == "# Original"
+    finally:
+        first.stop()
+
+
 def test_revision_roundtrip_and_copy_identity(database, roots):
     engine = database
     knowledge, data = roots

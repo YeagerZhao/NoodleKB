@@ -15,6 +15,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
+from .file_lifecycle import file_identity, path_key
+from .library_binding import bind_library
 from .models import EvidenceAnchor, FileRevision, ParsedView, SourceFile
 from .parsing import ingest as pdf_ingest
 
@@ -23,6 +25,10 @@ PARSE_PROFILE_HASH = hashlib.sha256(
 ).hexdigest()
 MAX_MARKDOWN_BYTES = 10 * 1024 * 1024
 INTERNAL_PARTS = {".git", ".noodle", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
+_OBSERVATION_ERRORS = {
+    "FILE_UNREADABLE", "FILE_TOO_LARGE", "INVALID_MARKDOWN_CONTENT", "INVALID_ENCODING",
+    "PDF_INVALID", "PDF_ENCRYPTED", "PDF_TOO_MANY_PAGES", "PDF_EMPTY",
+}
 
 
 def check_unlinked_path(root: Path, relative: Path):
@@ -80,8 +86,6 @@ class FileService:
             raise KnowledgeError("INVALID_ROOT", "内部保存目录不能包含整个资料目录。")
         self._guard = None
         self._write_lock = threading.Lock()
-        root_key = os.path.normcase(str(self.knowledge_root)).encode("utf-8")
-        self._lock_key = int.from_bytes(hashlib.sha256(root_key).digest()[:8], "big", signed=True)
 
     def start(self):
         """数据库会话锁在服务存活期间保持；不自动建表，不接管其他实例。"""
@@ -89,14 +93,10 @@ class FileService:
             return
         connection = self.engine.connect()
         try:
-            acquired = connection.execute(
-                text("SELECT pg_try_advisory_lock(:key)"), {"key": self._lock_key}
-            ).scalar_one()
-            connection.commit()
-            if not acquired:
-                raise KnowledgeError("INSTANCE_ALREADY_RUNNING", "该资料目录已有服务运行。", 409)
+            self._lock_key = bind_library(connection, self.knowledge_root, self.data_root)
             self.data_root.mkdir(parents=True, exist_ok=True)
             (self.data_root / "snapshots").mkdir(exist_ok=True)
+            connection.commit()
         except Exception:
             # 会话锁不随事务回滚释放；启动失败时关闭真正的数据库会话。
             connection.invalidate()
@@ -153,6 +153,8 @@ class FileService:
                 # Recheck inside the file write lock, just before opening the discovered path.
                 check_unlinked_path(self.knowledge_root, requested)
             source = (self.knowledge_root / requested).resolve(strict=True)
+        except PermissionError:
+            raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
         except (OSError, RuntimeError):
             raise KnowledgeError("FILE_NOT_FOUND", "找不到指定资料。", 404) from None
         if not source.is_relative_to(self.knowledge_root) or source.is_relative_to(self.data_root):
@@ -164,7 +166,37 @@ class FileService:
         if source.suffix.lower() != suffix:
             raise KnowledgeError("UNSUPPORTED_FORMAT", f"此接口只接受 {suffix} 文件。", 415)
         displayed = source.relative_to(self.knowledge_root).as_posix()
-        return source, displayed, os.path.normcase(displayed).replace("\\", "/")
+        return source, displayed, path_key(displayed)
+
+    def _active_file(self, session, key):
+        return session.scalar(select(SourceFile).where(
+            SourceFile.path_key == key, SourceFile.withdrawn_at.is_(None),
+        ))
+
+    @contextmanager
+    def _observe_input(self, relative_path, suffix, limit, *, folder_scan):
+        key = path_key(Path(relative_path).as_posix())
+        try:
+            source, displayed, key = self._source(relative_path, suffix, folder_scan=folder_scan)
+            try:
+                with source.open("rb") as stream:
+                    data = stream.read(limit + 1)
+                    identity = file_identity(os.fstat(stream.fileno()))
+            except FileNotFoundError:
+                raise KnowledgeError("FILE_NOT_FOUND", "找不到指定资料。", 404) from None
+            except OSError:
+                raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
+            if len(data) > limit:
+                raise KnowledgeError("FILE_TOO_LARGE", f"本步文件大小上限为 {limit // (1024 * 1024)} MiB。", 413)
+            yield data, identity, source, displayed, key
+        except KnowledgeError as error:
+            if error.code in _OBSERVATION_ERRORS:
+                with self._write_transaction() as session:
+                    file = self._active_file(session, key)
+                    if file is not None:
+                        file.observation_error = error.code
+                        file.last_sync_at = datetime.now(timezone.utc)
+            raise
 
     def _snapshot_bytes(self, revision: FileRevision) -> bytes:
         path = (self.data_root / revision.snapshot_ref).resolve()
@@ -240,32 +272,25 @@ class FileService:
     def sync_markdown(self, relative_path: str, *, folder_scan: bool = False) -> dict:
         with self._write_lock:
             self._require_running()
-            source, displayed, path_key = self._source(relative_path, folder_scan=folder_scan)
-            try:
-                with source.open("rb") as stream:
-                    data = stream.read(MAX_MARKDOWN_BYTES + 1)
-            except OSError:
-                raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
-            if len(data) > MAX_MARKDOWN_BYTES:
-                raise KnowledgeError("FILE_TOO_LARGE", "本步 Markdown 大小上限为 10 MiB。", 413)
-            if b"\0" in data:
-                raise KnowledgeError("INVALID_MARKDOWN_CONTENT", "Markdown 包含无法保存的空字符。", 422)
+            with self._observe_input(relative_path, ".md", MAX_MARKDOWN_BYTES, folder_scan=folder_scan) as observed:
+                data, identity, source, displayed, key = observed
+                if b"\0" in data:
+                    raise KnowledgeError("INVALID_MARKDOWN_CONTENT", "Markdown 包含无法保存的空字符。", 422)
+                content = self._decode(data)
             fingerprint = hashlib.sha256(data).hexdigest()
             with self._write_transaction() as session:
-                file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+                file = self._active_file(session, key)
                 created = file is None
                 if file is None:
                     file = SourceFile(
-                        file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
+                        file_id=str(uuid4()), relative_path=displayed, path_key=key,
                         visibility="PRIVATE", status="EMPTY", last_sync_at=datetime.now(timezone.utc),
                     )
                     session.add(file)
                     session.flush()
                 revision = session.get(FileRevision, file.observed_revision_id) if file.observed_revision_id else None
                 changed = revision is None or revision.content_sha256 != fingerprint
-                content = None
                 if changed:
-                    content = self._decode(data)
                     reference = self._save_snapshot(data, fingerprint)
                     revision = FileRevision(
                         revision_id=str(uuid4()), file_id=file.file_id, content_sha256=fingerprint,
@@ -280,8 +305,6 @@ class FileService:
                     ParsedView.parse_profile_hash == PARSE_PROFILE_HASH,
                 ))
                 if view is None:
-                    if content is None:
-                        content = self._decode(data)
                     title, headings, status = parse_markdown(content, source.stem)
                     view = ParsedView(
                         view_id=str(uuid4()), revision_id=revision.revision_id,
@@ -298,6 +321,7 @@ class FileService:
                             locator={key: heading[key] for key in ("line_start", "line_end", "section_path")},
                         ))
                 file.relative_path, file.observed_revision_id = displayed, revision.revision_id
+                file.fs_identity, file.observation_error = identity, None
                 file.status, file.last_sync_at = view.status, datetime.now(timezone.utc)
                 result = {
                     "file_id": file.file_id, "revision_id": revision.revision_id, "view_id": view.view_id,
@@ -314,8 +338,11 @@ class FileService:
             return [{
                 "file_id": file.file_id, "relative_path": file.relative_path,
                 "observed_revision_id": file.observed_revision_id, "visibility": file.visibility,
-                "status": file.status, "last_sync_at": file.last_sync_at,
-            } for file in session.scalars(select(SourceFile).order_by(SourceFile.path_key))]
+                "status": "OBSERVATION_FAILED" if file.observation_error else file.status,
+                "observation_error": file.observation_error, "last_sync_at": file.last_sync_at,
+            } for file in session.scalars(select(SourceFile).where(
+                SourceFile.withdrawn_at.is_(None),
+            ).order_by(SourceFile.path_key))]
 
     def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None, page=None) -> dict:
         self._require_running()
@@ -325,6 +352,11 @@ class FileService:
                 raise KnowledgeError("FILE_NOT_FOUND", "找不到该资料。", 404)
             if revision_id == "":
                 raise KnowledgeError("REVISION_NOT_FOUND", "必须指定有效版本，或省略版本参数。", 404)
+            if revision_id is None and view_id is None:
+                if file.withdrawn_at is not None:
+                    raise KnowledgeError("FILE_WITHDRAWN", "资料已撤回，请指定历史版本或视图。", 409)
+                if file.observation_error:
+                    raise KnowledgeError("FILE_OBSERVATION_FAILED", "本次未能读取资料，请指定历史版本或视图。", 409)
             view = None
             if view_id is not None:
                 view = session.get(ParsedView, view_id) if view_id else None

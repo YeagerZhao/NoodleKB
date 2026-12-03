@@ -4,6 +4,7 @@ from os import scandir
 from pathlib import Path
 
 from .errors import KnowledgeError
+from .file_lifecycle import path_key, reconcile_paths
 from .service import INTERNAL_PARTS, FileService, check_unlinked_path
 
 _SUPPORTED = {".md", ".pdf"}
@@ -52,7 +53,11 @@ def sync_folder(service: FileService) -> dict:
     service._require_running()
     files, errors = [], []
     candidates, visited, unsupported = _discover(service, errors)
-    for relative in candidates:
+    moves, withdrawn, pending, deferred = reconcile_paths(service, candidates, complete=not errors)
+    side_effects = {path_key(move["to_path"]) for move in moves}
+    pending_paths = set(pending)
+    to_ingest = [path for path in candidates if path not in pending_paths and path_key(path.as_posix()) not in side_effects]
+    for relative in to_ingest:
         try:
             if relative.suffix.lower() == ".md":
                 item = service.sync_markdown(relative.as_posix(), folder_scan=True)
@@ -69,12 +74,16 @@ def sync_folder(service: FileService) -> dict:
         else:
             files.append({"relative_path": relative.as_posix(), **{name: item[name] for name in fields}})
     return {
-        "status": "partial" if errors else "completed",
+        "status": "partial" if errors or deferred else "completed",
         "visited_entry_count": visited,
-        "processed_count": len(candidates),
-        "success_count": len(files),
+        "processed_count": len(to_ingest) + len(moves),
+        "success_count": len(files) + len(moves),
         "failed_count": len(errors),
         "unsupported_file_count": unsupported,
         "files": files,
         "errors": sorted(errors, key=lambda entry: entry["relative_path"]),
+        "moves": moves,
+        "withdrawn": withdrawn,
+        "pending_paths": [path.as_posix() for path in pending],
+        "reconciliation": "deferred" if deferred else "completed",
     }

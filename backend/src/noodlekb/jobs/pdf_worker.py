@@ -18,7 +18,7 @@ from ..parsing.pdf import validate_artifact
 
 
 _LOG = logging.getLogger(__name__)
-_PAUSE_CODES = {"PDF_CLOUD_NOT_ALLOWED", "WORKER_STOPPED"}
+_PAUSE_CODES = {"PDF_CLOUD_NOT_ALLOWED", "WORKER_STOPPED", "FILE_WITHDRAWN", "FILE_OBSERVATION_FAILED"}
 _ACTIVE = ("QUEUED", "RESERVING", "UPLOADING", "POLLING")
 
 
@@ -99,8 +99,12 @@ class PdfWorker:
         now = datetime.now(timezone.utc)
         due = now - timedelta(seconds=self.poll_seconds)
         with self.service.job_transaction() as session:
-            job = session.scalar(select(ParseJob).where(
+            job = session.scalar(select(ParseJob).join(
+                FileRevision, ParseJob.revision_id == FileRevision.revision_id,
+            ).join(SourceFile, FileRevision.file_id == SourceFile.file_id).where(
                 ParseJob.allow_cloud.is_(True),
+                SourceFile.withdrawn_at.is_(None),
+                SourceFile.observation_error.is_(None),
                 ParseJob.status.in_(_ACTIVE),
                 or_(ParseJob.status.in_(("QUEUED", "RESERVING")), ParseJob.updated_at <= due),
             ).order_by(ParseJob.updated_at, ParseJob.job_id).limit(1))
@@ -171,8 +175,11 @@ class PdfWorker:
         try:
             self.parser.upload(upload_url, source, permit)
         except KnowledgeError as error:
-            # The batch ID is known. Future steps may poll, never resend the bytes.
-            self._mark(work, "UPLOADING", error.code)
+            if error.code in _PAUSE_CODES:
+                # These local policy errors happen before the adapter sends the PUT.
+                self._mark(work, "QUEUED", error.code, clear_batch=True)
+            else:
+                self._mark(work, "UPLOADING", error.code)
             return
         except Exception:
             self._mark(work, "UPLOADING", "MINERU_UPLOAD_UNKNOWN")
@@ -226,11 +233,14 @@ class PdfWorker:
         except OSError:
             self._mark(work, "FAILED", "PDF_ARTIFACT_WRITE_FAILED")
 
-    def _mark(self, work: _Work, state: str, error: str | None = None, *, batch_id: str | None = None):
+    def _mark(self, work: _Work, state: str, error: str | None = None, *,
+              batch_id: str | None = None, clear_batch: bool = False):
         with self.service.job_transaction() as session:
             job = session.get(ParseJob, work.job_id)
-            if batch_id is not None:
+            if batch_id is not None or clear_batch:
                 job.remote_batch_id = batch_id
+            if clear_batch:
+                job.poll_count = 0
             if state == "POLLING" and job.error_code == DOWNLOAD_RETRY and error in {
                 None, "MINERU_NETWORK", *_PAUSE_CODES,
             }:
@@ -246,7 +256,7 @@ class PdfWorker:
         revision = session.get(FileRevision, job.revision_id)
         if revision is not None:
             source = session.get(SourceFile, revision.file_id)
-            if source is not None and source.observed_revision_id == job.revision_id:
+            if source is not None and source.withdrawn_at is None and source.observed_revision_id == job.revision_id:
                 source.status = state  # Historical tasks never change the new revision pointer or status.
 
     def _publish(self, work: _Work, artifact: dict):

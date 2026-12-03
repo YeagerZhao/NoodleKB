@@ -158,6 +158,127 @@ def test_scan_preserves_old_pdf_permission_but_new_revision_needs_consent(databa
         assert service.get_pdf_job(initial["job_id"])["allow_cloud"] is True
 
 
+def test_move_copy_withdrawal_and_path_reuse(database, roots):
+    knowledge, data = roots
+    original = knowledge / "review.md"
+    original.write_bytes(b"# Original")
+    pdf = knowledge / "reading.pdf"
+    pdf.write_bytes(PDF.read_bytes())
+    moved_dir = knowledge / "moved"
+    moved_dir.mkdir()
+
+    with _client(database, knowledge, data) as client:
+        first_pdf, first_md = _sync(client)["files"]
+        moved_md = original.rename(moved_dir / "review.md")
+        pdf.rename(moved_dir / "book.pdf")
+        result = _sync(client)
+        assert {entry["file_id"]: entry["to_path"] for entry in result["moves"]} == {
+            first_pdf["file_id"]: "moved/book.pdf", first_md["file_id"]: "moved/review.md",
+        }
+        assert result["success_count"] == 2 and _counts(database) == (2, 2, 1)
+        repeated = _sync(client)
+        current_pdf, current_md = repeated["files"]
+        assert repeated["moves"] == [] and current_md["view_id"] == first_md["view_id"]
+        assert current_pdf["job_id"] == first_pdf["job_id"] and current_pdf["revision_id"] == first_pdf["revision_id"]
+
+        if sys.platform == "win32":
+            moved_md = moved_md.rename(moved_dir / "Review.md")
+            case_only = _sync(client)
+            assert case_only["moves"] == [] and case_only["withdrawn"] == []
+            assert next(row for row in case_only["files"] if row["file_id"] == first_md["file_id"])["relative_path"] == "moved/Review.md"
+
+        original.write_bytes(moved_md.read_bytes())
+        copied = next(row for row in _sync(client)["files"] if row["relative_path"] == "review.md")
+        assert copied["file_id"] != first_md["file_id"]
+        moved_md.unlink()
+        result = _sync(client)
+        assert result["withdrawn"] == [{"relative_path": moved_md.relative_to(knowledge).as_posix(),
+                                       "file_id": first_md["file_id"]}]
+        assert first_md["file_id"] not in {row["file_id"] for row in client.get("/v1/files", headers=AUTH).json()}
+        route = f'/v1/files/{first_md["file_id"]}/read'
+        assert client.get(route, headers=AUTH).json()["code"] == "FILE_WITHDRAWN"
+        for key in ("view_id", "revision_id"):
+            assert client.get(route, params={key: first_md[key]}, headers=AUTH).json()["text"] == "# Original"
+        moved_md.write_bytes(b"# Replacement")
+        replacement = next(row for row in _sync(client)["files"] if row["relative_path"] == moved_md.relative_to(knowledge).as_posix())
+        assert replacement["outcome"] == "created" and replacement["file_id"] != first_md["file_id"]
+        assert _counts(database) == (4, 4, 1)
+        assert client.get(route, params={"revision_id": first_md["revision_id"]}, headers=AUTH).json()["text"] == "# Original"
+
+
+def test_incomplete_inventory_leaves_move_for_next_scan(database, roots, monkeypatch):
+    knowledge, data = roots
+    source_dir = knowledge / "source"
+    source_dir.mkdir()
+    path = source_dir / "guide.md"
+    path.write_bytes(b"# Original")
+    with _client(database, knowledge, data) as client:
+        first, = _sync(client)["files"]
+        path.rename(knowledge / "renamed.md")
+        original_scandir = folder_sync.scandir
+
+        def inaccessible(directory):
+            if directory == source_dir:
+                raise PermissionError
+            return original_scandir(directory)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(folder_sync, "scandir", inaccessible)
+            partial = _sync(client)
+        assert partial["reconciliation"] == "deferred"
+        assert partial["pending_paths"] == ["renamed.md"] and partial["withdrawn"] == []
+        assert _counts(database) == (1, 1, 0)
+        final = _sync(client)
+        assert final["moves"][0]["file_id"] == first["file_id"]
+
+
+def test_copy_and_format_change_do_not_claim_missing_original(database, roots):
+    knowledge, data = roots
+    original = knowledge / "review.md"
+    format_change = knowledge / "other.md"
+    original.write_bytes(b"# Same")
+    format_change.write_bytes(b"# Different")
+    with _client(database, knowledge, data) as client:
+        initial = {row["file_id"] for row in _sync(client)["files"]}
+        for filename in ("one.md", "two.md"):
+            (knowledge / filename).write_bytes(original.read_bytes())
+        original.unlink()
+        format_change.rename(knowledge / "other.pdf")
+        result = _sync(client)
+        assert result["moves"] == []
+        assert {row["file_id"] for row in result["withdrawn"]} == initial
+        assert {row["relative_path"] for row in result["files"]} == {"one.md", "two.md"}
+        assert all(row["file_id"] not in initial for row in result["files"])
+        assert result["errors"][0]["code"] == "PDF_INVALID"
+
+
+def test_invalid_observation_keeps_history_but_blocks_default_read(database, roots):
+    knowledge, data = roots
+    markdown = knowledge / "review.md"
+    pdf = knowledge / "reading.pdf"
+    markdown.write_bytes(b"# Original")
+    pdf.write_bytes(PDF.read_bytes())
+    with _client(database, knowledge, data) as client:
+        first_pdf, first_md = _sync(client)["files"]
+        markdown.write_bytes(b"\xff")
+        pdf.write_bytes(b"broken")
+        result = _sync(client)
+        assert result["withdrawn"] == []
+        assert {row["code"] for row in result["errors"]} == {"INVALID_ENCODING", "PDF_INVALID"}
+        observed = client.get("/v1/files", headers=AUTH).json()
+        assert {row["status"] for row in observed} == {"OBSERVATION_FAILED"}
+        for row in (first_pdf, first_md):
+            route = f'/v1/files/{row["file_id"]}/read'
+            assert client.get(route, headers=AUTH).json()["code"] == "FILE_OBSERVATION_FAILED"
+        old = client.get(f'/v1/files/{first_md["file_id"]}/read',
+                         params={"revision_id": first_md["revision_id"]}, headers=AUTH)
+        assert old.json()["text"] == "# Original"
+        markdown.write_bytes(b"# Original")
+        pdf.write_bytes(PDF.read_bytes())
+        assert [row["outcome"] for row in _sync(client)["files"]] == ["unchanged", "unchanged"]
+        assert {row["observation_error"] for row in client.get("/v1/files", headers=AUTH).json()} == {None}
+
+
 def _junction(path, target):
     env = os.environ | {"NOODLE_TEST_LINK": str(path), "NOODLE_TEST_TARGET": str(target)}
     subprocess.run(
@@ -167,6 +288,37 @@ def _junction(path, target):
         env=env, capture_output=True, check=True, timeout=15,
     )
     assert path.is_junction()
+
+
+@pytest.mark.parametrize("replacement", ["directory", "junction"])
+def test_existing_pdf_replaced_by_excluded_node_is_withdrawn(database, roots, tmp_path, replacement):
+    if replacement == "junction" and sys.platform != "win32":
+        pytest.skip("Windows junction coverage")
+    knowledge, data = roots
+    path = knowledge / "book.pdf"
+    path.write_bytes(PDF.read_bytes())
+    with _client(database, knowledge, data) as client:
+        initial, = _sync(client)["files"]
+        service = client.app.state.service
+        service.set_pdf_permission(initial["job_id"], True)
+        path.unlink()
+        if replacement == "directory":
+            path.mkdir()
+        else:
+            target = tmp_path / "outside"
+            target.mkdir()
+            (target / "outside.md").write_bytes(b"# Outside")
+            _junction(path, target)
+        try:
+            (knowledge / "good.md").write_bytes(b"# Good")
+            result = _sync(client)
+            assert result["status"] == "completed"
+            assert result["withdrawn"] == [{"relative_path": "book.pdf", "file_id": initial["file_id"]}]
+            assert [row["relative_path"] for row in result["files"]] == ["good.md"]
+            assert not PdfWorker(service, object()).run_once()
+        finally:
+            if path.is_junction():
+                path.rmdir()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction coverage")

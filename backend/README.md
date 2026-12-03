@@ -117,4 +117,8 @@ uv run --locked --env-file ../.env pytest
 
 结果中的 `files` 给出相对路径、文件和修订编号及 `outcome`。新文件为 `created`，同一文件的新修订为 `updated`，版本复用为 `unchanged`。PDF 另有任务编号，新版本需要独立授权。
 
-`unsupported_file_count` 只统计发现的不支持格式的普通文件。部分目录或文件处理失败时，`status` 为 `partial`，逐项原因在 `errors`。本轮扫描只处理发现和更新，文件移走后暂需等下一阶段的移动与撤回能力。三次同步、版本回读和 Windows 边界验证详见 [实施报告](../docs/blueprint/execution/step-04-g1-folder-sync/REPORT.md)。
+`unsupported_file_count` 只统计发现的不支持格式的普通文件。部分目录或文件处理失败时，`status` 为 `partial`，逐项原因在 `errors`。明确的移动和撤回分别见 `moves` 和 `withdrawn`，需要等完整扫描再确认的路径见 `pending_paths`。
+
+撤回后，资料退出默认列表。本人可指定历史修订或视图回读本地快照。已登记的文件变得不可读时，列表显示 `OBSERVATION_FAILED`。重新同步成功后清除错误。
+
+从旧版升级时，先停服务，用原有资料根和快照目录配置运行迁移，再启动后台。一个 PostgreSQL 资料库绑定一对目录。若要使用另一套目录，使用另一套数据库配置。移动、撤回和任务授权验收见 [G1 收尾报告](../docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md)。

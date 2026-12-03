@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -9,10 +9,19 @@ class Base(DeclarativeBase):
     pass
 
 
+class LibraryBinding(Base):
+    __tablename__ = "library_binding"
+    __table_args__ = (CheckConstraint("slot = 1", name="ck_library_binding_singleton"),)
+
+    slot: Mapped[int] = mapped_column(Integer, primary_key=True)
+    knowledge_root: Mapped[str] = mapped_column(Text)
+    data_root: Mapped[str] = mapped_column(Text)
+
+
 class SourceFile(Base):
     __tablename__ = "files"
     __table_args__ = (
-        UniqueConstraint("path_key", name="uq_files_path_key"),
+        Index("uq_files_active_path_key", "path_key", unique=True, postgresql_where=text("withdrawn_at IS NULL")),
         CheckConstraint("visibility IN ('PRIVATE', 'SHARED')", name="ck_files_visibility"),
     )
 
@@ -28,6 +37,9 @@ class SourceFile(Base):
     )
     status: Mapped[str] = mapped_column(String(16))
     last_sync_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fs_identity: Mapped[str | None] = mapped_column(Text)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    observation_error: Mapped[str | None] = mapped_column(String(64))
 
 
 class FileRevision(Base):

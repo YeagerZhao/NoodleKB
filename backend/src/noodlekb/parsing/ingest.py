@@ -33,23 +33,17 @@ def _get_job(session, job_id):
 
 
 def sync_pdf(service, relative_path: str, allow_cloud: bool, *, folder_scan: bool = False):
-    path, displayed, path_key = service._source(relative_path, ".pdf", folder_scan=folder_scan)
-    try:
-        with path.open("rb") as source:
-            data = source.read(MAX_PDF_BYTES + 1)
-    except OSError:
-        raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
-    if len(data) > MAX_PDF_BYTES:
-        raise KnowledgeError("FILE_TOO_LARGE", "本步 PDF 大小上限为 50 MiB。", 413)
-    page_count = inspect_pdf(data)
+    with service._observe_input(relative_path, ".pdf", MAX_PDF_BYTES, folder_scan=folder_scan) as observed:
+        data, identity, _, displayed, key = observed
+        page_count = inspect_pdf(data)
     fingerprint = hashlib.sha256(data).hexdigest()
     profile_id = profile_hash(MINERU_PROFILE)
     now = datetime.now(timezone.utc)
     with service._write_transaction() as session:
-        file = session.scalar(select(SourceFile).where(SourceFile.path_key == path_key))
+        file = service._active_file(session, key)
         created = file is None
         if file is None:
-            file = SourceFile(file_id=str(uuid4()), relative_path=displayed, path_key=path_key,
+            file = SourceFile(file_id=str(uuid4()), relative_path=displayed, path_key=key,
                               kind="PDF", status="QUEUED", last_sync_at=now)
             session.add(file)
             session.flush()
@@ -73,6 +67,7 @@ def sync_pdf(service, relative_path: str, allow_cloud: bool, *, folder_scan: boo
             session.add(job)
         # Repeated sync reuses the job and its consent. Permission has its own endpoint.
         file.relative_path = displayed
+        file.fs_identity, file.observation_error = identity, None
         file.observed_revision_id, file.status, file.last_sync_at = revision.revision_id, job.status, now
         result = _job_details(job, file.file_id)
         if folder_scan:
@@ -120,7 +115,14 @@ def require_pdf_permission(service, job_id, session=None):
         with Session(service.engine) as read_session:
             require_pdf_permission(service, job_id, read_session)
         return
-    if not _get_job(session, job_id).allow_cloud:
+    job = _get_job(session, job_id)
+    revision = session.get(FileRevision, job.revision_id)
+    source = session.get(SourceFile, revision.file_id)
+    if source.withdrawn_at is not None:
+        raise KnowledgeError("FILE_WITHDRAWN", "资料已撤回，已停止后续外发。", 409)
+    if source.observation_error:
+        raise KnowledgeError("FILE_OBSERVATION_FAILED", "资料读取失败，暂停外发直至成功同步。", 409)
+    if not job.allow_cloud:
         raise KnowledgeError("PDF_CLOUD_NOT_ALLOWED", "这项任务目前未获外发授权。", 403)
 
 

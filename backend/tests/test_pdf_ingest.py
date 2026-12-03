@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from noodlekb.api import create_app
 from noodlekb.errors import KnowledgeError
+from noodlekb.folder_sync import sync_folder
 from noodlekb.jobs import PdfWorker
 from noodlekb.models import EvidenceAnchor, ParseJob, ParsedView
 from noodlekb.parsing.pdf import normalize_blocks
@@ -103,6 +104,63 @@ def test_retry_after_reservation_auth_failure(pdf_service):
     assert error.value.code == "PDF_RETRY_UNAVAILABLE"
 
 
+def test_revoked_after_reservation_resumes_confirmed_unsent_upload(database, pdf_service):
+    service, _, _ = pdf_service
+    job = service.sync_pdf("book.pdf", allow_cloud=True)
+
+    class RevokeOnce(FakeParser):
+        def reserve(self, filename, job_id, policy):
+            self._call("reserve", policy)
+            if self.calls == ["reserve"]:
+                service.set_pdf_permission(job_id, False)
+                return "unused-batch", "https://provider.invalid/unused"
+            return "new-batch", "https://provider.invalid/new"
+
+    parser = RevokeOnce()
+    worker = PdfWorker(service, parser, poll_seconds=0)
+    assert worker.run_once()
+    paused = service.get_pdf_job(job["job_id"])
+    assert paused["status"] == "QUEUED" and paused["error_code"] == "PDF_CLOUD_NOT_ALLOWED"
+    assert parser.calls == ["reserve"] and not worker.run_once()
+    with Session(database) as session:
+        assert session.get(ParseJob, job["job_id"]).remote_batch_id is None
+    service.set_pdf_permission(job["job_id"], True)
+    assert complete(service, parser, job["job_id"])["status"] == "READY"
+    assert parser.calls == ["reserve", "reserve", "upload", "poll", "download"]
+
+
+def test_withdrawn_pdf_is_not_claimed_and_late_result_is_not_published(database, pdf_service):
+    service, knowledge, _ = pdf_service
+    path = knowledge / "book.pdf"
+    job = service.sync_pdf("book.pdf", allow_cloud=True)
+
+    class WithdrawDuringDownload(FakeParser):
+        def download(self, url, page_count, policy):
+            result = super().download(url, page_count, policy)
+            path.unlink()
+            assert sync_folder(service)["withdrawn"][0]["file_id"] == job["file_id"]
+            return result
+
+    parser = WithdrawDuringDownload()
+    worker = PdfWorker(service, parser, poll_seconds=0)
+    assert worker.run_once() and worker.run_once()
+    assert not worker.run_once()
+    saved = service.get_pdf_job(job["job_id"])
+    assert saved["view_id"] is None and saved["error_code"] == "FILE_WITHDRAWN"
+    with Session(database) as session:
+        assert session.scalar(select(func.count()).select_from(ParsedView)) == 0
+    with pytest.raises(KnowledgeError) as error:
+        service.retry_pdf_job(job["job_id"])
+    assert error.value.code == "FILE_WITHDRAWN"
+
+    path.write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    queued = service.sync_pdf("book.pdf", allow_cloud=True)
+    assert queued["job_id"] != job["job_id"]
+    path.unlink()
+    assert sync_folder(service)["withdrawn"][0]["file_id"] == queued["file_id"]
+    assert not worker.run_once() and service.get_pdf_job(queued["job_id"])["status"] == "QUEUED"
+
+
 @pytest.mark.parametrize("failure_code", ["MINERU_DOWNLOAD_RETRY", "MINERU_REJECTED", "MINERU_RESULT_LIMIT"])
 def test_download_failure_resumes_same_batch_after_restart(pdf_service, failure_code):
     service, _, _ = pdf_service
@@ -145,8 +203,10 @@ def test_visual_anchors_and_explicit_image_save(database, roots):
     class ImageParser(FakeParser):
         def download(self, url, page_count, policy):
             self._call("download", policy)
-            result = normalize_blocks([{"type": "image", "page_idx": 2, "img_path": "images/crop.png"}], page_count,
-                                      manifest_name="result_content_list.json", members={"images/crop.png"})
+            result = normalize_blocks([
+                {"type": "image", "page_idx": 2, "img_path": "images/crop.png"},
+                {"type": "image", "page_idx": 3, "img_path": "images/other.png"},
+            ], page_count, manifest_name="result_content_list.json", members={"images/crop.png", "images/other.png"})
             result["provider_manifest"] = {"sha256": "example"}
             return result
 
@@ -170,7 +230,9 @@ def test_visual_anchors_and_explicit_image_save(database, roots):
         assert visual["blocks"] == []
         assert visual["visuals"] == [{"visual_id": "p3-v1", "page": 3, "type": "image", "caption": "", "has_image": True}]
         with Session(service.engine) as session:
-            anchor = session.scalar(select(EvidenceAnchor).where(EvidenceAnchor.view_id == view_id))
+            anchor = session.scalar(select(EvidenceAnchor).where(
+                EvidenceAnchor.view_id == view_id, EvidenceAnchor.locator["page"].as_integer() == 3,
+            ))
             assert anchor.locator == {"visual_id": "p3-v1", "page": 3}
         request = {"view_id": view_id, "visual_id": "p3-v1"}
         assert not list((data_root / "snapshots").glob("*.pdf-image"))
@@ -185,6 +247,17 @@ def test_visual_anchors_and_explicit_image_save(database, roots):
         assert len(list((data_root / "snapshots").glob("*.pdf-image"))) == 1
         service.set_pdf_permission(ready["job_id"], False)
         assert client.post(base + "/pdf-images", json=request, headers=auth).content == png
+        service.set_pdf_permission(ready["job_id"], True)
+        (knowledge / "book.pdf").write_bytes(b"damaged")
+        assert sync_folder(service)["errors"][0]["code"] == "PDF_INVALID"
+        assert client.get(base + "/read", headers=auth).json()["code"] == "FILE_OBSERVATION_FAILED"
+        assert client.get(base + "/read", params={"view_id": view_id, "page": 3}, headers=auth).json() == visual
+        (knowledge / "book.pdf").unlink()
+        assert sync_folder(service)["withdrawn"][0]["file_id"] == submission["file_id"]
+        assert client.get(base + "/read", params={"view_id": view_id, "page": 3}, headers=auth).json() == visual
+        assert client.post(base + "/pdf-images", json=request, headers=auth).content == png
+        denied = client.post(base + "/pdf-images", json=request | {"visual_id": "p4-v2"}, headers=auth)
+        assert denied.status_code == 409 and denied.json()["code"] == "FILE_WITHDRAWN"
         assert parser.calls == ["reserve", "upload", "poll", "download", "poll", "image"]
 
 
