@@ -1,0 +1,15 @@
+{
+  "version": "g2-lexical-v1",
+  "corpus_sha256": {
+    "courses/svm.md": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8",
+    "courses/attention.md": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516",
+    "engineering/postgres.md": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b",
+    "engineering/versioning.md": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662",
+    "engineering/security.md": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe",
+    "guides/markdown.md": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457",
+    "guides/notes.md": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9",
+    "guides/agent.md": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320",
+    "pdf/reading-guide.pdf": "06e4c8431186e6fcd553c663231714900f51eba14181bcc92e271630fa50aadc"
+  },
+  "questions_sha256": "435ea870f512d346db1ef72936bda2b9e9bc87b453cb0beec671b8318f2cf199"
+}

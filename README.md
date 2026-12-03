@@ -6,6 +6,8 @@
 
 G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固定版本回读。真实 Codex app-server 调用已通过，详情见 [第一轮实施报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。
 
+G2 第二轮已完成带位置的切片和 PostgreSQL 词法搜索，HTTP/MCP 共用授权与固定回读；105 项后端回归和6项评测脚本边界测试通过。小型公开诊断集的结果和限制见 [第二轮报告](docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)。向量、融合与生成回答仍待后续阶段。
+
 ## 当前已有与计划能力
 
 | 内容 | 状态 |
@@ -17,7 +19,8 @@ G2 第一轮已支持独立客户端授权和只读 MCP，HTTP 与 MCP 共用固
 | 单份 PDF 持久解析任务与按页回读 | 真实课件的下载恢复、按页回读及按需保存裁图通过。范围下载优先取 V1 清单，见 [第二轮 PDF 实施报告](docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md) |
 | 手动目录同步 | 本地验证通过，可发现和更新 Markdown、PDF，识别明确移动，撤回已移出资料。见 [G1 收尾报告](docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md) |
 | 客户端授权与只读 MCP | 支持按文件、修订和视图授权、撤权，Codex 实际工具调用通过，其他宿主状态见 G2 第一轮报告 |
-| 混合检索与引用问答 | 规划中 |
+| 切片与词法搜索 | 已验证；本人显式建立索引后，通过 HTTP/MCP search 搜索当前获授权原文并固定回读 |
+| 向量、融合与引用问答 | 规划中；重排列入后续调研，以对照结果决定是否采用 |
 | 按规则整理、内部原子生成、章节 Markdown 组装 | 规划中 |
 | Web 原文—笔记阅读、内置多轮 Agent 及轻量导航图 | 规划中 |
 | Codex / Antigravity / DSH 共用知识库、授权与恢复 | 规划中 |

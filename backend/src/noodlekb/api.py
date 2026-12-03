@@ -28,6 +28,11 @@ class SyncMarkdownRequest(BaseModel):
     relative_path: str = Field(min_length=1, max_length=4096)
 
 
+class IndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    prefix: str | None = Field(default=None, max_length=4096)
+
+
 class SyncPdfRequest(SyncMarkdownRequest):
     allow_cloud: StrictBool = False
 
@@ -154,6 +159,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @private.post("/pdf-jobs/{job_id}/retry", status_code=202, dependencies=[Depends(require_owner)])
     def retry_pdf_job(job_id: str):
         return app.state.service.retry_pdf_job(job_id)
+
+    @private.post("/index", dependencies=[Depends(require_owner)])
+    def index_documents(body: IndexRequest):
+        return app.state.service.index_documents(prefix=body.prefix)
+
+    @private.get("/search")
+    def search(
+        actor: Annotated[Actor, Depends(require_actor)],
+        response: Response,
+        query: Annotated[str, Query(min_length=1, max_length=512)],
+        prefix: str | None = None,
+        kind: str | None = None,
+        top_k: Annotated[int, Query(ge=1, le=20)] = 5,
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor)
 
     @private.get("/files")
     def list_files(

@@ -302,5 +302,10 @@ class PdfWorker:
                         anchor_id=str(uuid4()), view_id=view.view_id, revision_id=job.revision_id,
                         locator={"visual_id": visual["visual_id"], "page": visual["page"]},
                     ))
+            if (source.withdrawn_at is None and source.observed_revision_id == job.revision_id
+                    and source.indexed_view_id != view.view_id):
+                # Do not serve the previous view's index after re-parsing the same bytes.
+                # A historical task must not invalidate another revision's current index.
+                source.indexed_view_id = source.indexed_profile_hash = None
             job.view_id = view.view_id
             self._update(session, job, "READY")

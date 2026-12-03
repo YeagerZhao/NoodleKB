@@ -1,6 +1,6 @@
 # NoodleKB：MVP 独立重构蓝图
 
-2026-12-03。G1 资料接入及 G2 第一轮受限回读已有验收记录。下文描述最终 MVP，后续阶段以各轮报告为准。
+2026-12-03。G1 资料接入、G2 第一轮受限回读及第二轮词法搜索已有验收记录。下文描述最终 MVP，后续阶段以各轮报告为准。
 
 本目录是新仓库的实施蓝图，最初择取旧工程的独立设计文稿；旧原稿、业务数据和源码保持原位。当前已按 Review 收敛原子持久化、编辑追踪及外部保存契约，技术栈和 MVP 功能边界不变，见 [本轮记录](./execution/design-refinement-2026-12-02/REPORT.md)。
 
@@ -68,7 +68,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 5. 下一步实施入口
 
-当前从 [G2 五轮路线](./execution/g2-retrieval-and-reading/PLAN.md) 和 [第一轮实施报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 继续。下一轮建立可回读切片与词法基线。共享问答工具、Web 对话与跨宿主复用的交付顺序见 [阶段路线与验收](./03-refactor-keep-drop-and-roadmap.md)。
+当前从 [G2 五轮路线](./execution/g2-retrieval-and-reading/PLAN.md) 和 [第一轮实施报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 继续。第二轮切片与词法基线已完成，见 [本轮报告](./execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)；复盘后第三轮再接向量与RRF，并研究重排是否有收益。共享问答工具、Web 对话与跨宿主复用的交付顺序见 [阶段路线与验收](./03-refactor-keep-drop-and-roadmap.md)。
 
 新仓库根 AGENTS.md 已指向本目录，教学、最小验证和先复盘要求继续适用。旧代码路径仅表示来源，见 [旧工程参考说明](../LEGACY_REFERENCES.md)。不要把参考路径当成本仓库已有的实现。
 
@@ -78,7 +78,7 @@ NoodleKB 是本地文件夹驱动的个人知识管理 Agent：按规则整理�
 
 ## 6. 当前事实与证据入口
 
-G1 已验证 Markdown/PDF 接入、历史回读、目录同步、移动及撤回。G2 第一轮已验证受限 HTTP/MCP 读取和真实 Codex 调用。DSH 已发现工具，完整宿主运行待核对；Antigravity 实连待验。共享问答工具、Web LangGraph、笔记写入和导航图仍为规划。见 [G2 第一轮实测](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 和 [目标架构图](./02-opensource-benchmark-and-architecture.md)。
+G1 已验证 Markdown/PDF 接入、历史回读、目录同步、移动及撤回。G2 第一轮已验证受限 HTTP/MCP 读取和真实 Codex 调用。DSH 已发现工具，完整宿主运行待核对；Antigravity 实连待验。词法search已在第二轮验证；共享问答工具、Web LangGraph、笔记写入和导航图仍为规划。见 [G2 第一轮实测](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md) 和 [目标架构图](./02-opensource-benchmark-and-architecture.md)。
 
 仓库建立见 [首次实施报告](./execution/step-00-repository-bootstrap/REPORT.md)，本轮修改见 [设计收敛报告](./execution/design-refinement-2026-12-02/REPORT.md)，公开维护与版本安排见 [发布方案](../OPEN_SOURCE_AND_RELEASE.md)。当前检查以对应版本脚本实际输出为准，不复用旧文稿交付时的计数。
 

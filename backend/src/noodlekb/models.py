@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -52,6 +52,10 @@ class SourceFile(Base):
         ForeignKey("file_revisions.revision_id", name="fk_files_observed_revision", use_alter=True),
         nullable=True,
     )
+    indexed_view_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("parsed_views.view_id", name="fk_files_indexed_view", use_alter=True), nullable=True,
+    )
+    indexed_profile_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     last_sync_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fs_identity: Mapped[str | None] = mapped_column(Text)
@@ -128,3 +132,23 @@ class ParseJob(Base):
     poll_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KnowledgeChunk(Base):
+    """A search projection of one immutable parsed view, never a second source."""
+
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        Index("ix_knowledge_chunks_lexical", "lexical", postgresql_using="gin"),
+        Index("ix_knowledge_chunks_view_profile", "view_id", "index_profile_hash"),
+    )
+
+    chunk_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    view_id: Mapped[str] = mapped_column(String(36), ForeignKey("parsed_views.view_id"))
+    revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"))
+    ordinal: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    locator: Mapped[dict] = mapped_column(JSONB)
+    section_path: Mapped[list] = mapped_column(JSONB)
+    index_profile_hash: Mapped[str] = mapped_column(String(64))
+    lexical: Mapped[str] = mapped_column(TSVECTOR)

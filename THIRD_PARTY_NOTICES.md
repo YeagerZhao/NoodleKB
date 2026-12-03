@@ -5,6 +5,7 @@
 G1 PDF 接入参考旧项目 adapters/mineru.py 的申请上传地址、轮询和 content_list 规范化流程。新适配器按 MinerU v4 官方接口独立实现，保留明确的页码检查和出站授权。
 
 - [MinerU v4 API](https://mineru.net/doc/docs/index_en/) 以 HTTPS 服务方式调用，解析模型和权重由服务提供方运行。
+- [jieba](https://github.com/fxsjy/jieba) 0.42.1（MIT）用于本地中文分词，由依赖锁安装；未将其源码复制进业务模块。
 - [pypdf](https://github.com/py-pdf/pypdf) 由依赖锁安装，本次版本7.2.0，用于验证 PDF 页树、页数和加密状态。
 
 [旧代码参考清单](docs/legacy-reference-manifest.json) 只记录本地定向阅读文件的相对路径、大小和哈希。原工程当时含未提交修改，远端 HEAD 不能当作相同代码版本；此记录不代表新实现已复用通过。

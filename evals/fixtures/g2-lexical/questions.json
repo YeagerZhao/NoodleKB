@@ -1,0 +1,363 @@
+{
+  "version": "g2-lexical-v1",
+  "frozen_date": "2026-12-03",
+  "top_k": 5,
+  "questions": [
+    {
+      "id": "q01",
+      "query": "软间隔 惩罚参数 C",
+      "prefix": null,
+      "answerable": true,
+      "core": true,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "courses/svm.md",
+            "quote": "惩罚参数 C 控制分类错误惩罚与间隔之间的权衡。",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q02",
+      "query": "RBF gamma",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "courses/svm.md",
+            "quote": "RBF 核常用 gamma 控制单个样本影响的范围。",
+            "line_start": 7,
+            "line_end": 7,
+            "source_sha256": "09e87e5ebc5dd995be2913567991c77dd8a5ce2d3308373aa2eb95a561969df8"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q03",
+      "query": "attention softmax",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "courses/attention.md",
+            "quote": "除以键维度平方根后进行 softmax，再对 value 加权。",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q04",
+      "query": "KV Cache",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "courses/attention.md",
+            "quote": "KV Cache 缓存已有 token 的 key 和 value",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "b06daba246e64ed6d73062c81a9a0ad1c3db8108ef56179c4beaa87211ae7516"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q05",
+      "query": "TSVECTOR GIN",
+      "prefix": null,
+      "answerable": true,
+      "core": true,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/postgres.md",
+            "quote": "GIN 为词项建立倒排索引，减少逐段扫描。",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q06",
+      "query": "jieba 中文 分词",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/postgres.md",
+            "quote": "中文材料先经过 jieba 搜索模式分词",
+            "line_start": 7,
+            "line_end": 7,
+            "source_sha256": "b28282c5515ee2312154689241c84a2d93f970d37c2e9243aa138e70d03dbb6b"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q07",
+      "query": "expected_revision",
+      "prefix": null,
+      "answerable": true,
+      "core": true,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/versioning.md",
+            "quote": "当前正文已经更新时拒绝过期写入，保留修改候选。",
+            "line_start": 7,
+            "line_end": 7,
+            "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q08",
+      "query": "幂等键 操作账本",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/versioning.md",
+            "quote": "文件操作账本记录准备、文件生效和数据库提交",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "171f6ce689ee020120d95b18950da0247cb801aa7b036f09660febc7f82e9662"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q09",
+      "query": "PRIVATE OWNER",
+      "prefix": null,
+      "answerable": true,
+      "core": true,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/security.md",
+            "quote": "PRIVATE 资料默认只对 OWNER 可见。",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q10",
+      "query": "撤权 搜索",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "engineering/security.md",
+            "quote": "撤权后列表、搜索片段与原文回读重新检查当前授权",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "4482ad66eb55e6e4c74157976fb2a560cb93e772f6b763d6d47cd30c67013efe"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q11",
+      "query": "sync_markdown",
+      "prefix": null,
+      "answerable": true,
+      "core": true,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/markdown.md",
+            "quote": "def sync_markdown(relative_path):",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q12",
+      "query": "Markdown 行号 末尾换行",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/markdown.md",
+            "quote": "末尾换行结束当前行，不凭空增加新行。",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "5f77b290b61960ce47d730e6499ef2efb5f0ab9ae640a90aacca3a3e02c62457"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q13",
+      "query": "章节笔记 原文 修订",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/notes.md",
+            "quote": "一份原文可以生成多篇章节笔记",
+            "line_start": 4,
+            "line_end": 4,
+            "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q14",
+      "query": "TopicHub 双链",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/notes.md",
+            "quote": "Source、Note、TopicHub 三类节点",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "750c91195c62557be3937bc1e2f154a9b148f8bfa32fbb4f50dbbed237c574c9"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q15",
+      "query": "证据不足 澄清",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/agent.md",
+            "quote": "证据不足时说明缺口或提出澄清问题，等待用户",
+            "line_start": 7,
+            "line_end": 7,
+            "source_sha256": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q16",
+      "query": "风险操作 人工笔记",
+      "prefix": null,
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "guides/agent.md",
+            "quote": "修改人工笔记或扩大共享先说明影响并等待确认",
+            "line_start": 10,
+            "line_end": 10,
+            "source_sha256": "739dc0ea096360502cbe633872d0b881c82daa5f9248a2e41f40b8d274587320"
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q17",
+      "query": "content hash identity",
+      "prefix": "pdf",
+      "answerable": true,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": [
+        [
+          {
+            "source": "pdf/reading-guide.pdf",
+            "quote": "A content hash detects bytes; it is not a file identity.",
+            "page": 1
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q18",
+      "query": "citation parse view",
+      "prefix": "pdf",
+      "answerable": true,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": [
+        [
+          {
+            "source": "pdf/reading-guide.pdf",
+            "quote": "Extracted text and coordinates also belong to a parse view.",
+            "page": 3
+          }
+        ]
+      ]
+    },
+    {
+      "id": "q19",
+      "query": "量子纠错阈值",
+      "prefix": null,
+      "answerable": false,
+      "core": false,
+      "split": "dev",
+      "evidence_groups": []
+    },
+    {
+      "id": "q20",
+      "query": "火星地幔同位素",
+      "prefix": null,
+      "answerable": false,
+      "core": false,
+      "split": "heldout",
+      "evidence_groups": []
+    }
+  ]
+}

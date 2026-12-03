@@ -18,6 +18,7 @@ from .errors import KnowledgeError
 from .access import OWNER, readable_view, require_read
 from .file_lifecycle import file_identity, path_key, require_same_identity
 from .library_binding import bind_library
+from .markdown import markdown_lines, parse_markdown
 from .models import ClientGrant, EvidenceAnchor, FileRevision, ParsedView, ReadClient, SourceFile
 from .parsing import ingest as pdf_ingest
 
@@ -38,40 +39,6 @@ def check_unlinked_path(root: Path, relative: Path):
         current = current / part
         if current.is_symlink() or current.is_junction():
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "同步不跟随符号链接或目录联接。", 403)
-
-
-def parse_markdown(content: str, fallback_title: str) -> tuple[str, list, str]:
-    """只识别 # 标题；围栏代码中的 # 不是标题，位置始终指原文行。"""
-    lines, headings, stack = content.splitlines(), [], []
-    fence = None
-    for number, line in enumerate(lines, 1):
-        marker = re.match(r"^ {0,3}(" + chr(96) + r"{3,}|~{3,})(.*)$", line)
-        if marker:
-            run, tail = marker.groups()
-            if fence is None:
-                # 反引号围栏的说明中不能再有反引号；否则可能只是行内代码。
-                if run[0] == "`" and "`" in tail:
-                    continue
-                fence = (run[0], len(run))
-            elif run[0] == fence[0] and len(run) >= fence[1] and not tail.strip():
-                fence = None
-            continue
-        if fence:
-            continue
-        match = re.match(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$", line)
-        if not match:
-            continue
-        level, title = len(match[1]), match[2].strip()
-        while stack and stack[-1]["level"] >= level:
-            stack.pop()["line_end"] = number - 1
-        heading = {
-            "level": level, "title": title, "line_start": number, "line_end": len(lines),
-            "section_path": [entry["title"] for entry in stack] + [title],
-        }
-        headings.append(heading)
-        stack.append(heading)
-    title = next((entry["title"] for entry in headings if entry["title"]), fallback_title)
-    return title, headings, "PARSED" if content.strip() else "EMPTY"
 
 
 class FileService:
@@ -336,6 +303,10 @@ class FileService:
                             anchor_id=str(uuid4()), view_id=view.view_id, revision_id=revision.revision_id,
                             locator={key: heading[key] for key in ("line_start", "line_end", "section_path")},
                         ))
+                if file.indexed_view_id != view.view_id:
+                    # A new parser view invalidates search even when bytes are unchanged.
+                    # Existing chunks and explicit historical view reads are retained.
+                    file.indexed_view_id = file.indexed_profile_hash = None
                 file.relative_path, file.observed_revision_id = displayed, revision.revision_id
                 file.fs_identity, file.observation_error = identity, None
                 file.status, file.last_sync_at = view.status, datetime.now(timezone.utc)
@@ -387,6 +358,24 @@ class FileService:
                     require_read(session, actor, file.file_id, file.observed_revision_id, None)
             return result
 
+    def _default_parsed_view(self, session, revision_id, kind):
+        """One default-view rule for ordinary reads and index publication checks.
+
+        Prefer the currently configured parser profile; keep the established
+        sole-legacy-view fallback. Explicit historical reads do not use this rule.
+        """
+        preferred = (pdf_ingest.profile_hash(pdf_ingest.MINERU_PROFILE)
+                     if kind == "PDF" else PARSE_PROFILE_HASH)
+        views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision_id)))
+        view = next((row for row in views if row.parse_profile_hash == preferred), None)
+        if view is None and len(views) == 1:
+            view = views[0]
+        if view is None:
+            if kind == "PDF" and not views:
+                raise KnowledgeError("PDF_NOT_READY", "PDF 还没有可读取的解析结果。", 409)
+            raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的解析结果，请指定视图。", 409)
+        return view
+
     def read_revision(self, file_id, revision_id=None, line_start=None, line_end=None, view_id=None, page=None, *, actor=OWNER) -> dict:
         self._require_running()
         with Session(self.engine) as session:
@@ -427,21 +416,17 @@ class FileService:
             if file.kind == "PDF":
                 if line_start is not None or line_end is not None:
                     raise KnowledgeError("INVALID_RANGE", "PDF 请使用物理页码回读。", 400)
+                if view is None:
+                    view = self._default_parsed_view(session, revision.revision_id, file.kind)
                 result = pdf_ingest.read_pdf(self, session, file, revision, view, page)
                 require_read(session, actor, file_id, revision.revision_id, result["view_id"])
                 return result
             if page is not None:
                 raise KnowledgeError("INVALID_RANGE", "Markdown 请使用行范围回读。", 400)
             if view is None:
-                views = list(session.scalars(select(ParsedView).where(ParsedView.revision_id == revision.revision_id)))
-                view = next((row for row in views if row.parse_profile_hash == PARSE_PROFILE_HASH), None)
-                if view is None:
-                    if len(views) != 1:
-                        raise KnowledgeError("VIEW_AMBIGUOUS", "没有唯一适用的解析结果，请指定视图。", 409)
-                    # 兼容升级前只有一份解析结果的资料，不要求先重新解析。
-                    view = views[0]
+                view = self._default_parsed_view(session, revision.revision_id, file.kind)
             content = self._decode(self._snapshot_bytes(revision))
-            lines = content.splitlines(keepends=True)
+            lines = markdown_lines(content, keepends=True)
             if line_start is not None or line_end is not None:
                 start = 1 if line_start is None else line_start
                 end = len(lines) if line_end is None else line_end
@@ -454,3 +439,14 @@ class FileService:
             }
             require_read(session, actor, file_id, revision.revision_id, view.view_id)
             return result
+
+
+    def index_documents(self, prefix=None):
+        """Owner management path: build lexical indexes separately from ingestion."""
+        from .retrieval import index_documents
+        return index_documents(self, prefix=prefix)
+
+    def search(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER):
+        """HTTP and MCP share the same filtered lexical retrieval implementation."""
+        from .retrieval import search
+        return search(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor)

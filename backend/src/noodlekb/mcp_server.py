@@ -36,6 +36,19 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         return await call_service(ctx, app.state.service.list_files, prefix=prefix, limit=limit, offset=offset)
 
     @mcp.tool(annotations=read_only)
+    async def search(
+        ctx: Context, query: str, prefix: str | None = None,
+        kind: str | None = None, top_k: int = 5,
+    ) -> dict:
+        """Search current authorized source text using lexical retrieval.
+
+        kind is MARKDOWN or PDF. Each match includes fixed revision/view IDs and
+        read_args for the existing read tool. This does not generate an answer.
+        """
+        return await call_service(ctx, app.state.service.search, query=query,
+                                  prefix=prefix, kind=kind, top_k=top_k)
+
+    @mcp.tool(annotations=read_only)
     async def read(
         ctx: Context,
         file_id: str,

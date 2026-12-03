@@ -1,6 +1,6 @@
 # 02. 开源实践与 MVP 系统架构
 
-初稿：2026-12-02；更新：2026-12-03。本文定义完整 MVP 目标；G1 资料底座、G2 第一轮受限回读与 MCP 已完成，其余能力按阶段实施。需求以 [01 需求规格](./01-requirements-specification.md) 为准，验收见 [03 实施与评测](./03-refactor-keep-drop-and-roadmap.md)，取舍见 [05 决策记录](./05-key-design-decisions.md)。
+初稿：2026-12-02；更新：2026-12-03。本文定义完整 MVP 目标；G1 资料底座、G2 第一轮受限回读与 MCP、第二轮切片与词法search已完成，其余能力按阶段实施。需求以 [01 需求规格](./01-requirements-specification.md) 为准，验收见 [03 实施与评测](./03-refactor-keep-drop-and-roadmap.md)，取舍见 [05 决策记录](./05-key-design-decisions.md)。
 
 ## 1. 从开源实践学习什么
 
@@ -68,7 +68,7 @@ flowchart TB
 - **资料问答**由发起对话的 Agent 选择。内部工具注册表和 MCP 适配器调用同一个 Python `ask_knowledge` 服务。候选回答和证据返回原调用方；内置 Agent 用已有证据答复，缺证时说明或追问后等待，不启动额外补查。外部宿主独立管理自身调用。指定页可直接 `read`，查相关资料可直接 `search`。
 - **Web 内置 Agent** 用一个 LangGraph 运行时。每一轮根据用户目标与任务状态选择工具、追问、拟定或修订提案；普通操作自动执行，仅风险操作等待确认。打开 Web 即可使用。模型负责在任务范围内选择动作和提出变更，领域服务负责权限、版本、确认与执行。
 - **外部宿主** 在自己的循环里读取指南、规划并直接调用领域工具。两条入口使用相同的原件、笔记、证据修订和访问、写入确认规则。Web 运行状态按任务保存，聊天记录由各自宿主管理；索引所需 Embedding 另行计量。
-- **实际进度**见 [G2 第一轮报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。Codex 已在本机 Streamable HTTP 上调用列表和回读，DSH 桥接库已发现工具，完整宿主运行待核对；Antigravity 实连待验。图中的共享问答和内部任务运行时属于后续交付。
+- **实际进度**还包括 [G2 第二轮报告](./execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)中的词法search；宿主连接见 [G2 第一轮报告](./execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。Codex 已在本机 Streamable HTTP 上调用列表和回读，DSH 桥接库已发现工具，完整宿主运行待核对；Antigravity 实连待验。图中的共享问答和内部任务运行时属于后续交付。
 
 例如用户问“第二节的公式在什么条件下成立”，内置 Agent 从当前任务取得原件修订，外部 Agent 则用宿主已确认的资料范围。两者都可收到带原文页码的候选回答。内置 Agent 可直接采用候选或综合已有证据；若缺少必要条件，说明缺口或询问用户是否提供/指定其他资料，不自动追加检索或阅读。内置 Agent 的每个最终答复都经过交付检查；MCP 只保证服务本次返回的内容，不能控制外部宿主之后的改写。Web 如何装配上下文、选择动作、限制预算及暂停恢复，见 [LangGraph 状态图](./execution/agent-runtime-design/PLAN.md#6-状态图与停止规则)。
 - **MCP 传输**按兼容性先选一种：Streamable HTTP 共连同一后端，或 stdio 薄代理转发到同一后端。DSH 的必要适配也不复制索引或业务逻辑，不维护所有传输组合。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)

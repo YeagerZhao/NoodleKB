@@ -1,4 +1,4 @@
-# G1 后端：Markdown 版本与单份 PDF 解析任务
+# NoodleKB 后端：资料接入、受限回读与词法搜索
 
 Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT.md)。
 
@@ -68,9 +68,9 @@ uv run --locked --env-file ../.env uvicorn noodlekb.api:create_app --factory --h
 | GET /v1/files | 查看已经记录的资料 |
 | GET /v1/files/{file_id}/read | 回读选定资料；可带 revision_id、view_id、line_start 和 line_end |
 
-除健康检查外，都需要 Authorization: Bearer 加本人凭证。请在本机工具中设置请求头，不把真实凭证粘进公开文档或日志。
+除健康检查外，都需要 Authorization: Bearer 凭证；读取和搜索可用独立客户端凭证，同步、解析授权及建立索引等管理操作需要本人凭证。请在本机工具中设置请求头，不把真实凭证粘进公开文档或日志。
 
-同步没有改变的内容应复用当前版本；修改正文后保留旧内容，按旧 revision_id 仍能读回。接口目前只接受明确的一份 Markdown，不扫描整台电脑。记录下来的版本表示本次已经读取的内容，不保证尚未同步的外部修改已经被发现。
+同步没有改变的内容应复用当前版本；修改正文后保留旧内容，按旧 revision_id 仍能读回。单份接口处理明确路径，也可用本人专用目录同步扫描受管范围，不扫描整台电脑。记录下来的版本表示本次已经读取的内容，不保证尚未同步的外部修改已经被发现。
 
 revision_id 固定内容版本，view_id 固定当时的解析结构。只传 view_id 时同时读取它绑定的源版本；同时传两者必须匹配，也必须属于请求的文件。未知或不匹配视图返回404；空版本或空视图参数返回422，不能把空串当成省略。
 
@@ -138,3 +138,20 @@ uv run --locked --env-file ../.env pytest
 HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先范围过滤再分页。HTTP `GET /v1/files/{file_id}/read` 和 MCP `read` 接受相同的修订、视图及页/行范围。OWNER 的历史回读与客户端的历史回读都核对版本归属，客户端另行核对精确授权。
 
 公开或合成样例的联通方法与实际宿主验证范围见 [G2 第一轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。本轮没有在用户的宿主全局配置中保存客户端凭证。
+
+
+## G2 第二轮：建立词法索引并搜索
+
+已实现固定位置切片与PostgreSQL词法搜索。资料同步/解析成功后，由本人显式调用建索引；搜索不会自动写库或调用模型。依赖新增锁定的jieba0.42.1用于本地中文分词，排序为ts_rank_cd，不是BM25。
+
+| 入口 | 使用方式 |
+| --- | --- |
+| POST /v1/index | 本人凭证，JSON为 `{}` 或 `{"prefix":"courses"}`；返回建立、复用、跳过及错误情况 |
+| GET /v1/search | 独立客户端或本人凭证；query必填，prefix/kind可选，top_k为1～20，query最多512字符；kind仅MARKDOWN/PDF |
+| MCP search | 与HTTP相同参数及授权规则，返回matches，每项含固定身份、正文、locator和read_args |
+
+收到命中后，将read_args传给原read工具即可核对来源。指定修订和视图不能省略成当前版本。字符区间定义见 [本轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
+
+当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；新迁移是0005_lexical_search。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
+
+[公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测约定](../docs/blueprint/execution/g2-retrieval-and-reading/EVALUATION.md)。
