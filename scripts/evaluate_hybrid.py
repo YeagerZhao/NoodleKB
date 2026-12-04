@@ -25,6 +25,11 @@ from noodlekb.retrieval import _fragment_matches
 from noodlekb.service import FileService
 from noodlekb.test_database import checked_test_database
 
+if __package__:
+    from . import rag_eval_scopes as scopes
+else:
+    import rag_eval_scopes as scopes
+
 
 class BudgetedEmbeddingClient(EmbeddingClient):
     """Experiment-only accounting, persisted even after a failed live request."""
@@ -63,10 +68,14 @@ class BudgetedEmbeddingClient(EmbeddingClient):
 
 def validate_question_scope(question, source_ids=None):
     expected = question.get("expected_scope", {})
-    if question.get("query_prefix") not in (None, "") or expected.get("query_filter") is not None:
+    if (scopes.V1_SCOPE_OVERRIDES & question.keys() or not isinstance(expected, dict)
+            or expected.keys() - scopes.V1_SCOPE_FIELDS
+            or question.get("query_prefix") not in (None, "") or expected.get("query_filter") is not None):
         raise ValueError("Evaluation scope forbids an undeclared query prefix/filter")
-    if source_ids is not None and expected.get("search_source_ids") and set(expected["search_source_ids"]) != set(source_ids):
-        raise ValueError("Question scope does not match the complete frozen corpus")
+    if "search_source_ids" in expected:
+        declared = expected["search_source_ids"]
+        if not scopes.unique_source_ids(declared) or (source_ids is not None and set(declared) != set(source_ids)):
+            raise ValueError("Question scope does not match the complete frozen corpus")
 
 
 def validate_frozen_sources(service, runtime, *, lexical=False, vector=False):
@@ -121,14 +130,25 @@ def supported(hit, source_id, reference):
     return all(normalized(fragment) in normalized(hit["text"]) for fragment in fragments)
 
 
-def score_question(service, question, source_ids, mode, allow_cloud):
-    validate_question_scope(question)
+def score_question(service, question, source_ids, mode, allow_cloud, *, scope=None):
+    search_scope = {"prefix": None}
+    read_scope = {}
+    if scope is None:
+        validate_question_scope(question, source_ids.values())
+        in_scope = [True] * len(question["necessary_fact_groups"])
+    else:
+        in_scope = scopes.audit_question(question, scope, set(source_ids.values()))
+        search_scope = {"prefix": scope.prefix, "actor": scope.actor}
+        read_scope = {"actor": scope.actor}
     started = perf_counter()
-    result = service.search(question["question"], prefix=None,
-                            top_k=5, mode=mode, allow_cloud=allow_cloud)
+    result = service.search(question["question"], top_k=5, mode=mode, allow_cloud=allow_cloud, **search_scope)
     hits = result["matches"]
     for hit in hits:
-        document = service.read_revision(**hit["read_args"])
+        if scope is not None:
+            identity = scopes.validate_hit(hit, scope)
+        document = service.read_revision(**hit["read_args"], **read_scope)
+        if scope is not None and tuple(document.get(key) for key in scopes.IDENTITY) != identity:
+            raise ValueError("Evaluation scope readback returned the wrong file, revision or view")
         if not _fragment_matches(document, hit["locator"], hit["text"]):
             raise ValueError("Returned evidence cannot be reconstructed")
     ranks = []
@@ -138,17 +158,22 @@ def score_question(service, question, source_ids, mode, allow_cloud):
                                   for ref in group["alternatives"])), None))
     first = min((x for x in ranks if x is not None), default=None)
     count = sum(x is not None for x in ranks)
-    return {"id": question["id"], "split": question["split"], "category": question["category"],
+    eligible_groups = sum(in_scope)
+    row = {"id": question["id"], "split": question["split"], "category": question["category"],
             "answerable": question["answerable"], "group_ranks": ranks,
             "necessary_groups": len(ranks), "covered_groups": count,
-            "recall_at_5": count / len(ranks) if ranks else None,
-            "hit_at_5": int(first is not None) if ranks else None,
-            "mrr_at_5": 1.0 / first if first else (0.0 if ranks else None),
+            "recall_at_5": count / eligible_groups if eligible_groups else None,
+            "hit_at_5": int(first is not None) if eligible_groups else None,
+            "mrr_at_5": 1.0 / first if first else (0.0 if eligible_groups else None),
             "all_groups_found": count == len(ranks) if ranks else None,
             "returned_count": len(hits), "readback_ok": True,
             "elapsed_ms": (perf_counter() - started) * 1000,
             "actual_mode": result["actual_mode"], "vector": result.get("vector"),
             "hits": hits}
+    if scope is not None:
+        row.update(scope_id=question["scope_id"], in_scope_groups=eligible_groups,
+                   inaccessible_groups=len(ranks) - eligible_groups, scope_insufficient=eligible_groups < len(ranks))
+    return row
 
 
 def summarize(rows):
@@ -167,9 +192,14 @@ def summarize(rows):
 
 def run(args):
     dataset_path = Path(args.dataset).resolve()
-    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
+    dataset_bytes = dataset_path.read_bytes()
+    dataset = json.loads(dataset_bytes, object_pairs_hook=scopes.unique_object)
     if dataset.get("status") != "frozen":
         raise ValueError("Freeze dataset and source identities before evaluation")
+    scoped = dataset.get("schema") == scopes.SCOPED_SCHEMA
+    if not scoped and dataset.keys() & {"scope_file", "scope_sha256"}:
+        raise ValueError("Evaluation scope manifests require the scoped-v2 dataset schema")
+    declared = scopes.load_scope_manifest(dataset_path.parent, dataset) if scoped else None
     runtime_bytes = (dataset_path.parent / dataset["runtime_file"]).read_bytes()
     if hashlib.sha256(runtime_bytes).hexdigest() != dataset["runtime_sha256"]:
         raise ValueError("Frozen runtime identity manifest changed")
@@ -179,9 +209,13 @@ def run(args):
         raw = (dataset_path.parent / dataset["question_files"][split]).read_bytes()
         if hashlib.sha256(raw).hexdigest() != dataset["question_sha256"][split]:
             raise ValueError("Frozen question fingerprint changed")
-        questions.extend(json.loads(raw.decode("utf-8"))["questions"])
+        questions.extend(json.loads(raw, object_pairs_hook=scopes.unique_object)["questions"])
+    source_ids = [item["source_id"] for item in runtime["sources"]]
     for question in questions:
-        validate_question_scope(question, [x["source_id"] for x in runtime["sources"]])
+        if scoped:
+            scopes.validate_scoped_question(question, declared)
+        else:
+            validate_question_scope(question, source_ids)
     if len({q["id"] for q in questions}) != len(questions):
         raise ValueError("Duplicate question identities")
     if not re.fullmatch(r"g2eval_[0-9a-f]{32}", runtime["schema"]):
@@ -211,6 +245,11 @@ def run(args):
             raw = (Path(runtime["knowledge_root"]) / source["relative_path"]).read_bytes()
             if hashlib.sha256(raw).hexdigest() != source["source_sha256"]:
                 raise ValueError("Frozen source fingerprint changed")
+        prepared = scopes.prepare_from_environment(service, runtime, declared, os.environ) if scoped else {}
+        if scoped:
+            corpus_ids = set(source_ids)
+            for question in questions:
+                scopes.audit_question(question, prepared[question["scope_id"]], corpus_ids)
         budget_path = Path(args.budget) if args.budget else None
         if args.mode != "lexical" and budget_path is None:
             raise ValueError("Live evaluation requires a cumulative local budget record")
@@ -251,7 +290,8 @@ def run(args):
         rows = []
         for question in questions:
             try:
-                rows.append(score_question(service, question, aliases, args.mode, args.allow_cloud))
+                scope = prepared[question["scope_id"]] if scoped else None
+                rows.append(score_question(service, question, aliases, args.mode, args.allow_cloud, scope=scope))
             except KnowledgeError as error:
                 partial = {"complete": False, "mode": args.mode, "split": args.split,
                            "failed_question_id": question["id"], "error_code": error.code,
@@ -261,12 +301,17 @@ def run(args):
                 target.write_text(json.dumps(partial, ensure_ascii=False, indent=2), encoding="utf-8")
                 raise
         validate_frozen_sources(service, runtime, lexical=True, vector=embedding is not None)
-        output = {"schema": "noodlekb-retrieval-eval-v1", "dataset_sha256": hashlib.sha256(dataset_path.read_bytes()).hexdigest(),
+        if scoped and scopes.prepare_from_environment(service, runtime, declared, os.environ) != prepared:
+            raise ValueError("Evaluation scope changed during scoring")
+        output = {"schema": scopes.SCOPED_SCHEMA if scoped else scopes.V1_SCHEMA,
+                  "dataset_sha256": hashlib.sha256(dataset_bytes).hexdigest(),
                   "source_count": len(runtime["sources"]), "chunk_profile": profile.definition,
                   "index_profile_hash": profile.hash, "mode": args.mode, "split": args.split,
                   "vector_profile_hash": embedding.config.profile_hash if embedding else None,
                   "index_build": indexed, "vector_build": build, "summary": summarize(rows),
                   "questions": rows, "timing_scope": "search plus fixed evidence readback; excludes indexing"}
+        if scoped:
+            output["scope_sha256"] = dataset["scope_sha256"]
         target = Path(args.output);target.parent.mkdir(parents=True,exist_ok=True)
         target.write_text(json.dumps(output,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
         print(json.dumps({"mode":args.mode,"split":args.split,"summary":output["summary"]},ensure_ascii=False))

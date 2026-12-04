@@ -1,29 +1,70 @@
 """Metrics and frozen-corpus evaluation boundaries, without live providers."""
 import importlib.util
 from pathlib import Path
+import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from noodlekb.access import OWNER
 
-def runner():
-    path = Path(__file__).resolve().parents[2] / "scripts/evaluate_hybrid.py"
-    spec = importlib.util.spec_from_file_location("hybrid_eval_test_runner", path)
+
+def runner(name="evaluate_hybrid"):
+    path = Path(__file__).resolve().parents[2] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"{name}_test_runner", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, "path", [str(path.parent), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
-def test_question_cannot_hide_a_narrow_prefix_behind_full_scope():
+@pytest.mark.parametrize("override", [{"query_prefix": "only-answer"}, {"scope_id": "only-answer"},
+                                       {"actor": "owner"}, {"prefix": "only-answer"},
+                                       {"expected_scope": {"search_source_ids": ["a", "b"], "prefix": "only-answer"}}])
+def test_question_cannot_hide_a_narrow_prefix_behind_full_scope(override):
     module = runner()
     calls = []
     service = SimpleNamespace(search=lambda *a, **kw: calls.append(kw) or {"matches": [], "actual_mode": "lexical"})
     question = {"id": "q", "split": "dev", "category": "no-answer", "answerable": False,
-                "question": "synthetic query", "necessary_fact_groups": [], "query_prefix": "only-answer",
-                "expected_scope": {"query_filter": None, "search_source_ids": ["a", "b"]}}
+                "question": "synthetic query", "necessary_fact_groups": [],
+                "expected_scope": {"query_filter": None, "search_source_ids": ["a", "b"]}} | override
     with pytest.raises(ValueError, match="scope|prefix"):
-        module.score_question(service, question, {}, "lexical", False)
+        module.score_question(service, question, {"f-a": "a", "f-b": "b"}, "lexical", False)
     assert calls == []
+
+
+def test_v1_cannot_declare_an_empty_corpus_as_its_range():
+    with pytest.raises(ValueError, match="scope"):
+        runner().validate_question_scope({"expected_scope": {"search_source_ids": []}}, ["a", "b"])
+
+
+def test_v1_historical_scope_metadata_keeps_owner_search_over_full_corpus():
+    module = runner()
+    original = {"f-a": "synthetic distractor", "f-b": "synthetic answer"}
+    locator = {"line_start": 1, "line_end": 1}
+
+    def search(query, *, prefix, top_k, mode, allow_cloud, actor=OWNER):
+        assert actor.is_owner and prefix is None
+        return {"actual_mode": mode, "matches": [
+            {"file_id": file_id, "locator": locator, "text": text, "read_args": {"file_id": file_id}}
+            for file_id, text in original.items()
+        ]}
+
+    def read_revision(*, file_id, actor=OWNER):
+        assert actor.is_owner
+        return {"text": original[file_id]}
+
+    service = SimpleNamespace(search=search, read_revision=read_revision)
+    question = {"id": "historical-v1", "split": "dev", "category": "single-answer", "answerable": True,
+                "question": "synthetic query", "necessary_fact_groups": [{"alternatives": [
+                    {"source_id": "b", "quote": "synthetic answer", "locator": {"kind": "markdown", "start_line": 1, "end_line": 1}}
+                ]}], "expected_scope": {"search_source_ids": ["a", "b"], "query_filter": None,
+                                          "answer_source_ids": ["b"], "full_corpus_stays_indexed": True,
+                                          "scope_note": "The answer is in b; both sources stay in the corpus."}}
+    row = module.score_question(service, question, {"f-a": "a", "f-b": "b"}, "lexical", False)
+    assert [hit["file_id"] for hit in row["hits"]] == ["f-a", "f-b"]
+    assert row["group_ranks"] == [2] and row["readback_ok"]
 
 
 @pytest.mark.parametrize("change", ["withdrawn", "unindexed"])

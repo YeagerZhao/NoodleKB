@@ -1,0 +1,199 @@
+{
+  "schema": "noodlekb-rag-optimization-01-summary-v1",
+  "date": "2026-12-04",
+  "base_commit": "2c693b8",
+  "visibility": "private corpus; anonymous selected metrics only; not fully reproducible from public repository",
+  "experiments": [
+    {
+      "source_count": 6,
+      "chunk_count": 189,
+      "question_count": 24,
+      "answerable_questions": 20,
+      "metrics": {
+        "pg": {
+          "5": {
+            "answerable_count": 20,
+            "recall": 0.5166666666666667,
+            "hit": 0.65,
+            "mrr": 0.5166666666666667,
+            "complete_count": 8,
+            "complete_rate": 0.4
+          },
+          "20": {
+            "answerable_count": 20,
+            "recall": 0.5916666666666667,
+            "hit": 0.7,
+            "mrr": 0.5229166666666667,
+            "complete_count": 10,
+            "complete_rate": 0.5
+          }
+        },
+        "bm25": {
+          "5": {
+            "answerable_count": 20,
+            "recall": 0.49166666666666664,
+            "hit": 0.6,
+            "mrr": 0.5016666666666667,
+            "complete_count": 8,
+            "complete_rate": 0.4
+          },
+          "20": {
+            "answerable_count": 20,
+            "recall": 0.6166666666666667,
+            "hit": 0.75,
+            "mrr": 0.5187121212121212,
+            "complete_count": 10,
+            "complete_rate": 0.5
+          }
+        }
+      },
+      "original_fact_groups": 33,
+      "parsed_fact_groups": 30,
+      "fully_carried_fact_groups": 30,
+      "match_sets_identical_for_all_questions": true,
+      "position_audit": {
+        "stream_occurrences": 18786,
+        "effective_occurrences": 18786,
+        "stored_positions": 18786,
+        "terms_dropped": 0,
+        "occurrences_dropped": 0,
+        "positions_lost": 0,
+        "position_count_cap_terms": 0,
+        "position_value_cap_terms": 0,
+        "other_position_loss_terms": 0
+      },
+      "timing_ms_median": {
+        "corpus": 8.106799999950454,
+        "pg_query": 5.931199993938208,
+        "bm25_scoring": 0.7301000005099922
+      },
+      "timing_scope": "read-only offline experiment; per-query corpus freshness check, SQL ranking and Python scoring separately; not HTTP latency",
+      "artifact_sha256": "94510296be47ad882c79aa5cf18db2a97310ed8a4291a68985bac990bc134619"
+    },
+    {
+      "source_count": 8,
+      "chunk_count": 261,
+      "question_count": 24,
+      "answerable_questions": 20,
+      "metrics": {
+        "pg": {
+          "5": {
+            "answerable_count": 20,
+            "recall": 0.5166666666666667,
+            "hit": 0.65,
+            "mrr": 0.5166666666666667,
+            "complete_count": 8,
+            "complete_rate": 0.4
+          },
+          "20": {
+            "answerable_count": 20,
+            "recall": 0.5916666666666667,
+            "hit": 0.7,
+            "mrr": 0.5229166666666667,
+            "complete_count": 10,
+            "complete_rate": 0.5
+          }
+        },
+        "bm25": {
+          "5": {
+            "answerable_count": 20,
+            "recall": 0.44166666666666665,
+            "hit": 0.55,
+            "mrr": 0.49166666666666664,
+            "complete_count": 7,
+            "complete_rate": 0.35
+          },
+          "20": {
+            "answerable_count": 20,
+            "recall": 0.6166666666666667,
+            "hit": 0.75,
+            "mrr": 0.5152380952380953,
+            "complete_count": 10,
+            "complete_rate": 0.5
+          }
+        }
+      },
+      "original_fact_groups": 33,
+      "parsed_fact_groups": 30,
+      "fully_carried_fact_groups": 30,
+      "match_sets_identical_for_all_questions": true,
+      "position_audit": {
+        "stream_occurrences": 22801,
+        "effective_occurrences": 22801,
+        "stored_positions": 22801,
+        "terms_dropped": 0,
+        "occurrences_dropped": 0,
+        "positions_lost": 0,
+        "position_count_cap_terms": 0,
+        "position_value_cap_terms": 0,
+        "other_position_loss_terms": 0
+      },
+      "timing_ms_median": {
+        "corpus": 10.005249991081655,
+        "pg_query": 5.986949996440671,
+        "bm25_scoring": 0.923500003409572
+      },
+      "timing_scope": "read-only offline experiment; per-query corpus freshness check, SQL ranking and Python scoring separately; not HTTP latency",
+      "artifact_sha256": "a11ee129ace89710e2c9e71001c9a12959970fbea8c9189f70cc0133e37e6edc"
+    }
+  ],
+  "chunk_profile": "structured-token-v1;900 reference tokens;135 overlap",
+  "lexical_input": "title + section path + body; jieba search -> PG simple; query unique first 64; OR",
+  "bm25": {
+    "k1": 1.2,
+    "b": 0.75,
+    "idf": "log(1 + (N - df + .5) / (df + .5))",
+    "length": "effective PG simple occurrence count, not distinct terms",
+    "corpus_statistics": "all current authorized chunks in frozen scope",
+    "production_default_changed": false
+  },
+  "decision": "Keep current ts_rank_cd. BM25 improves one multi-evidence case but regresses other cases and macro Recall@5.",
+  "diagnosis": {
+    "course-18": "Two parsed facts have no lexical query-term overlap; one original fact remains parse gap.",
+    "course-21": "Two facts move from PG ranks 7/3 to BM25 1/2 in the six-source diagnostic.",
+    "course-22": "One chunk supports two facts; matches lexical query outside Top20, saved vector rank2, absent from saved hybrid Top5. Historical V20 unavailable."
+  },
+  "new_cloud_calls": 0,
+  "production_database_modified": false,
+  "historical_top20": "not recorded; unknown",
+  "new_twenty_questions": {
+    "status": "sealed candidate labels; not searched or scored",
+    "question_count": 20,
+    "answerable": 16,
+    "insufficient": 4,
+    "category_counts": [
+      8,
+      4,
+      4,
+      4
+    ],
+    "scope_counts": {
+      "owner_all": 10,
+      "owner_directory": 5,
+      "restricted_client": 5
+    },
+    "human_review": "pending",
+    "sealed_questions_sha256": "de2b0c682aa25a153acaf9e9d3aed2448748b99ddce3cd58660a4c38e0bb0f51"
+  },
+  "limitations": [
+    "All old24 are development/regression now; not a new blind score.",
+    "No QA generation, reranking or new embedding run.",
+    "Offline Python scoring time cannot be compared with HTTP service latency.",
+    "No industrial accuracy claim from these samples."
+  ],
+  "validation": {
+    "related_test_files": 5,
+    "passed": 42,
+    "skipped": 0,
+    "seconds": 3.34,
+    "full_backend_suite": false,
+    "independent_code_review": "PASS"
+  },
+  "source_sha256": {
+    "scripts/evaluate_hybrid.py": "bb58a925ccf4f5b8ac1b1189990d00c9001b7f4f2c6b90ea05704d5061b6a805",
+    "scripts/rag_eval_scopes.py": "a36ec30c32bb46d42f7792178328579def0f5b376b3e42f712656f279c3e6359",
+    "scripts/rag_lexical.py": "5f93daf2fd32875024c6251b92eacd10cd099ac3b63f6befa9d4897be372cc5b",
+    "scripts/diagnose_retrieval.py": "2cdd58bedaae7a2aa501c35bebe48bdf606194a0355cb5f77228105b6b376da8"
+  },
+  "source_sha256_basis": "staged Git blobs (normalized LF); base_commit is the pre-implementation baseline"
+}
