@@ -239,7 +239,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 该 tokenizer 是公开的**参考计数器**，不是已证明与云端 `text-embedding-v4` 一致的计数器。实际服务用量另记，不能把参考计数当作账单。切换切片配置后重新调用 `/v1/index`，再明确建立文档向量；不重写历史原文和旧引用。
 
 
-## 共享有界问答
+## G2阶段性有界问答
 
 `POST /v1/ask-knowledge` 与 MCP `ask_knowledge` 共用一次搜索、固定修订回读、至多一次生成。请求示例（公开合成问题）：
 
@@ -254,3 +254,20 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 上下文只合并真实页块/行字符位置重叠，超预算按排名从末尾舍弃完整单元，返回 `context.included_chunk_ids`、`dropped_chunk_ids` 和预算前后参考计数。模型返回带引用编号的 `claims` 和 `evidence_gaps`；服务生成 `answer` 与完整 `citations`，引用固定文件/修订/视图/页行和必要字符范围。运行时验证身份与授权，语义是否真正支持结论仍须评测或人工核对。
 
 `POST /v1/ask-knowledge/stream` 接受相同请求，返回 SSE `progress`，仅在正文完成格式、引用及当前权限/版本检查后发一个 `result`。任一证据撤权、撤回、观测失败、索引或已观察版本变化都会拒绝整份交付；`error` 不携带模型正文。没有证据或完整单元超过预算时不请求生成。此功能不追加搜索、不重试生成、不实现外层 Agent Loop；请求拒绝外发时调用数为零，所有回答接口均需有效客户端凭证。
+
+
+## 不生成答案的共享证据入口
+
+`POST /v1/retrieve-context` 和 MCP `retrieve_context` 一次检索后组装证据，不需要回答模型或生成许可。例：
+
+~~~json
+{"query":"示例中的适用条件","mode":"lexical","expansion":"adjacent"}
+~~~
+
+它返回原始 `retrieval` 与预算后的 `context.units/audit`。`expansion` 仅允许 `none`（默认）或 `adjacent`：Markdown同一保存标题区间、PDF同一物理页及标题位置，前后各至多一个完整段/块。单命中扩展1800参考tokens，整次6000；原命中优先，邻段不能挤掉原本预算内的独立证据，过长邻段整体跳过。原Top5、分数及定位不改；新增内容用真实span引用，`origin_chunk_ids`标出触发命中，不伪造邻段chunk身份。没有邻段或新增内容已被命中覆盖时，扩展可没有实际增量。
+
+向量/重排仍分别要求已有本机及本次请求许可；这个入口不会隐式调用生成。组装前、后及发生读取错误时复查当前权限、修订和索引状态，包括实际已发送的完整重排池。上下文返回不替外部宿主保证其之后的改写。
+
+`ask_knowledge` 的HTTP/MCP/SSE现也接受相同 `expansion`，仍最多生成一次，默认不扩展。该入口保留G2问答验收和必要Web联调；最终由Web LangGraph与外部Agent各自组织答案，共享证据层。运行时通过原核心问答/引用/缺证/权限/版本用例、Web/测试完成迁移、外部宿主解除依赖后，才退役ask注册与无人使用生成入口；当前未删除。
+
+评测 `evaluate_answers.py --expansion none|adjacent` 使用v2冻结契约，记录上下文schema、策略hash、1800/6000上限及计数器；历史v1冻结只配合历史代码复现，当前运行明确拒绝，不能把旧none成绩当新adjacent结果。三层实际证据仅在内部trace取得；正式工具不返回预算前扩展全文。效果与尚未实测项见 [评测说明](../evals/README.md)。

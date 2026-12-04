@@ -1,5 +1,7 @@
 """Expose the shared reading service through local Streamable HTTP MCP."""
 
+from typing import Literal
+
 from fastapi import FastAPI
 from fastapi.security.utils import get_authorization_scheme_param
 from mcp.server.fastmcp import Context, FastMCP
@@ -59,7 +61,7 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         ctx: Context, query: str, prefix: str | None = None,
         kind: str | None = None, top_k: int = 5, mode: str | None = None,
         allow_query_cloud: bool = False, allow_generation_cloud: bool = False,
-        allow_rerank_cloud: bool = False,
+        allow_rerank_cloud: bool = False, expansion: Literal["none", "adjacent"] = "none",
     ) -> dict:
         """Answer using one authorized search, fixed reads, and at most one generation.
 
@@ -74,7 +76,25 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
                                   prefix=prefix, kind=kind, top_k=top_k, mode=mode,
                                   allow_query_cloud=allow_query_cloud,
                                   allow_generation_cloud=allow_generation_cloud,
-                                  allow_rerank_cloud=allow_rerank_cloud)
+                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    async def retrieve_context(
+        ctx: Context, query: str, prefix: str | None = None, kind: str | None = None,
+        top_k: int = 5, mode: str | None = None, allow_query_cloud: bool = False,
+        allow_rerank_cloud: bool = False, expansion: Literal["none", "adjacent"] = "none",
+    ) -> dict:
+        """Return one trusted search plus bounded fixed-source context, without generation.
+
+        adjacent optionally adds one complete neighbor per side within a saved
+        heading occurrence (and one PDF page). Query embedding and reranking
+        keep separate local and per-call egress permissions. Original matches
+        remain unchanged; context citations pin every actually included span.
+        """
+        return await call_service(ctx, app.state.service.retrieve_context, query=query,
+                                  prefix=prefix, kind=kind, top_k=top_k, mode=mode,
+                                  allow_query_cloud=allow_query_cloud,
+                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)
 
     @mcp.tool(annotations=read_only)
     async def read(

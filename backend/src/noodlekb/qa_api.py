@@ -1,7 +1,7 @@
 """HTTP and progress-only SSE wiring for the single shared answer service."""
 import asyncio
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends
 from fastapi.responses import StreamingResponse
@@ -11,7 +11,7 @@ from .access import Actor
 from .errors import KnowledgeError
 
 
-class AskRequest(BaseModel):
+class RetrieveContextRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=512)
     prefix: str | None = Field(default=None, max_length=4096)
@@ -19,11 +19,21 @@ class AskRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=5, strict=True)
     mode: str | None = None
     allow_query_cloud: StrictBool = False
-    allow_generation_cloud: StrictBool = False
     allow_rerank_cloud: StrictBool = False
+    expansion: Literal["none", "adjacent"] = "none"
+
+
+class AskRequest(RetrieveContextRequest):
+    allow_generation_cloud: StrictBool = False
 
 
 def install_qa_routes(router, app, require_actor):
+    @router.post("/retrieve-context")
+    def retrieve(body: RetrieveContextRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        from fastapi.responses import JSONResponse
+        result = app.state.service.retrieve_context(**body.model_dump(), actor=actor)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @router.post("/ask-knowledge")
     def ask(body: AskRequest, actor: Annotated[Actor, Depends(require_actor)]):
         from fastapi.responses import JSONResponse

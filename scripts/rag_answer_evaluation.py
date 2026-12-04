@@ -10,7 +10,8 @@ import statistics
 
 from noodlekb.access import OWNER
 from noodlekb.qa import PROMPT_HASH
-from noodlekb.qa_context import build_context, reference_count
+from noodlekb.qa_context import (CONTEXT_SCHEMA_VERSION, MAX_CONTEXT_REFERENCE_TOKENS,
+                                 MAX_HIT_REFERENCE_TOKENS, build_context, context_profile_hash, counter_identity_for, reference_count)
 from noodlekb.retrieval import _fragment_matches, _read_args
 
 if __package__:
@@ -21,13 +22,14 @@ else:
     from evaluate_hybrid import supported, validate_question_scope
 
 
-def configuration_for(service, *, mode="vector", allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False):
+def configuration_for(service, *, mode="vector", allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none"):
     """Fingerprint actual service settings, without serializing credentials."""
+    if expansion not in ("none", "adjacent"):
+        raise ValueError("Context expansion must explicitly be none or adjacent")
     config = service.answer_client.config
     tokenizer = getattr(service.index_profile, "tokenizer", None)
-    counter = getattr(service, "answer_token_counter", None)
-    identity = (getattr(counter, "identity", "injected-reference") if counter
-                else getattr(tokenizer, "identity", "utf8-byte-upper-bound-v1"))
+    counter = getattr(service, "answer_token_counter", None) or (tokenizer.count if tokenizer is not None else reference_count)
+    identity = counter_identity_for(counter)
     embedding = getattr(service, "embedding_client", None)
     reranker = getattr(service, "rerank_client", None)
     return {"mode": mode, "allow_query_cloud": allow_query_cloud,
@@ -41,8 +43,11 @@ def configuration_for(service, *, mode="vector", allow_query_cloud=False, allow_
             "expected_actual_model": getattr(service, "answer_evaluation_expected_model", config.model),
             "experiment": json.loads(json.dumps(getattr(service, "answer_evaluation_configuration", {}), allow_nan=False)),
             "prompt_hash": PROMPT_HASH,
-            "context": {"max_reference_tokens": 6000, "counter_identity": identity,
-                        "input_token_limit": config.input_token_limit, "max_output_tokens": config.max_output_tokens}}
+            "context": {"max_reference_tokens": MAX_CONTEXT_REFERENCE_TOKENS, "counter_identity": identity,
+                        "input_token_limit": config.input_token_limit, "max_output_tokens": config.max_output_tokens,
+                        "context_schema_version": CONTEXT_SCHEMA_VERSION, "expansion": expansion,
+                        "context_profile_hash": context_profile_hash(expansion, identity),
+                        "max_hit_reference_tokens": MAX_HIT_REFERENCE_TOKENS}}
 
 
 def wilson(successes, total):
@@ -148,7 +153,7 @@ def score_result(question, result, aliases, scope=None):
 
 
 def evaluate_question(service, question, aliases, scope=None, *, mode="vector",
-                      allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False):
+                      allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none"):
     """Call shared QA, reconstruct exact context, and verify fixed reads.
 
     Exceptions propagate: authentication, storage and provider failures never
@@ -162,14 +167,15 @@ def evaluate_question(service, question, aliases, scope=None, *, mode="vector",
         scopes.audit_question(question, scope, set(aliases.values()))
     actor, prefix = (scope.actor, scope.prefix) if scope is not None else (OWNER, None)
     settings = {"mode": mode, "allow_query_cloud": allow_query_cloud, "allow_generation_cloud": allow_generation_cloud,
-                "allow_rerank_cloud": allow_rerank_cloud}
+                "allow_rerank_cloud": allow_rerank_cloud, "expansion": expansion}
     before = configuration_for(service, **settings)
     if allow_rerank_cloud and (before["rerank_policy_allowed"] is not True
             or not before["rerank_profile_hash"] or not before["rerank_model"]):
         raise ValueError("Declared rerank candidate is not configured or authorized by global policy")
     result = service.ask_knowledge(question["question"], prefix=prefix, actor=actor, mode=mode,
                                    allow_query_cloud=allow_query_cloud,
-                                   allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud)
+                                   allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud,
+                                   expansion=expansion)
     rerank = result["retrieval"].get("rerank")
     if not allow_rerank_cloud and isinstance(rerank, dict) and (
             rerank.get("requested") is True or rerank.get("actual") is True):
@@ -189,15 +195,20 @@ def evaluate_question(service, question, aliases, scope=None, *, mode="vector",
             or generation.get("requested_model") != before["answer_model"]
             or generation.get("actual_model") not in (None, before["expected_actual_model"])):
         raise ValueError("Answer model, prompt or configuration changed during evaluation")
+    context_policy = before["context"]
+    if any(result["context"].get(key) != context_policy[key] for key in (
+            "context_schema_version", "context_profile_hash", "expansion", "max_hit_reference_tokens")):
+        raise ValueError("Answer returned an old or mismatched frozen context protocol")
     matches = result["retrieval"]["matches"]
     for hit in matches:
         _validate_candidate(hit, aliases, scope)
     tokenizer = getattr(service.index_profile, "tokenizer", None)
     counter = getattr(service, "answer_token_counter", None) or (tokenizer.count if tokenizer else reference_count)
     budget = result["context"]["budget_reference_tokens"]
-    if type(budget) is not int or not 0 <= budget <= 6000:
+    if type(budget) is not int or not 0 <= budget <= MAX_CONTEXT_REFERENCE_TOKENS:
         raise ValueError("Answer context budget is invalid")
-    rebuilt = build_context(service, matches, actor, counter, budget)
+    rebuilt = build_context(service, matches, actor, counter, budget, expansion=expansion,
+                            counter_identity=context_policy["counter_identity"])
     if any(result["context"].get(key) != value for key, value in rebuilt["audit"].items()):
         raise ValueError("Answer model context differs from deterministic fixed readback")
     for unit in rebuilt["units"]:

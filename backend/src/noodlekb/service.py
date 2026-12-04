@@ -471,8 +471,15 @@ class FileService:
                       allow_rerank_cloud=allow_rerank_cloud)
 
     def ask_knowledge(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER,
-                      mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, progress=None):
+                      mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None):
         from .qa import ask_knowledge
         return ask_knowledge(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor,
                              mode=mode, allow_query_cloud=allow_query_cloud,
-                             allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud, progress=progress)
+                             allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, progress=progress)
+
+    def retrieve_context(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER, mode=None,
+                         allow_query_cloud=False, allow_rerank_cloud=False, expansion="none"):
+        from .context_service import retrieve_context
+        return retrieve_context(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor,
+                                mode=mode, allow_query_cloud=allow_query_cloud,
+                                allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)

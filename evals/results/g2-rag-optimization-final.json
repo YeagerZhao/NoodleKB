@@ -2200,7 +2200,7 @@
   "visibility": "Private course corpus: aggregate and anonymous per-case statistics only; cannot fully reproduce private results from public checkout.",
   "bounded_followup": {
     "base_commit": "48b81c8",
-    "status": "experiment_1_diagnosis_completed; context and short-chunk ablations in progress",
+    "status": "completed within existing budget; short-vector, new blind validation and human semantics pending",
     "historical_heldout": "The previous20 have already been unsealed; not used for current development or re-labelled as new blind validation.",
     "experiment_1": {
       "trajectory_source": "Previously saved V0 compatible900/135 full L20/V20; reused, not a new collection or historical unsaved trace.",
@@ -2298,7 +2298,733 @@
       "new_provider_calls": 0,
       "new_database_calls": 0,
       "default_adoption": "No plain RRF passes development net-gain rule; retain vector reference.",
-      "rerank": "Existing same-pool D versus one reranker can be reused:6 fact gains,2 losses; no new requests. Development gains do not reverse prior final non-adoption."
+      "rerank": "Existing same-pool D versus one reranker can be reused:6 fact gains,2 losses; no new requests. Development gains do not reverse prior final non-adoption.",
+      "manual_rrf_checks": {
+        "C_dual20": 0.025,
+        "C_single1": 0.01639344262295082,
+        "D_single2": 0.08333333333333333,
+        "D_dual20": 0.06666666666666667,
+        "E_vector_only2": 0.06451612903225806,
+        "E_dual20": 0.0625,
+        "interpretation": "D/E permit reversal, do not guarantee final Top5."
+      },
+      "same_pool_existing_rerank": {
+        "rrf_D_recall": 0.7,
+        "rerank_recall": 0.85,
+        "rrf_D_all_evidence_count": 12,
+        "rerank_all_evidence_count": 15,
+        "fact_gains": 6,
+        "fact_losses": 2,
+        "new_provider_calls": 0,
+        "adoption": "development challenger only; prior non-adoption remains, no new blind validation"
+      }
+    },
+    "experiment_3_context": {
+      "dataset": "old24 only,20 answerable/4 insufficient; previous20 not read",
+      "private_artifact_sha256": "b55fd61ceba542b75f5f399690e79294bd60f976e01e1a3be9936e25cdcde84c",
+      "method": "One exact current production vectorTop5 snapshot per question; identity/order matches savedV0; same model/prompt/output reserve/budget. none versus adjacent only.",
+      "summary": {
+        "adjacent": {
+          "budget_dropped_original_chunks": 0,
+          "context": {
+            "after_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            },
+            "expanded_before_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            },
+            "original_before_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            }
+          },
+          "input_reference_tokens_median": 2641.5,
+          "raw_top5_complete": 13,
+          "raw_top5_recall": 0.775,
+          "read_seconds_median": 0.13429134999751113
+        },
+        "none": {
+          "budget_dropped_original_chunks": 0,
+          "context": {
+            "after_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            },
+            "expanded_before_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            },
+            "original_before_budget": {
+              "complete_count": 13,
+              "recall": 0.775
+            }
+          },
+          "input_reference_tokens_median": 2641.5,
+          "raw_top5_complete": 13,
+          "raw_top5_recall": 0.775,
+          "read_seconds_median": 0.12533100000291597
+        }
+      },
+      "identical_rendered_model_user_inputs": 24,
+      "same_raw_top5": true,
+      "source_spans_fixed_readback_verified": true,
+      "new_generation_calls": 0,
+      "answer_effect": "not evaluated: all24 actual model inputs identical, so no paired generation triggered and no answer gain claimed",
+      "default_expansion": "none",
+      "mechanism": "implemented and tested; no benefit established on this corpus",
+      "timing_note": "Offline assembly plus three-stage readback checks, not HTTP/MCP or model full latency; reference token counts are context only, not provider billing.",
+      "scope": "same saved title occurrence; PDF same physical page; one complete neighbor each side;1800 perhit/6000 total; original hits kept first",
+      "per_case": [
+        {
+          "case": "D01",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2338,
+          "adjacent_reference_tokens": 2338,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D02",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2563,
+          "adjacent_reference_tokens": 2563,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D03",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2565,
+          "adjacent_reference_tokens": 2565,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D04",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 3154,
+          "adjacent_reference_tokens": 3154,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D05",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2516,
+          "adjacent_reference_tokens": 2516,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D06",
+          "answerable": true,
+          "raw_top5_recall": 0.5,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.5,
+          "adjacent_post_budget_recall": 0.5,
+          "none_reference_tokens": 3580,
+          "adjacent_reference_tokens": 3580,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D07",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2527,
+          "adjacent_reference_tokens": 2527,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D08",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2330,
+          "adjacent_reference_tokens": 2330,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D09",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2883,
+          "adjacent_reference_tokens": 2883,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D10",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 3948,
+          "adjacent_reference_tokens": 3948,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D11",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2390,
+          "adjacent_reference_tokens": 2390,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D12",
+          "answerable": true,
+          "raw_top5_recall": 0.5,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.5,
+          "adjacent_post_budget_recall": 0.5,
+          "none_reference_tokens": 3351,
+          "adjacent_reference_tokens": 3351,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D13",
+          "answerable": true,
+          "raw_top5_recall": 0.5,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.5,
+          "adjacent_post_budget_recall": 0.5,
+          "none_reference_tokens": 3217,
+          "adjacent_reference_tokens": 3217,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D14",
+          "answerable": true,
+          "raw_top5_recall": 0.0,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.0,
+          "adjacent_post_budget_recall": 0.0,
+          "none_reference_tokens": 2685,
+          "adjacent_reference_tokens": 2685,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D15",
+          "answerable": false,
+          "raw_top5_recall": null,
+          "raw_top5_complete": null,
+          "none_post_budget_recall": null,
+          "adjacent_post_budget_recall": null,
+          "none_reference_tokens": 2094,
+          "adjacent_reference_tokens": 2094,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D16",
+          "answerable": false,
+          "raw_top5_recall": null,
+          "raw_top5_complete": null,
+          "none_post_budget_recall": null,
+          "adjacent_post_budget_recall": null,
+          "none_reference_tokens": 3095,
+          "adjacent_reference_tokens": 3095,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D17",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2598,
+          "adjacent_reference_tokens": 2598,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D18",
+          "answerable": true,
+          "raw_top5_recall": 0.0,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.0,
+          "adjacent_post_budget_recall": 0.0,
+          "none_reference_tokens": 3940,
+          "adjacent_reference_tokens": 3940,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D19",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 2228,
+          "adjacent_reference_tokens": 2228,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D20",
+          "answerable": true,
+          "raw_top5_recall": 0.5,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.5,
+          "adjacent_post_budget_recall": 0.5,
+          "none_reference_tokens": 3759,
+          "adjacent_reference_tokens": 3759,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D21",
+          "answerable": true,
+          "raw_top5_recall": 0.5,
+          "raw_top5_complete": false,
+          "none_post_budget_recall": 0.5,
+          "adjacent_post_budget_recall": 0.5,
+          "none_reference_tokens": 2094,
+          "adjacent_reference_tokens": 2094,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D22",
+          "answerable": true,
+          "raw_top5_recall": 1.0,
+          "raw_top5_complete": true,
+          "none_post_budget_recall": 1.0,
+          "adjacent_post_budget_recall": 1.0,
+          "none_reference_tokens": 3587,
+          "adjacent_reference_tokens": 3587,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D23",
+          "answerable": false,
+          "raw_top5_recall": null,
+          "raw_top5_complete": null,
+          "none_post_budget_recall": null,
+          "adjacent_post_budget_recall": null,
+          "none_reference_tokens": 2140,
+          "adjacent_reference_tokens": 2140,
+          "actual_model_user_input_identical": true
+        },
+        {
+          "case": "D24",
+          "answerable": false,
+          "raw_top5_recall": null,
+          "raw_top5_complete": null,
+          "none_post_budget_recall": null,
+          "adjacent_post_budget_recall": null,
+          "none_reference_tokens": 3208,
+          "adjacent_reference_tokens": 3208,
+          "actual_model_user_input_identical": true
+        }
+      ]
+    },
+    "experiment_2_chunks": {
+      "private_artifact_sha256": "69d3bcc1da14409a4a97aa90ee3ec06207187a53a6ccf6971eaf83fb7b1d64cb",
+      "summary": {
+        "carrier_loss_facts": [],
+        "changed_sections": 2,
+        "improved_qids": [],
+        "new_chunk_count": 263,
+        "new_fact_carriers": 30,
+        "old_chunk_count": 261,
+        "old_fact_carriers": 30,
+        "original_fact_instances": 33,
+        "parsed_fact_instances": 30,
+        "pg_at_20": {
+          "answerable_questions": 20,
+          "complete_count": 10,
+          "hit": 0.7,
+          "mrr": 0.5229166666666667,
+          "recall": 0.5916666666666667
+        },
+        "pg_at_5": {
+          "answerable_questions": 20,
+          "complete_count": 8,
+          "hit": 0.65,
+          "mrr": 0.5166666666666667,
+          "recall": 0.5166666666666667
+        },
+        "regressed_qids": [],
+        "tied_qids": [
+          "course-01",
+          "course-02",
+          "course-03",
+          "course-04",
+          "course-05",
+          "course-06",
+          "course-07",
+          "course-08",
+          "course-09",
+          "course-10",
+          "course-11",
+          "course-12",
+          "course-13",
+          "course-14",
+          "course-17",
+          "course-18",
+          "course-19",
+          "course-20",
+          "course-21",
+          "course-22"
+        ],
+        "unanswerable_qids": [
+          "course-15",
+          "course-16",
+          "course-23",
+          "course-24"
+        ]
+      },
+      "lengths": {
+        "600": {
+          "ALL": {
+            "body_reference_tokens": {
+              "count": 263,
+              "max": 588,
+              "mean": 147.49429657794676,
+              "min": 2,
+              "p50": 107.0,
+              "p90": 346.6,
+              "p95": 417.89999999999975
+            },
+            "title_section_body_reference_tokens": {
+              "count": 263,
+              "max": 600,
+              "mean": 174.61977186311788,
+              "min": 11,
+              "p50": 150.0,
+              "p90": 364.6,
+              "p95": 429.49999999999966
+            }
+          },
+          "MARKDOWN": {
+            "body_reference_tokens": {
+              "count": 127,
+              "max": 542,
+              "mean": 109.13385826771653,
+              "min": 9,
+              "p50": 85.0,
+              "p90": 240.60000000000002,
+              "p95": 307.4999999999995
+            },
+            "title_section_body_reference_tokens": {
+              "count": 127,
+              "max": 598,
+              "mean": 152.0236220472441,
+              "min": 25,
+              "p50": 129.0,
+              "p90": 281.4,
+              "p95": 356.4999999999994
+            }
+          },
+          "PDF": {
+            "body_reference_tokens": {
+              "count": 136,
+              "max": 588,
+              "mean": 183.31617647058823,
+              "min": 2,
+              "p50": 171.5,
+              "p90": 389.0,
+              "p95": 478.75
+            },
+            "title_section_body_reference_tokens": {
+              "count": 136,
+              "max": 600,
+              "mean": 195.72058823529412,
+              "min": 11,
+              "p50": 181.0,
+              "p90": 400.5,
+              "p95": 490.0
+            }
+          }
+        },
+        "900": {
+          "ALL": {
+            "body_reference_tokens": {
+              "count": 261,
+              "max": 617,
+              "mean": 148.27586206896552,
+              "min": 2,
+              "p50": 107.0,
+              "p90": 347.0,
+              "p95": 419.0
+            },
+            "title_section_body_reference_tokens": {
+              "count": 261,
+              "max": 665,
+              "mean": 175.34865900383141,
+              "min": 11,
+              "p50": 150.0,
+              "p90": 365.0,
+              "p95": 431.0
+            }
+          },
+          "MARKDOWN": {
+            "body_reference_tokens": {
+              "count": 126,
+              "max": 609,
+              "mean": 109.28571428571429,
+              "min": 9,
+              "p50": 83.0,
+              "p90": 241.0,
+              "p95": 309.75
+            },
+            "title_section_body_reference_tokens": {
+              "count": 126,
+              "max": 665,
+              "mean": 152.07142857142858,
+              "min": 25,
+              "p50": 129.0,
+              "p90": 281.5,
+              "p95": 359.25
+            }
+          },
+          "PDF": {
+            "body_reference_tokens": {
+              "count": 135,
+              "max": 617,
+              "mean": 184.66666666666666,
+              "min": 2,
+              "p50": 175.0,
+              "p90": 389.6,
+              "p95": 479.09999999999997
+            },
+            "title_section_body_reference_tokens": {
+              "count": 135,
+              "max": 629,
+              "mean": 197.07407407407408,
+              "min": 11,
+              "p50": 182.0,
+              "p90": 401.00000000000006,
+              "p95": 490.4
+            }
+          }
+        }
+      },
+      "facets": {
+        "MARKDOWN": {
+          "lexical": {
+            "20": {
+              "complete_count": 12,
+              "macro_recall": 0.8571428571428571,
+              "question_count": 14
+            },
+            "5": {
+              "complete_count": 10,
+              "macro_recall": 0.75,
+              "question_count": 14
+            }
+          },
+          "new_chunk_count": 127,
+          "new_fact_carriers": 18,
+          "old_chunk_count": 126,
+          "old_fact_carriers": 18,
+          "original_fact_instances": 18,
+          "parsed_fact_instances": 18,
+          "source_count": 5
+        },
+        "PDF": {
+          "lexical": {
+            "20": {
+              "complete_count": 1,
+              "macro_recall": 0.16666666666666666,
+              "question_count": 9
+            },
+            "5": {
+              "complete_count": 1,
+              "macro_recall": 0.16666666666666666,
+              "question_count": 9
+            }
+          },
+          "new_chunk_count": 136,
+          "new_fact_carriers": 12,
+          "old_chunk_count": 135,
+          "old_fact_carriers": 12,
+          "original_fact_instances": 15,
+          "parsed_fact_instances": 12,
+          "source_count": 3
+        }
+      },
+      "facet_denominator_note": "Per-kind necessary facts among questions containing such facts; mixed-source questions can be included in both14MD and9PDF subsets. Do not add subset counts or compare them as whole-answer rates.",
+      "source_and_parse_snapshots_unchanged": true,
+      "isolated_schema": true,
+      "fixed_candidate_readbacks": 263,
+      "changed_title_or_page_sections": 2,
+      "changed_failed_fact": "Q14 validation-stop: original vector rank7, lexical rank1; its600 carrier is retained at lexical1. This makes a vector contrast potentially informative, but does not prove dilution caused the original miss.",
+      "vector_contrast": "pending: cumulative two new embedding profiles cap already full; no compatible/new_profile=False or cross-profile cache workaround",
+      "overlap_contrast": "not triggered: two overlapping lexical results observed, but no missing required fact in L20 to rescue by reducing their overlap; no fact-carrier loss",
+      "default_decision": "Keep900/135; lexical tie and preserved carriers do not establish vector equivalence."
+    },
+    "final_combination": {
+      "chunk": "900/135 structured experiment baseline",
+      "permitted_cloud_ranking": "V0 compatible v4/1024 exact vector",
+      "expansion": "none",
+      "product_template": "unchanged v2/local lexical/cloud off",
+      "plain_rrf": "not_adopted",
+      "rerank": "implemented opt-in, existing development experiment reused, no new adoption proof",
+      "changed_top5": false,
+      "extra_final_context_recheck": "unnecessary: final combination unchanged; same Top5 already verified in24 current context runs",
+      "new_blind_test": "pending: previous20 are already unsealed; no new sealed set supplied or manufactured",
+      "answer_quality": "no new real-generation or human semantic acceptance claimed"
+    },
+    "validation": {
+      "related_initial": {
+        "passed": 52,
+        "failed": 1
+      },
+      "failure": "Revocation after an initial read caused a later neighbor read404; shared live-state recheck now returns consistent evidence-changed error.",
+      "targeted_after_fix": {
+        "passed": 16,
+        "scope": "neighbor tests and the failed revoke race only, not a new full run"
+      },
+      "evaluation_synthetic_passed": 44,
+      "independent_review": "PASS; no confirmed MustFix",
+      "new_full_backend_run": false,
+      "new_real_host_probe": false,
+      "reused": "Prior whole backend, actual Codex ask/read and old same-pool rankings remain historical evidence for their exact version/behavior, not a new host retrieve_context acceptance.",
+      "private_600_all_readbacks_passed": 263,
+      "private_context_pairs_readbacks": 24,
+      "new_document_files": 0,
+      "new_provider_calls": 0,
+      "budgets_unchanged": {
+        "embedding_attempts": 83,
+        "rerank_attempts": 74,
+        "generation_and_auxiliary_attempts": 97
+      },
+      "current_code_sha256": {
+        "backend/src/noodlekb/__init__.py": "31fb5d601d6ae591133bec64335f56542f0b4d0a342064a91234a7312dac70cc",
+        "backend/src/noodlekb/access.py": "9e3d15c47edc482e7efa8cfaa5b8a96f146614f5b138b9b9c0e54970008d6309",
+        "backend/src/noodlekb/access_logging.py": "e60a57279a8585766a7bb3913979af86e38f36c3bcb1f15a64d35ae726d6d56d",
+        "backend/src/noodlekb/answers.py": "79ae76c217ac33269d6f12498b38e1b10190e888fe075c8030f0d7afdeef8548",
+        "backend/src/noodlekb/api.py": "9a7c773d668ace4e8797ac1100986cd4ce4624026a13e7e93ac1daf0cf324216",
+        "backend/src/noodlekb/chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+        "backend/src/noodlekb/chunking.py": "b6b90e150875bf38abb8477c80b943528bd3d7f475ee2d7f2125a1007fed611b",
+        "backend/src/noodlekb/context_service.py": "3fe689b00a7222e5b05a210cf5f948445c22d208f0e11f11e932af2548ba0866",
+        "backend/src/noodlekb/embeddings.py": "39ff1540f411e034f6e7b1b6f9332137074a6584c1ea0b6235035ace40d985cd",
+        "backend/src/noodlekb/errors.py": "bf61645f2811ead5f63625a0c6e2864fba188d81be8132fff755170666dfb6bf",
+        "backend/src/noodlekb/file_lifecycle.py": "ae8fdfeef5d7ca32e7adac171a77e9bfed43b520fed8a5f5ad38ac1d200c4896",
+        "backend/src/noodlekb/folder_sync.py": "6e54ac2c303241605bb28e50c03c88e775f71a03b9f18c15ede9866044d5f17c",
+        "backend/src/noodlekb/hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1",
+        "backend/src/noodlekb/index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+        "backend/src/noodlekb/indexing.py": "2ab9771654e3ed2db7ba18f9349b7708cca6af0d625a3ecda2802ba25c48f437",
+        "backend/src/noodlekb/lexical.py": "2f6487f0db29eedf3479707b4bb061b89315dd5cd4d5d3da339f92c8a87aae1c",
+        "backend/src/noodlekb/library_binding.py": "e68f388c524353d55c6a523ea3162b010de336c87f366bf3b32e4c6434375eeb",
+        "backend/src/noodlekb/markdown.py": "eebaaeac7785eff3fa6fb096f5e1522a73f1ac7345ac115209f448babfe2e31d",
+        "backend/src/noodlekb/mcp_server.py": "b949744cdfe2aec55580c4e522082cd4b87c7a677202525075863c931a8568f0",
+        "backend/src/noodlekb/models.py": "a41c2953379308ee21c3b876cdcf944dba552d137fdda9df760d12102915c39c",
+        "backend/src/noodlekb/neighbor_context.py": "14ea08d1e90ae7eaf2f9d83ef456e5530c29daba6603ddc0546e7e15b10e35e0",
+        "backend/src/noodlekb/qa.py": "639278938a2c7fdd0a116ad2e8b4800c7f81c93b35b61e343d06c2f028680d29",
+        "backend/src/noodlekb/qa_api.py": "ca0c631598b4a177701179a1bc6c778c3e10792e2e961f7e2e423a772b5674b0",
+        "backend/src/noodlekb/qa_context.py": "09d949c4b697806cf23228fa68a353d2923e2e363391280fce99d810f708572b",
+        "backend/src/noodlekb/qa_state.py": "3d049b76503e365a94d29a15c8368a0d3f6d512baae750f1328467400d7162dd",
+        "backend/src/noodlekb/rerank_retrieval.py": "0b1cd0d9e53520cc94d93618766722c72f9545963e8b2d417da3151955427ec7",
+        "backend/src/noodlekb/reranking.py": "4dfed266eeb1c9faade5737b3e5878b3640059072c0828cde0bb3120fa8e336c",
+        "backend/src/noodlekb/retrieval.py": "e5873a26faa8ed2e89fbfda81aaa66295986d3c6039aec1ff31d55cb6dbf68d2",
+        "backend/src/noodlekb/service.py": "890508edd8747eacd7c945b7a95feb1e7f0784cdbd75080fbd75c73ec1e262ce",
+        "backend/src/noodlekb/settings.py": "538bc054cb87cf95c36467f8d46c02f3596b428b404300177451df64f5df3650",
+        "backend/src/noodlekb/test_database.py": "a09a5902a05f3ca28c1d05ce68425ff4d5d0159a23080f3aab052fddf99bddc1",
+        "backend/src/noodlekb/vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+        "backend/src/noodlekb/vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+        "backend/src/noodlekb/vector_types.py": "133871e5c8ea2ee2c1b1b4ff788a6b8e5ee39c620a4b5a7439816541e78e3017",
+        "scripts/evaluate_answers.py": "f13f55e85ef044cb39ba4cfda253b7200e2810f3e7ae3ca59d665be14bc4f388",
+        "scripts/evaluate_hybrid.py": "6fef055ef91c7d94e8cf6e5b15ad3469eaeb53d04906166816390a9dacb2df86",
+        "scripts/evaluate_lexical.py": "8ea8e9c3a836651a418f969ebfccd0a11c390980c53d29118228b69b14f1bced",
+        "scripts/rag_answer_budget.py": "86d73f6e49de2b6a8a8fe2d465baebf9e33b2741d8df1db2bc66794f1b305907",
+        "scripts/rag_answer_evaluation.py": "d76cc64d7658342a901f357472a65e5ae11daac403fb3ab16bd3ec4a7345c89e",
+        "scripts/rag_eval_scopes.py": "a36ec30c32bb46d42f7792178328579def0f5b376b3e42f712656f279c3e6359",
+        "scripts/rag_experiment_providers.py": "8fcf1d6a94ec0f1c9fc5499f5c80853470969e775c990b2322265c95fdb3777a",
+        "scripts/rag_experiment_state.py": "544e017d4122de233f771dec2473f7223b5ef721f835462c4d6818817f82f027",
+        "scripts/rag_lexical.py": "43d8e2e2b53721ac37e5814993e7ba279e294db166253145e76233b0ea76b1ef",
+        "scripts/rag_ranking_experiments.py": "df0f49980ff73dd389a4d244ffe438d1475f969f19622688ca376d55b5d4c460",
+        "scripts/rag_ranking_metrics.py": "be99a98c3adc358d91993e841e7190bf85b0e56a8835479076a3280975220214",
+        "scripts/rag_semantic_judge.py": "6cafed182e952599771f2ba00a7722e953960d1764516132d587d0a98d5dfdfd"
+      },
+      "canonical_git_lf_code_sha256": {
+        "backend/src/noodlekb/__init__.py": "31fb5d601d6ae591133bec64335f56542f0b4d0a342064a91234a7312dac70cc",
+        "backend/src/noodlekb/access.py": "9e3d15c47edc482e7efa8cfaa5b8a96f146614f5b138b9b9c0e54970008d6309",
+        "backend/src/noodlekb/access_logging.py": "e60a57279a8585766a7bb3913979af86e38f36c3bcb1f15a64d35ae726d6d56d",
+        "backend/src/noodlekb/answers.py": "79ae76c217ac33269d6f12498b38e1b10190e888fe075c8030f0d7afdeef8548",
+        "backend/src/noodlekb/api.py": "9a7c773d668ace4e8797ac1100986cd4ce4624026a13e7e93ac1daf0cf324216",
+        "backend/src/noodlekb/chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+        "backend/src/noodlekb/chunking.py": "69fb596730bf2935bb498154b95cfb718ffe7f4da19a25711a1e8fd72e50ae78",
+        "backend/src/noodlekb/context_service.py": "3fe689b00a7222e5b05a210cf5f948445c22d208f0e11f11e932af2548ba0866",
+        "backend/src/noodlekb/embeddings.py": "0ef98f570f0af0fa7cde404fcb06ad65635167404abc691840f305a559c5f329",
+        "backend/src/noodlekb/errors.py": "bf61645f2811ead5f63625a0c6e2864fba188d81be8132fff755170666dfb6bf",
+        "backend/src/noodlekb/file_lifecycle.py": "ae8fdfeef5d7ca32e7adac171a77e9bfed43b520fed8a5f5ad38ac1d200c4896",
+        "backend/src/noodlekb/folder_sync.py": "6e54ac2c303241605bb28e50c03c88e775f71a03b9f18c15ede9866044d5f17c",
+        "backend/src/noodlekb/hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1",
+        "backend/src/noodlekb/index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+        "backend/src/noodlekb/indexing.py": "2ab9771654e3ed2db7ba18f9349b7708cca6af0d625a3ecda2802ba25c48f437",
+        "backend/src/noodlekb/lexical.py": "2f6487f0db29eedf3479707b4bb061b89315dd5cd4d5d3da339f92c8a87aae1c",
+        "backend/src/noodlekb/library_binding.py": "e68f388c524353d55c6a523ea3162b010de336c87f366bf3b32e4c6434375eeb",
+        "backend/src/noodlekb/markdown.py": "eebaaeac7785eff3fa6fb096f5e1522a73f1ac7345ac115209f448babfe2e31d",
+        "backend/src/noodlekb/mcp_server.py": "b949744cdfe2aec55580c4e522082cd4b87c7a677202525075863c931a8568f0",
+        "backend/src/noodlekb/models.py": "a41c2953379308ee21c3b876cdcf944dba552d137fdda9df760d12102915c39c",
+        "backend/src/noodlekb/neighbor_context.py": "14ea08d1e90ae7eaf2f9d83ef456e5530c29daba6603ddc0546e7e15b10e35e0",
+        "backend/src/noodlekb/qa.py": "639278938a2c7fdd0a116ad2e8b4800c7f81c93b35b61e343d06c2f028680d29",
+        "backend/src/noodlekb/qa_api.py": "ca0c631598b4a177701179a1bc6c778c3e10792e2e961f7e2e423a772b5674b0",
+        "backend/src/noodlekb/qa_context.py": "09d949c4b697806cf23228fa68a353d2923e2e363391280fce99d810f708572b",
+        "backend/src/noodlekb/qa_state.py": "3d049b76503e365a94d29a15c8368a0d3f6d512baae750f1328467400d7162dd",
+        "backend/src/noodlekb/rerank_retrieval.py": "0b1cd0d9e53520cc94d93618766722c72f9545963e8b2d417da3151955427ec7",
+        "backend/src/noodlekb/reranking.py": "4dfed266eeb1c9faade5737b3e5878b3640059072c0828cde0bb3120fa8e336c",
+        "backend/src/noodlekb/retrieval.py": "e5873a26faa8ed2e89fbfda81aaa66295986d3c6039aec1ff31d55cb6dbf68d2",
+        "backend/src/noodlekb/service.py": "890508edd8747eacd7c945b7a95feb1e7f0784cdbd75080fbd75c73ec1e262ce",
+        "backend/src/noodlekb/settings.py": "538bc054cb87cf95c36467f8d46c02f3596b428b404300177451df64f5df3650",
+        "backend/src/noodlekb/test_database.py": "a09a5902a05f3ca28c1d05ce68425ff4d5d0159a23080f3aab052fddf99bddc1",
+        "backend/src/noodlekb/vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+        "backend/src/noodlekb/vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+        "backend/src/noodlekb/vector_types.py": "133871e5c8ea2ee2c1b1b4ff788a6b8e5ee39c620a4b5a7439816541e78e3017",
+        "scripts/evaluate_answers.py": "f13f55e85ef044cb39ba4cfda253b7200e2810f3e7ae3ca59d665be14bc4f388",
+        "scripts/evaluate_hybrid.py": "bb58a925ccf4f5b8ac1b1189990d00c9001b7f4f2c6b90ea05704d5061b6a805",
+        "scripts/evaluate_lexical.py": "8ea8e9c3a836651a418f969ebfccd0a11c390980c53d29118228b69b14f1bced",
+        "scripts/rag_answer_budget.py": "86d73f6e49de2b6a8a8fe2d465baebf9e33b2741d8df1db2bc66794f1b305907",
+        "scripts/rag_answer_evaluation.py": "d76cc64d7658342a901f357472a65e5ae11daac403fb3ab16bd3ec4a7345c89e",
+        "scripts/rag_eval_scopes.py": "a36ec30c32bb46d42f7792178328579def0f5b376b3e42f712656f279c3e6359",
+        "scripts/rag_experiment_providers.py": "8fcf1d6a94ec0f1c9fc5499f5c80853470969e775c990b2322265c95fdb3777a",
+        "scripts/rag_experiment_state.py": "544e017d4122de233f771dec2473f7223b5ef721f835462c4d6818817f82f027",
+        "scripts/rag_lexical.py": "5f93daf2fd32875024c6251b92eacd10cd099ac3b63f6befa9d4897be372cc5b",
+        "scripts/rag_ranking_experiments.py": "df0f49980ff73dd389a4d244ffe438d1475f969f19622688ca376d55b5d4c460",
+        "scripts/rag_ranking_metrics.py": "be99a98c3adc358d91993e841e7190bf85b0e56a8835479076a3280975220214",
+        "scripts/rag_semantic_judge.py": "6cafed182e952599771f2ba00a7722e953960d1764516132d587d0a98d5dfdfd"
+      }
+    },
+    "ask_lifecycle": {
+      "current": "Retained HTTP/MCP/SSE forG2 answer/readback/citation tests and necessary Web integration; optional adjacent, defaultnone.",
+      "final": "WebLangGraph and externalAgent each generate own answer from shared search/read/optional context; no routine nested generation.",
+      "retire_only_after": [
+        "LangGraph passes original core QA/citation/insufficient/permission/version checks",
+        "Web and evaluation entrypoints migrated",
+        "external hosts no longer depend on ask"
+      ],
+      "retain_after_retirement": [
+        "deterministic evidence assembly",
+        "source/citation bindings",
+        "evaluation samples"
+      ]
     }
   }
 }

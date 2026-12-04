@@ -73,7 +73,7 @@ def test_exact_grants_http_mcp_and_revocation(database, roots):
         assert rpc(client, {}, "tools/list").status_code == 401
         assert rpc(client, a, "tools/list").status_code == 200
         tools = rpc(client, a, "tools/list").json()["result"]["tools"]
-        assert {tool["name"] for tool in tools} == {"read", "list_files", "search", "ask_knowledge"}
+        assert {tool["name"] for tool in tools} == {"read", "list_files", "search", "ask_knowledge", "retrieve_context"}
         for tool in tools:
             if tool["name"] in {"search", "ask_knowledge"}:
                 permission = tool["inputSchema"]["properties"]["allow_rerank_cloud"]

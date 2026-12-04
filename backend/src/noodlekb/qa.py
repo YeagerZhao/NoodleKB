@@ -7,7 +7,8 @@ from .access import OWNER
 from .answers import AnswerError
 from .errors import KnowledgeError
 from .indexing import normalize_prefix
-from .qa_context import build_context, count_tokens, reference_count
+from .qa_context import count_tokens, counter_identity_for, validate_expansion
+from .context_service import assemble_context, context_counter
 from .qa_state import verify_current
 
 PROMPT_VERSION = "bounded-evidence-json-v1"
@@ -48,9 +49,10 @@ def _validate(payload, citations):
 
 
 def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNER,
-                  mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, progress=None):
+                  mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None):
     started = perf_counter()
     service._require_running()
+    validate_expansion(expansion)
     if any(type(value) is not bool for value in (allow_query_cloud, allow_generation_cloud, allow_rerank_cloud)):
         raise KnowledgeError("INVALID_PERMISSION", "外发许可必须为布尔值。", 422)
     if type(top_k) is not int or not 1 <= top_k <= 5:
@@ -70,10 +72,8 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
                                mode=mode, allow_cloud=allow_query_cloud, allow_rerank_cloud=allow_rerank_cloud)
     search_seconds = perf_counter() - search_start
     read_start = perf_counter()
-    tokenizer = getattr(service.index_profile, "tokenizer", None)
-    counter = service.answer_token_counter or (tokenizer.count if tokenizer is not None else reference_count)
-    counter_id = (getattr(counter, "identity", "injected-reference") if service.answer_token_counter
-                  else getattr(tokenizer, "identity", "utf8-byte-upper-bound-v1"))
+    counter = context_counter(service)
+    counter_id = counter_identity_for(counter)
     config, profile = client.config, client.config.profile_hash
     user_prefix = "Question: " + query + "\nEvidence JSON records:\n"
     reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, user_prefix) + 128 + config.max_output_tokens
@@ -81,8 +81,8 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
     if budget < 0:
         raise KnowledgeError("ANSWER_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
     notify("reading")
-    context = build_context(service, retrieved["matches"], actor, counter, budget)
-    context["audit"]["counter_identity"] = counter_id
+    context = assemble_context(service, retrieved, actor, prefix, kind, counter, budget=budget,
+                               expansion=expansion, counter_identity=counter_id)
     def check():
         service._require_running()
         if (not service.allow_generation_cloud or service.answer_client is not client

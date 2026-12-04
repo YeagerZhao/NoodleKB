@@ -1,9 +1,35 @@
 """Deterministic saved-source context; only actual source-position overlap merges."""
+import hashlib
 import json
 
 from .errors import KnowledgeError
 from .markdown import markdown_lines
 from .retrieval import _fragment_matches, _read_args
+
+CONTEXT_SCHEMA_VERSION = "fixed-source-context-v2"
+MAX_HIT_REFERENCE_TOKENS = 1800
+MAX_CONTEXT_REFERENCE_TOKENS = 6000
+
+
+def counter_identity_for(counter):
+    if counter is reference_count:
+        return "utf8-byte-upper-bound-v1"
+    return (getattr(counter, "identity", None) or getattr(getattr(counter, "__self__", None), "identity", None)
+            or getattr(counter, "__module__", "injected") + "." + getattr(counter, "__qualname__", "reference-counter"))
+
+
+def context_profile_hash(expansion="none", counter_identity="unspecified-reference"):
+    validate_expansion(expansion)
+    profile = {"schema": CONTEXT_SCHEMA_VERSION, "expansion": expansion, "max_hit_reference_tokens": MAX_HIT_REFERENCE_TOKENS,
+               "max_context_reference_tokens": MAX_CONTEXT_REFERENCE_TOKENS, "neighbor_each_side": 1,
+               "boundary": "saved-heading-occurrence;pdf-same-page", "budget": "originals-first;whole-units",
+               "counter_identity": counter_identity, "counter_is_provider_exact": False}
+    return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+
+
+def validate_expansion(expansion):
+    if expansion not in ("none", "adjacent"):
+        raise KnowledgeError("INVALID_EXPANSION", "expansion 仅支持 none 或 adjacent。", 422)
 
 
 def reference_count(text):
@@ -30,6 +56,20 @@ def _merge_spans(spans):
 
 def _overlaps(first, second):
     return any(k == other and a < d and c < b for k, a, b in first for other, c, d in second)
+
+
+def _adjacent(first, second):
+    if not set(first["origins"]) & set(second["origins"]) or first["roles"] == second["roles"] == {"match"}:
+        return False
+    for left, right in ((first, second), (second, first)):
+        for key, a, b in left["spans"]:
+            for other, c, d in right["spans"]:
+                if key == other and b == c:
+                    return True
+                if (key != other and left["order"][key]+1 == right["order"][other]
+                    and b == len(left["blocks"][key]) and c == 0):
+                    return True
+    return False
 
 
 def _source_parts(candidate, document):
@@ -77,12 +117,15 @@ def _unit(group, number):
     rendered = json.dumps({"citation": citation, "title": first.get("title", ""),
                            "section_path": first.get("section_path", []), "text": text}, ensure_ascii=False, sort_keys=True)
     return {"text": text, "citation": citation, "rendered": rendered, "rank": group["rank"],
-            "chunk_ids": group["chunk_ids"]}
+            "chunk_ids": list(dict.fromkeys(group["chunk_ids"])),
+            "origin_chunk_ids": list(dict.fromkeys(group["origins"])), "source_roles": sorted(group["roles"])}
 
 
-def build_context(service, matches, actor, counter, budget=6000):
-    groups, cache = [], {}
-    for rank, candidate in enumerate(matches):
+def assemble_units(service, matches, actor, cache=None):
+    """Internal exact source assembly; callers must apply budget and live state checks."""
+    groups, cache = [], {} if cache is None else cache
+    for index, candidate in enumerate(matches):
+        rank, role = candidate.get("_rank", index), candidate.get("_role", "match")
         locator = candidate["locator"]
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], locator)
         key = tuple(sorted(args.items()))
@@ -95,11 +138,12 @@ def build_context(service, matches, actor, counter, budget=6000):
         spans, blocks, order = _source_parts(candidate, document)
         identity = (candidate["file_id"], candidate["revision_id"], candidate["view_id"], locator.get("page"))
         group = {"identity": identity, "spans": spans, "blocks": blocks, "order": order,
-                 "rank": rank, "first": candidate, "chunk_ids": [candidate["chunk_id"]]}
+                 "rank": rank, "first": candidate, "chunk_ids": [candidate["chunk_id"]] if role == "match" else [],
+                 "origins": [candidate["chunk_id"]], "roles": {role}}
         # A newly joined range can connect two formerly disjoint components.
         while True:
             overlap = next((old for old in groups if old["identity"] == identity
-                            and _overlaps(old["spans"], group["spans"])), None)
+                            and (_overlaps(old["spans"], group["spans"]) or _adjacent(old, group))), None)
             if overlap is None:
                 break
             groups.remove(overlap)
@@ -107,19 +151,85 @@ def build_context(service, matches, actor, counter, budget=6000):
             group["blocks"].update(overlap["blocks"])
             group["order"].update(overlap["order"])
             group["chunk_ids"].extend(overlap["chunk_ids"])
+            group["origins"].extend(overlap["origins"])
+            group["roles"].update(overlap["roles"])
             if overlap["rank"] < group["rank"]:
                 group["rank"], group["first"] = overlap["rank"], overlap["first"]
         groups.append(group)
-    units = [_unit(g, i + 1) for i, g in enumerate(sorted(groups, key=lambda g: g["rank"]))]
-    included, dropped = list(units), []
-    before = count_tokens(counter, "\n".join(u["rendered"] for u in units))
-    while included and count_tokens(counter, "\n".join(u["rendered"] for u in included)) > budget:
+    def position(group):
+        return min((group["order"][key], start) for key, start, _ in group["spans"])
+    return [_unit(g, i+1) for i,g in enumerate(sorted(groups, key=lambda g: (g["rank"], position(g))))]
+
+
+def _size(counter, units):
+    return count_tokens(counter, "\n".join(u["rendered"] for u in units))
+
+
+def assemble_context_before_budget(service, matches, actor, counter, *, expansion="none"):
+    """Internal trace surface; unbudgeted source text must never be returned by tools."""
+    validate_expansion(expansion)
+    from .neighbor_context import adjacent_candidates
+    cache = {}
+    records = [dict(hit, _rank=rank) for rank,hit in enumerate(matches)]
+    original = assemble_units(service, records, actor, cache)
+    skipped = []
+    if expansion == "adjacent":
+        for rank,hit in enumerate(matches):
+            own = assemble_units(service, [dict(hit, _rank=rank)], actor, cache)
+            if _size(counter, own) > MAX_HIT_REFERENCE_TOKENS:
+                skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": "original_over_hit_budget"})
+                continue
+            neighbors, reason = adjacent_candidates(service, hit, actor, cache, rank)
+            if reason:
+                skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": reason})
+            for neighbor in neighbors:
+                trial = assemble_units(service, [*records, neighbor], actor, cache)
+                affected = {c for u in trial if any(role != "match" for role in u["source_roles"])
+                            for c in u["origin_chunk_ids"]}
+                exceeds = any(_size(counter, [u for u in trial if c in u["origin_chunk_ids"]]) > MAX_HIT_REFERENCE_TOKENS
+                              for c in affected)
+                if exceeds:
+                    skipped.append({"origin_chunk_id": hit["chunk_id"], "side": neighbor["_role"], "reason": "hit_budget"})
+                else:
+                    records.append(neighbor)
+    return {"original_units": original, "expanded_units": assemble_units(service, records, actor, cache),
+            "records": records, "skipped": skipped}
+
+
+def build_context(service, matches, actor, counter, budget=6000, *, expansion="none", counter_identity=None, trace=None):
+    if type(budget) is not int or not 0 <= budget <= MAX_CONTEXT_REFERENCE_TOKENS:
+        raise KnowledgeError("INVALID_CONTEXT_BUDGET", "上下文预算须为0至6000。", 422)
+    stages = assemble_context_before_budget(service, matches, actor, counter, expansion=expansion)
+    original, expanded = stages["original_units"], stages["expanded_units"]
+    included, dropped, skipped = list(original), [], list(stages["skipped"])
+    while included and _size(counter, included) > budget:
         removed = included.pop()
         dropped[0:0] = removed["chunk_ids"]
+    kept = {c for u in included for c in u["chunk_ids"]}
+    records = [r for r in stages["records"] if r.get("_role", "match") == "match" and r["chunk_id"] in kept]
+    for neighbor in (r for r in stages["records"] if r.get("_role", "match") != "match"):
+        reason = "original_dropped" if neighbor["chunk_id"] not in kept else None
+        if reason is None:
+            trial = assemble_units(service, [*records, neighbor], actor)
+            reason = "total_budget" if _size(counter, trial) > budget else None
+        if reason:
+            skipped.append({"origin_chunk_id": neighbor["chunk_id"], "side": neighbor["_role"], "reason": reason})
+        else:
+            records.append(neighbor)
+            included = trial
+    identity = counter_identity or counter_identity_for(counter)
+    if trace is not None:
+        for name, units in (("original_before_budget", original), ("expanded_before_budget", expanded), ("after_budget", included)):
+            trace(name, units)
     return {"units": included, "audit": {"budget_reference_tokens": budget,
-            "counter_is_provider_exact": False, "reference_tokens_before_budget": before,
-            "reference_tokens": count_tokens(counter, "\n".join(u["rendered"] for u in included)),
+            "context_schema_version": CONTEXT_SCHEMA_VERSION, "context_profile_hash": context_profile_hash(expansion, identity),
+            "counter_identity": identity, "counter_is_provider_exact": False, "expansion": expansion,
+            "max_hit_reference_tokens": MAX_HIT_REFERENCE_TOKENS, "reference_tokens_before_budget": _size(counter, original),
+            "reference_tokens_original_before_budget": _size(counter, original),
+            "reference_tokens_expanded_before_budget": _size(counter, expanded),
+            "reference_tokens_after_budget": _size(counter, included), "reference_tokens": _size(counter, included),
             "retrieved_chunk_ids": [m["chunk_id"] for m in matches],
-            "included_chunk_ids": [c for u in included for c in u["chunk_ids"]],
-            "dropped_chunk_ids": dropped, "merged_units": len(matches) - len(units),
+            "included_chunk_ids": list(dict.fromkeys(c for u in included for c in u["chunk_ids"])),
+            "origin_chunk_ids": list(dict.fromkeys(c for u in included for c in u["origin_chunk_ids"])),
+            "dropped_chunk_ids": dropped, "merged_units": len(matches) - len(original), "expansion_skipped": skipped,
             "retrieved_units": len(matches), "context_units": len(included)}}

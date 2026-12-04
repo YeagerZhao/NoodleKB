@@ -56,9 +56,9 @@ def audited(text="alpha"):
     return value
 
 
-def service_for(value=None):
+def service_for(value=None, *, expansion="none"):
     value = result() if value is None else value
-    document = {**{key: hit()[key] for key in ("file_id", "revision_id", "view_id")}, "text": "alpha beta"}
+    document = {**{key: hit()[key] for key in ("file_id", "revision_id", "view_id")}, "text": "alpha beta", "headings": []}
     reads, calls = [], []
     def read(**kwargs):
         reads.append(kwargs)
@@ -68,7 +68,8 @@ def service_for(value=None):
                               answer_client=SimpleNamespace(config=SimpleNamespace(
                                   profile_hash="answer-profile", model="synthetic-model", input_token_limit=16000, max_output_tokens=1200)),
                               read_revision=read)
-    context = build_context(service, value["retrieval"]["matches"], OWNER, reference_count, 6000)
+    context = build_context(service, value["retrieval"]["matches"], OWNER, reference_count, 6000,
+                            expansion=expansion, counter_identity="utf8-byte-upper-bound-v1")
     value["context"] = context["audit"] | {"counter_identity": "utf8-byte-upper-bound-v1"}
     value["citations"] = [context["units"][0]["citation"]]
     def ask(query, **kwargs):
@@ -423,3 +424,157 @@ def test_rerank_cannot_silently_change_a_nonconsenting_baseline(modules):
     service, _, _, _ = rerank_service()
     with pytest.raises(ValueError, match="independent permission"):
         metrics.evaluate_question(service, question(), {"f-a": "a"}, mode="hybrid")
+
+
+
+def test_expansion_policy_is_explicit_and_changes_configuration_profile(modules):
+    metrics, runner = modules
+    from noodlekb.qa_context import CONTEXT_SCHEMA_VERSION, context_profile_hash
+    service, _, _ = service_for()
+    default = metrics.configuration_for(service)
+    adjacent = metrics.configuration_for(service, expansion="adjacent")
+    assert default["context"]["expansion"] == "none"
+    assert default["context"]["context_schema_version"] == CONTEXT_SCHEMA_VERSION
+    assert adjacent["context"]["max_hit_reference_tokens"] == 1800
+    assert adjacent["context"]["context_profile_hash"] == context_profile_hash("adjacent", "utf8-byte-upper-bound-v1")
+    assert default["context"]["context_profile_hash"] != adjacent["context"]["context_profile_hash"]
+    runner._check_configuration(default)
+    runner._check_configuration(adjacent)
+    with pytest.raises(ValueError, match="none or adjacent"):
+        metrics.configuration_for(service, expansion="automatic")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("context_schema_version", "old-schema"), ("context_profile_hash", "wrong-profile"),
+    ("max_hit_reference_tokens", 1801), ("expansion", "none"),
+])
+def test_freeze_binds_expansion_schema_profile_and_limit_before_read(modules, tmp_path, key, value):
+    metrics, runner = modules
+    dataset, repository, _ = frozen_inputs(tmp_path)
+    service, _, _ = service_for()
+    config = metrics.configuration_for(service, expansion="adjacent")
+    manifest = tmp_path / "freeze.json"
+    manifest.write_text(json.dumps(runner.make_freeze_manifest(dataset, config, repository_root=repository)), encoding="utf-8")
+    changed = deepcopy(config)
+    changed["context"][key] = value
+    with pytest.raises(ValueError, match="context schema|expansion|profile"):
+        runner.load_inputs(dataset, "heldout", freeze_manifest=manifest, configuration=changed, repository_root=repository)
+    assert not (tmp_path / "never-open.json").exists()
+
+
+def test_current_none_and_adjacent_freezes_cannot_be_interchanged(modules, tmp_path):
+    metrics, runner = modules
+    dataset, repository, _ = frozen_inputs(tmp_path)
+    service, _, _ = service_for()
+    plain = metrics.configuration_for(service)
+    adjacent = metrics.configuration_for(service, expansion="adjacent")
+    manifest = tmp_path / "freeze.json"
+    manifest.write_text(json.dumps(runner.make_freeze_manifest(dataset, plain, repository_root=repository)), encoding="utf-8")
+    before = manifest.read_bytes()
+    with pytest.raises(ValueError, match="configuration changed"):
+        runner.load_inputs(dataset, "heldout", freeze_manifest=manifest, configuration=adjacent, repository_root=repository)
+    assert manifest.read_bytes() == before
+    assert not (tmp_path / "never-open.json").exists()
+
+
+def test_historical_freeze_is_preserved_and_rejected_for_current_context(modules, tmp_path):
+    metrics, runner = modules
+    dataset, repository, _ = frozen_inputs(tmp_path)
+    service, _, _ = service_for()
+    config = metrics.configuration_for(service)
+    historical = runner.make_freeze_manifest(dataset, config, repository_root=repository)
+    assert historical["schema"] == "noodlekb-answer-freeze-v2"
+    historical["schema"] = "noodlekb-answer-freeze-v1"
+    manifest = tmp_path / "historical-freeze.json"
+    manifest.write_text(json.dumps(historical), encoding="utf-8")
+    before = manifest.read_bytes()
+    with pytest.raises(ValueError, match="Historical answer freeze schema"):
+        runner.load_inputs(dataset, "heldout", freeze_manifest=manifest, configuration=config, repository_root=repository)
+    assert manifest.read_bytes() == before
+    assert not (tmp_path / "never-open.json").exists()
+
+
+def test_old_or_different_context_protocol_is_not_silently_treated_as_none(modules):
+    metrics, _ = modules
+    value = result()
+    service, _, _ = service_for(value)
+    value["context"].pop("context_schema_version")
+    with pytest.raises(ValueError, match="old or mismatched frozen context"):
+        metrics.evaluate_question(service, question(), {"f-a": "a"})
+    service, _, _ = service_for()
+    with pytest.raises(ValueError, match="old or mismatched frozen context"):
+        metrics.evaluate_question(service, question(), {"f-a": "a"}, expansion="adjacent")
+
+
+def test_adjacent_evaluation_uses_actual_expanded_units_and_same_actor(modules):
+    metrics, _ = modules
+    from rag_eval_scopes import PreparedScope
+    service, _, calls = service_for()
+    scope = PreparedScope(Actor("reader"), "A", frozenset({("f-a", "r-a", "v-a")}), frozenset({"a"}))
+    full = "# Heading\n\nalpha\n\nbeta\n"
+    identity = {key: hit()[key] for key in ("file_id", "revision_id", "view_id")}
+    reads = []
+    def read(**kwargs):
+        assert kwargs["actor"] == scope.actor
+        reads.append(kwargs)
+        text = full
+        if "line_start" in kwargs:
+            text = "".join(full.splitlines(keepends=True)[kwargs["line_start"]-1:kwargs["line_end"]])
+        return identity | {"text": text, "headings": [{"line_start": 1}]}
+    service.read_revision = read
+    candidate = hit("alpha\n")
+    candidate["locator"] = {"line_start": 3, "line_end": 3}
+    candidate["read_args"] = _read_args(**identity, locator=candidate["locator"])
+    context = build_context(service, [candidate], scope.actor, reference_count, 6000,
+                            expansion="adjacent", counter_identity="utf8-byte-upper-bound-v1")
+    value = result()
+    value["retrieval"]["matches"] = [candidate]
+    value["context"] = context["audit"]
+    value["citations"] = [unit["citation"] for unit in context["units"]]
+    value["claims"] = [{"text": "alpha and beta", "citation_ids": [item["citation_id"] for item in value["citations"]]}]
+    def ask(query, **kwargs):
+        calls.append(kwargs)
+        assert kwargs["expansion"] == "adjacent"
+        return value
+    service.ask_knowledge = ask
+    alpha = reference() | {"locator": {"kind": "markdown_lines", "start_line": 3, "end_line": 3}}
+    beta = reference("beta") | {"locator": {"kind": "markdown_lines", "start_line": 5, "end_line": 5}}
+    q = question(alpha, beta) | {"scope_id": "reader-A", "expected_eligible_source_ids": ["a"]}
+    scored = metrics.evaluate_question(service, q, {"f-a": "a"}, scope, mode="lexical", expansion="adjacent")
+    assert scored["top5"]["original_recall"] == .5
+    assert scored["context"]["original_recall"] == 1
+    assert scored["readback_ok"] is True and reads
+    assert calls[-1]["actor"] == scope.actor and calls[-1]["prefix"] == "A"
+    assert scored["result"]["context"]["origin_chunk_ids"] == [candidate["chunk_id"]]
+    assert scored["semantic"]["status"] == "pending"
+
+
+def test_expansion_cli_defaults_none_and_forwards_adjacent(modules, monkeypatch):
+    import sys
+    _, runner = modules
+    captured = []
+    monkeypatch.setattr(runner, "run", lambda args: captured.append(args))
+    base = ["evaluate_answers.py", "--dataset", "synthetic-dataset", "--output", "synthetic-output", "--service-factory", "synthetic:factory"]
+    monkeypatch.setattr(sys, "argv", base)
+    runner.main()
+    assert captured[-1].expansion == "none"
+    monkeypatch.setattr(sys, "argv", base + ["--expansion", "adjacent"])
+    runner.main()
+    assert captured[-1].expansion == "adjacent"
+
+
+def test_library_forwards_expansion_and_records_current_output_schema(modules, tmp_path, monkeypatch):
+    metrics, runner = modules
+    dataset, _, _ = frozen_inputs(tmp_path)
+    inputs = runner.load_inputs(dataset)
+    service, _, _ = service_for()
+    observed = []
+    monkeypatch.setattr(runner, "_validate_corpus", lambda *args: None)
+    def evaluate(service_arg, q, aliases, scope, **kwargs):
+        observed.append(kwargs)
+        return metrics.score_result(q, audited(), {"f-a": "a"})
+    monkeypatch.setattr(runner, "evaluate_question", evaluate)
+    report = runner.evaluate_inputs(service, inputs, expansion="adjacent")
+    assert observed[0]["expansion"] == "adjacent"
+    assert report["schema"] == "noodlekb-answer-evaluation-v2"
+    assert report["configuration"]["context"]["expansion"] == "adjacent"

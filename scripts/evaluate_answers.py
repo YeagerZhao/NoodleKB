@@ -12,6 +12,9 @@ import os
 from pathlib import Path
 import re
 
+from noodlekb.qa_context import (CONTEXT_SCHEMA_VERSION, MAX_CONTEXT_REFERENCE_TOKENS,
+                                 MAX_HIT_REFERENCE_TOKENS, context_profile_hash)
+
 if __package__:
     from . import rag_eval_scopes as scopes
     from .evaluate_hybrid import validate_frozen_sources, validate_question_scope
@@ -22,7 +25,7 @@ else:
     from rag_answer_evaluation import aggregate, configuration_for, evaluate_question
 
 ROOT = Path(__file__).resolve().parents[1]
-FREEZE_SCHEMA = "noodlekb-answer-freeze-v1"
+FREEZE_SCHEMA = "noodlekb-answer-freeze-v2"
 
 
 def _json(path):
@@ -70,18 +73,24 @@ def _check_configuration(configuration):
     if (any(not isinstance(configuration[key], str) or not configuration[key]
             for key in ("index_profile_hash", "answer_profile_hash", "answer_model", "expected_actual_model", "prompt_hash"))
             or not isinstance(configuration["context"], dict)
-            or set(configuration["context"]) != {"max_reference_tokens", "counter_identity", "input_token_limit", "max_output_tokens"}
+            or set(configuration["context"]) != {"max_reference_tokens", "counter_identity", "input_token_limit", "max_output_tokens",
+                                                  "context_schema_version", "context_profile_hash", "expansion", "max_hit_reference_tokens"}
             or not isinstance(configuration["experiment"], dict)):
         raise ValueError("Freeze requires explicit model/profile/context identities")
     context = configuration["context"]
     if (configuration["mode"] not in {"lexical", "vector", "hybrid"}
             or any(type(configuration[key]) is not bool for key in ("allow_query_cloud", "allow_generation_cloud", "allow_rerank_cloud", "rerank_policy_allowed"))
-            or context["max_reference_tokens"] != 6000
+            or context["max_reference_tokens"] != MAX_CONTEXT_REFERENCE_TOKENS
             or not isinstance(context["counter_identity"], str) or not context["counter_identity"]
             or context["counter_identity"] == "injected-reference"
             or type(context["input_token_limit"]) is not int or type(context["max_output_tokens"]) is not int
             or not 0 < context["max_output_tokens"] < context["input_token_limit"]):
         raise ValueError("Freeze requires fixed mode, permissions and an identified context counter")
+    if (context["expansion"] not in ("none", "adjacent")
+            or context["context_schema_version"] != CONTEXT_SCHEMA_VERSION
+            or context["max_hit_reference_tokens"] != MAX_HIT_REFERENCE_TOKENS
+            or context["context_profile_hash"] != context_profile_hash(context["expansion"], context["counter_identity"])):
+        raise ValueError("Freeze context schema, expansion, profile or per-hit limit changed")
     if configuration["allow_rerank_cloud"] and (configuration["mode"] != "hybrid"
             or configuration["rerank_policy_allowed"] is not True
             or any(not isinstance(configuration[key], str) or not configuration[key]
@@ -94,6 +103,8 @@ def _check_configuration(configuration):
 def validate_freeze(manifest_path, dataset, digest, configuration, *, repository_root=ROOT):
     _check_configuration(configuration)
     manifest, manifest_digest = _json(manifest_path)
+    if manifest.get("schema") != FREEZE_SCHEMA:
+        raise ValueError("Historical answer freeze schema is not valid for the current context protocol")
     expected = {"schema": FREEZE_SCHEMA, "dataset_sha256": digest,
                 "runtime_sha256": dataset["runtime_sha256"], "scope_sha256": dataset.get("scope_sha256"),
                 "question_sha256": dataset["question_sha256"], "configuration": configuration,
@@ -164,10 +175,10 @@ def _validate_corpus(service, runtime, mode):
             raise ValueError("Frozen original source fingerprint changed")
 
 
-def evaluate_inputs(service, inputs, *, mode="vector", allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False):
+def evaluate_inputs(service, inputs, *, mode="vector", allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none"):
     """Library runner; preserve caller-owned caches/budgets, propagate all errors."""
     settings = {"mode": mode, "allow_query_cloud": allow_query_cloud, "allow_generation_cloud": allow_generation_cloud,
-                "allow_rerank_cloud": allow_rerank_cloud}
+                "allow_rerank_cloud": allow_rerank_cloud, "expansion": expansion}
     actual = configuration_for(service, **settings)
     if inputs["split"] != "dev" and not inputs.get("freeze_manifest"):
         raise ValueError("Heldout/all answer evaluation requires a verified freeze manifest")
@@ -186,7 +197,7 @@ def evaluate_inputs(service, inputs, *, mode="vector", allow_query_cloud=False, 
         scope = prepared[question["scope_id"]] if declared is not None else None
         rows.append(evaluate_question(service, question, aliases, scope, mode=mode,
                                      allow_query_cloud=allow_query_cloud, allow_generation_cloud=allow_generation_cloud,
-                                     allow_rerank_cloud=allow_rerank_cloud))
+                                     allow_rerank_cloud=allow_rerank_cloud, expansion=expansion))
     _validate_corpus(service, runtime, mode)
     _validate_input_files(inputs)
     if declared is not None and scopes.prepare_from_environment(service, runtime, declared, os.environ) != prepared:
@@ -196,11 +207,11 @@ def evaluate_inputs(service, inputs, *, mode="vector", allow_query_cloud=False, 
     if inputs.get("freeze_manifest"):
         validate_freeze(inputs["freeze_manifest"], inputs["dataset"], inputs["dataset_sha256"], actual,
                         repository_root=inputs.get("repository_root", ROOT))
-    return {"schema": "noodlekb-answer-evaluation-v1", "dataset_sha256": inputs["dataset_sha256"],
+    return {"schema": "noodlekb-answer-evaluation-v2", "dataset_sha256": inputs["dataset_sha256"],
             "scope_sha256": inputs["dataset"].get("scope_sha256"), "split": inputs["split"],
             "freeze_sha256": inputs.get("freeze_sha256"),
             "configuration": configuration_for(service, mode=mode, allow_query_cloud=allow_query_cloud,
-                                               allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud),
+                                               allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud, expansion=expansion),
             "summary": aggregate(rows), "questions": rows, "human_review": "pending"}
 
 
@@ -218,7 +229,8 @@ def run(args):
     module, name = args.service_factory.rsplit(":", 1)
     service = getattr(importlib.import_module(module), name)(args)
     settings = {"mode": args.mode, "allow_query_cloud": args.allow_query_cloud,
-                "allow_generation_cloud": args.allow_generation_cloud, "allow_rerank_cloud": args.allow_rerank_cloud}
+                "allow_generation_cloud": args.allow_generation_cloud, "allow_rerank_cloud": args.allow_rerank_cloud,
+                "expansion": args.expansion}
     try:
         configuration = configuration_for(service, **settings)
         inputs = load_inputs(args.dataset, args.split, freeze_manifest=args.freeze_manifest, configuration=configuration)
@@ -244,6 +256,7 @@ def main():
     parser.add_argument("--allow-query-cloud", action="store_true")
     parser.add_argument("--allow-generation-cloud", action="store_true")
     parser.add_argument("--allow-rerank-cloud", action="store_true")
+    parser.add_argument("--expansion", choices=["none", "adjacent"], default="none")
     run(parser.parse_args())
 
 
