@@ -52,3 +52,16 @@ htmlcov/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local planning, reviews and personal learning/career materials
+/docs/blueprint/execution/
+/docs/blueprint/04-resume-and-interview-blueprint.md
+/docs/research/
+/docs/REPOSITORY_DESIGN_REFERENCE.md
+
+# Daily evaluation output stays local; publish only reviewed, selected results
+/evals/runs/
+/evals/results/*
+!/evals/results/g2-lexical-v1.json
+!/evals/results/g2-lexical-v2.json
+!/evals/results/g2-hybrid-v1.json

@@ -1,6 +1,6 @@
 # NoodleKB 后端：资料接入、受限回读与三路检索
 
-Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT.md)。
+Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [评测与验证范围](../evals/README.md)。
 
 ## 1. 环境与配置
 
@@ -101,7 +101,7 @@ uv run --locked --env-file ../.env --env-file ../.env.local uvicorn noodlekb.api
 
 物理页从 1 开始，来自已保存的解析块。PDF 使用 page，Markdown 使用行号。图像的 bbox_candidate 是仍待核验的候选坐标，以物理页为阅读依据。原件上限为 50 MiB、600 页，解析服务的账户限制按实际响应处理。
 
-读取 MinerU 结果时优先使用 HTTP Range 取得 V1 清单，兼容不支持 Range 的结果服务。裁图仅在明确请求时下载，单张上限 8 MiB。没有裁图或远端结果无法取回时，可以根据图片引用打开本地原件的对应页。按需下载与回读验证见 [第二轮 PDF 实施报告](../docs/blueprint/execution/step-03-g1-pdf/REPORT-02.md)。
+读取 MinerU 结果时优先使用 HTTP Range 取得 V1 清单，兼容不支持 Range 的结果服务。裁图仅在明确请求时下载，单张上限 8 MiB。没有裁图或远端结果无法取回时，可以根据图片引用打开本地原件的对应页。按需下载与回读验证见 [评测与验证范围](../evals/README.md)。
 
 ~~~powershell
 uv run --locked --env-file ../.env pytest
@@ -121,7 +121,7 @@ uv run --locked --env-file ../.env pytest
 
 撤回后，资料退出默认列表。本人可指定历史修订或视图回读本地快照。已登记的文件变得不可读时，列表显示 `OBSERVATION_FAILED`。重新同步成功后清除错误。
 
-从旧版升级时，先停服务，用原有资料根和快照目录配置运行迁移，再启动后台。一个 PostgreSQL 资料库绑定一对目录。若要使用另一套目录，使用另一套数据库配置。移动、撤回和任务授权验收见 [G1 收尾报告](../docs/blueprint/execution/step-05-g1-file-lifecycle/REPORT.md)。
+从旧版升级时，先停服务，用原有资料根和快照目录配置运行迁移，再启动后台。一个 PostgreSQL 资料库绑定一对目录。若要使用另一套目录，使用另一套数据库配置。移动、撤回和任务授权验收见 [评测与验证范围](../evals/README.md)。
 
 ## 7. 只读客户端和 MCP
 
@@ -137,7 +137,7 @@ uv run --locked --env-file ../.env pytest
 
 HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先范围过滤再分页。HTTP `GET /v1/files/{file_id}/read` 和 MCP `read` 接受相同的修订、视图及页/行范围。OWNER 的历史回读与客户端的历史回读都核对版本归属，客户端另行核对精确授权。
 
-公开或合成样例的联通方法与实际宿主验证范围见 [G2 第一轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-01-REPORT.md)。本轮没有在用户的宿主全局配置中保存客户端凭证。
+宿主配置使用上述本地 MCP 地址和对应客户端的 Bearer 凭证；选择 Streamable HTTP，先发现工具，再调用 list_files，按返回身份调用 read。需要 search 时先由本人建索引，再将命中的 read_args 原样用于 read。当前工具定义见 [MCP 入口](src/noodlekb/mcp_server.py)，实际宿主验证范围见 [评测说明](../evals/README.md)。宿主凭证保存在私密本地配置，不提交其真实配置。
 
 
 ## G2 第二轮：建立词法索引并搜索
@@ -150,11 +150,18 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 | GET /v1/search | 独立客户端或本人凭证；query必填，prefix/kind可选，top_k为1～20，query最多512字符；kind仅MARKDOWN/PDF |
 | MCP search | 与HTTP相同参数及授权规则，返回matches，每项含固定身份、正文、locator和read_args |
 
-收到命中后，将read_args传给原read工具即可核对来源。指定修订和视图不能省略成当前版本。字符区间定义见 [本轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT.md)。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
+收到命中后，将read_args传给原read工具即可核对来源。指定修订和视图不能省略成当前版本。位置规则见下方“固定引用的位置规则”。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
 
 当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；词法索引由 `0005_lexical_search` 引入，第三轮的当前迁移为 `0006_chunk_embeddings`。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
 
-[公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测约定](../docs/blueprint/execution/g2-retrieval-and-reading/EVALUATION.md)。
+[公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测与验证范围](../evals/README.md)。
+
+## 固定引用的位置规则
+
+- Markdown 按 UTF-8 解码后的正文读取；行号从 1 开始，起止行均包含。末尾换行结束当前行，不额外制造一行。解析、切片和回读共用 [markdown_lines](src/noodlekb/markdown.py)。
+- 长行片段的 `char_start` / `char_end` 从 0 开始，左闭右开，表示解码后字符串的字符索引，不是 UTF-8 字节偏移。普通片段在回读行范围中截取；精确重建逻辑见 [retrieval.py](src/noodlekb/retrieval.py)。
+- PDF 的 `page` 是从 1 开始的物理页码。`block_id` 及块内字符偏移属于指定解析视图；结构候选可用 `parts` 组合多个块，按记录的连接符还原。
+- 使用命中返回的 `file_id`、`revision_id`、`view_id` 与 `read_args`，不要用当前文件路径或新解析结果替代历史引用。返回前再次核对权限与原文，证据不可用应报错，不能装作无命中。
 
 ## G2 第二轮修补说明
 
@@ -164,12 +171,12 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 
 测试与公开评测共用 `checked_test_database`：只接受明确的本地测试库、`postgresql+psycopg`及无查询参数的URL，数据库名中test须为独立名称段，如 `noodlekb_test`。显式固定地址、端口及UUID测试schema；冲突的PGHOSTADDR/PGPORT和启用的PGSERVICE/PGOPTIONS在创建引擎前拒绝。迁移与HTTP测试额外连接复用同一校验配置，不再靠全局PGOPTIONS切换。运行前自行准备独立测试库，不能用日常开发库代替。
 
-切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [修补报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-02-REPORT-02.md)。
+切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [评测与验证范围](../evals/README.md)。
 
 
 ## G2 第三轮：向量与 RRF 检索
 
-三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；本轮未引入近似索引或重排，也未生成回答。实际评测、候选选择和宿主验收见 [第三轮报告](../docs/blueprint/execution/g2-retrieval-and-reading/ROUND-03-REPORT.md)。
+三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；本轮未引入近似索引或重排，也未生成回答。实际评测、候选选择和宿主验收见 [评测与验证范围](../evals/README.md)。
 
 ### 配置向量服务
 

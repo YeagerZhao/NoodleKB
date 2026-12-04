@@ -40,6 +40,7 @@ def check():
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print(f"Cannot enumerate repository files: {error}", file=sys.stderr)
         return 1
+    publish_paths = {path.resolve() for path in paths}
     for path in paths:
         relative = path.relative_to(ROOT)
         if relative.parts[0] in PRIVATE_ROOTS or ".noodle" in relative.parts:
@@ -99,6 +100,10 @@ def check():
                     fail(f"{relative}:{number}: link leaves repository: {target}", errors)
                 elif not destination.exists():
                     fail(f"{relative}:{number}: missing local link: {target}", errors)
+                elif destination.is_file() and destination not in publish_paths:
+                    fail(f"{relative}:{number}: link target is local-only, not in repository files: {target}", errors)
+                elif destination.is_dir() and not any(candidate.is_relative_to(destination) for candidate in publish_paths):
+                    fail(f"{relative}:{number}: linked directory has no repository files: {target}", errors)
                 else:
                     link_count += 1
         if fence:
@@ -107,7 +112,7 @@ def check():
                 "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
                 "docs/OPEN_SOURCE_AND_RELEASE.md", "docs/blueprint/README.md"]
     for name in required:
-        if not (ROOT / name).is_file():
+        if (ROOT / name).resolve() not in publish_paths:
             fail(f"Missing repository entry: {name}", errors)
     if errors:
         print("\n".join(errors), file=sys.stderr)
