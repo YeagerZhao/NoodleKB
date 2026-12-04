@@ -247,3 +247,24 @@ def test_import_real_postgres_published_vector_components(database, roots):
         assert len(calls) == 1  # Only the in-memory publication adapter was called.
     finally:
         service.stop()
+
+
+def test_approved_attempt_limit_is_local_and_preserves_default_ledgers(tmp_path):
+    original = ledger(tmp_path)
+    event = original.reserve("rerank", pairs=20, fingerprint="existing")
+    original.finish(event, seconds=0)
+    state = read_json(original.path)
+    historical_events = state["events"]
+    state["limits"]["rerank"]["attempts"] = 98
+    atomic_json(original.path, state)
+    approved = Budget(original.path, rerank_attempt_limit=98)
+    assert read_json(approved.path)["events"] == historical_events
+    approved.preflight("rerank", attempts=97)
+    with pytest.raises(ValueError, match="exhausted"):
+        approved.preflight("rerank", attempts=98)
+    with pytest.raises(ValueError, match="invalid"):
+        Budget(original.path).summary()
+    other = Budget(tmp_path / "other-budget.json")
+    other.initialize()
+    assert read_json(other.path)["limits"]["rerank"]["attempts"] == 80
+    assert Budget(other.path).summary()["rerank"]["attempts"] == 0

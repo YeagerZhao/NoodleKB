@@ -3026,5 +3026,343 @@
         "evaluation samples"
       ]
     }
+  },
+  "rerank20_followup": {
+    "date": "2026-12-04",
+    "base_commit": "80824e7",
+    "status": "old-development comparison complete; retain top20 for explicitly selected rerank path",
+    "method": "Historical full-pool result reused; same frozen old24,900/135,v4-1024,L20/V20,k10 ordered prefix,title-section-body,qwen3-rerank; only rerank prefix limited to20.",
+    "fingerprints": {
+      "dataset": "db7cd1d39d2c4075aaccb7ed0439999c1b6820405c7410bde251834b5a6d14f9",
+      "historical_rerank": "bbe6ff4a9dd9e16906cc7f4065547b2a855181aa25abbda4594b7b46662db7b1",
+      "profile": "9a1477fc59ade2daffb08d5b93130c9f88c3fb184231a3694e2c245c2456e85a",
+      "provider_code": "8fcf1d6a94ec0f1c9fc5499f5c80853470969e775c990b2322265c95fdb3777a",
+      "raw_candidates": "7c7ceb27bdb5291eda2457c140cca781927957411dd2af1a895131de0994f34e",
+      "runtime": "9999601c1714bedf121900b3907decf9af12eca84af67f4dd93850ae9a23cb1f",
+      "script": "eee3ce8704b8c81478b9ea91ff528ae18c1c64fcdd42248a477af3505f830441"
+    },
+    "reference_full_pool_size": {
+      "min": 21,
+      "median": 32.0,
+      "max": 40
+    },
+    "summary": {
+      "full": {
+        "recall_at_5": 0.85,
+        "hit_at_5": 0.95,
+        "mrr_at_5": 0.8333333333333334,
+        "complete_count": 15,
+        "answerable_count": 20,
+        "pairs": 769,
+        "reported_total_tokens": 219992,
+        "provider_p50_seconds": 0.9710145000135526
+      },
+      "top20": {
+        "recall_at_5": 0.8916666666666667,
+        "hit_at_5": 1,
+        "mrr_at_5": 0.8516666666666667,
+        "complete_count": 16,
+        "answerable_count": 20,
+        "pairs": 480,
+        "reported_total_tokens": 138468,
+        "provider_p50_seconds": 0.696590899999137
+      }
+    },
+    "fact_changes": {
+      "improved_questions": 2,
+      "tied_questions": 18,
+      "regressed_questions": 0,
+      "gained_fact_instances": 2,
+      "lost_fact_instances": 0
+    },
+    "per_case": [
+      {
+        "case": "D01",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D02",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D03",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D04",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D05",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D06",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D07",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D08",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D09",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D10",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D11",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D12",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D13",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D14",
+        "answerable": true,
+        "full_recall": 0.0,
+        "top20_recall": 0.5,
+        "full_complete": false,
+        "top20_complete": false,
+        "gained_fact_count": 1,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D15",
+        "answerable": false,
+        "full_recall": null,
+        "top20_recall": null,
+        "full_complete": null,
+        "top20_complete": null,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D16",
+        "answerable": false,
+        "full_recall": null,
+        "top20_recall": null,
+        "full_complete": null,
+        "top20_complete": null,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D17",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D18",
+        "answerable": true,
+        "full_recall": 0.3333333333333333,
+        "top20_recall": 0.3333333333333333,
+        "full_complete": false,
+        "top20_complete": false,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D19",
+        "answerable": true,
+        "full_recall": 1.0,
+        "top20_recall": 1.0,
+        "full_complete": true,
+        "top20_complete": true,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D20",
+        "answerable": true,
+        "full_recall": 0.5,
+        "top20_recall": 0.5,
+        "full_complete": false,
+        "top20_complete": false,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D21",
+        "answerable": true,
+        "full_recall": 0.5,
+        "top20_recall": 0.5,
+        "full_complete": false,
+        "top20_complete": false,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D22",
+        "answerable": true,
+        "full_recall": 0.6666666666666666,
+        "top20_recall": 1.0,
+        "full_complete": false,
+        "top20_complete": true,
+        "gained_fact_count": 1,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D23",
+        "answerable": false,
+        "full_recall": null,
+        "top20_recall": null,
+        "full_complete": null,
+        "top20_complete": null,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      },
+      {
+        "case": "D24",
+        "answerable": false,
+        "full_recall": null,
+        "top20_recall": null,
+        "full_complete": null,
+        "top20_complete": null,
+        "gained_fact_count": 0,
+        "lost_fact_count": 0,
+        "fixed_readback": true
+      }
+    ],
+    "candidate_pool_coverage": {
+      "full": 0.9166666666666666,
+      "top20": 0.9166666666666666
+    },
+    "budget": {
+      "new_rerank_attempts": 24,
+      "new_pairs": 480,
+      "new_embedding_attempts": 0,
+      "new_generation_attempts": 0,
+      "new_conservative_estimated_yuan": 0.2155085,
+      "cumulative_rerank_attempts": 98,
+      "approved_cumulative_attempt_limit": 98,
+      "cumulative_pairs": 2826,
+      "pair_limit": 3200,
+      "historical_events_preserved": true
+    },
+    "limitations": [
+      "Old development/regression questions, not an unseen holdout or industrial generalization guarantee.",
+      "Historical full-pool and current top20 were called at different times; same named model/profile, remote serving revision not pinned.Of the current Top5 outputs (120 fragment occurrences),32 scores differ from their historical full-pool scores, max absolute change0.21046. Gains cannot be wholly attributed to truncation.",
+      "P50 is provider request duration only, not HTTP/MCP/end-to-end latency or a simultaneous controlled speedup.",
+      "No new answer generation, insufficient-evidence semantic judging or human validation; historical heldout outcomes are unchanged."
+    ],
+    "defaults": "Only the opt-in rerank candidate limit becomes20; template v2/local lexical and cloud permissions remain unchanged."
   }
 }

@@ -1,4 +1,4 @@
-"""Real isolated PG full-pool reranking and races; providers remain in-memory."""
+"""Real isolated PG tests for reranking and races with in-memory providers."""
 import json
 
 import httpx
@@ -6,6 +6,7 @@ import pytest
 
 from noodlekb.access import Actor
 from noodlekb.errors import KnowledgeError
+from noodlekb.hybrid import rrf_merge
 from noodlekb.reranking import RerankClient, RerankConfig, RerankError
 from test_hybrid_search import hybrid_service, indexed_documents
 from test_qa import FakeAnswers
@@ -13,9 +14,11 @@ from test_read_access import OWNER, create_client, grant, rpc
 from test_search_api import structured
 
 
-def prepare(hybrid_service, *, status=200, mutate=None):
+def prepare(hybrid_service, *, status=200, mutate=None, documents=None):
     client, service, embeddings = hybrid_service
-    sources = indexed_documents(service, {f"public-{i}.md": f"# Needle\n\nneedle public condition MARKER_{i}.\n" for i in range(8)})
+    if documents is None:
+        documents = {f"public-{i}.md": f"# Needle\n\nneedle public condition MARKER_{i}.\n" for i in range(8)}
+    sources = indexed_documents(service, documents)
     calls = []
     def respond(request):
         payload = json.loads(request.content)
@@ -32,7 +35,7 @@ def prepare(hybrid_service, *, status=200, mutate=None):
     return client, service, embeddings, sources, calls
 
 
-def test_default_k60_and_optin_full_pool_k10(hybrid_service):
+def test_default_k60_and_optin_k10(hybrid_service):
     _, service, _, _, calls = prepare(hybrid_service)
     plain = service.search("needle", mode="hybrid", allow_cloud=True)
     assert "rerank" not in plain and calls == []
@@ -48,6 +51,38 @@ def test_default_k60_and_optin_full_pool_k10(hybrid_service):
     assert all(text.startswith("Needle\n") for text in expected)
     assert result["matches"][0]["chunk_id"] == result.rerank_state.pool[-1]["chunk_id"]
     assert len(result["matches"]) == 5 and "rerank_state" not in json.dumps(result)
+
+
+def test_rerank_sends_only_rrf_top20_and_returns_reranked_top5(hybrid_service):
+    _, _, embeddings = hybrid_service
+    embeddings.vectors = {"LEXICAL_MARKER": (0.0, 1.0)}
+    documents = {
+        f"lexical-{i:02}.md": f"# Needle\n\nneedle LEXICAL_MARKER_{i:02}.\n" for i in range(20)
+    }
+    documents.update({
+        f"vector-{i}.md": f"# Vector\n\nsemantic evidence VECTOR_MARKER_{i}.\n" for i in range(4)
+    })
+    _, service, _, _, calls = prepare(hybrid_service, documents=documents)
+
+    query = "needle"
+    lexical = service.search(query, mode="lexical", top_k=20)["matches"]
+    vector = service.search(query, mode="vector", allow_cloud=True, top_k=20)["matches"]
+    assert len(lexical) == len(vector) == 20
+    full_pool = rrf_merge(lexical, vector, k=10, limit=40)
+    assert len(full_pool) == 24
+    expected_pool = full_pool[:20]
+    expected_documents = [
+        service.index_profile.embedding_input(hit["title"], hit["section_path"], hit["text"])
+        for hit in expected_pool
+    ]
+
+    result = service.search(query, mode="hybrid", allow_cloud=True, allow_rerank_cloud=True)
+
+    assert result["rerank"]["actual"] is True and result["rerank"]["pool_count"] == 20
+    assert len(calls) == 1 and calls[0]["input"]["documents"] == expected_documents
+    assert [hit["chunk_id"] for hit in result["matches"]] == [
+        hit["chunk_id"] for hit in reversed(expected_pool[-5:])
+    ]
 
 
 def test_independent_policy_and_bad_mode_reject_before_query_or_rerank(hybrid_service):

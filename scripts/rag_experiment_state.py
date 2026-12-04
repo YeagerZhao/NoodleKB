@@ -62,18 +62,22 @@ LIMITS = {
 
 
 class Budget:
-    def __init__(self, path):
+    def __init__(self, path, *, rerank_attempt_limit=80):
+        if type(rerank_attempt_limit) is not int or rerank_attempt_limit < 1:
+            raise ValueError("experiment_budget_invalid_limit")
         self.path = Path(path)
+        self.limits = {kind: dict(values) for kind, values in LIMITS.items()}
+        self.limits["rerank"]["attempts"] = rerank_attempt_limit
 
     def initialize(self):
         with exclusive(self.path):
             if self.path.exists():
                 raise ValueError("experiment_budget_already_exists")
-            atomic_json(self.path, {"version": 1, "limits": LIMITS, "events": []})
+            atomic_json(self.path, {"version": 1, "limits": self.limits, "events": []})
 
     def _state(self):
         state = read_json(self.path)
-        if (not isinstance(state, dict) or state.get("version") != 1 or state.get("limits") != LIMITS
+        if (not isinstance(state, dict) or state.get("version") != 1 or state.get("limits") != self.limits
                 or not isinstance(state.get("events"), list)):
             raise ValueError("experiment_budget_invalid")
         for event in state["events"]:
@@ -99,7 +103,7 @@ class Budget:
                     "pairs": pairs + reserve_pairs, "seconds": seconds, "estimated_yuan": estimated_yuan}
         if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in addition.values()):
             raise ValueError("experiment_budget_invalid_reservation")
-        if any(totals[key] + addition[key] > limit for key, limit in LIMITS[kind].items()):
+        if any(totals[key] + addition[key] > limit for key, limit in self.limits[kind].items()):
             raise ValueError("experiment_budget_exhausted")
         return totals
 

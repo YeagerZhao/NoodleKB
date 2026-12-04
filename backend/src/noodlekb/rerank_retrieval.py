@@ -1,4 +1,4 @@
-"""Opt-in full-pool reranking with live authorization/version checks at every boundary."""
+"""Opt-in reranking of the first 20 RRF candidates with live authorization/version checks."""
 from copy import deepcopy
 from dataclasses import dataclass
 import math
@@ -100,7 +100,7 @@ def _check(service, state, actor, prefix, kind):
 
 def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info):
     validate_request(service, "hybrid", True)
-    pool = rrf_merge(lexical, vectors, k=10, limit=40)
+    pool = rrf_merge(lexical, vectors, k=10, limit=20)
     snapshot = _snapshot(service, pool, actor, prefix, kind)
     by_id = {row["chunk_id"]: row for row in snapshot}
     if len(by_id) != len(pool):
