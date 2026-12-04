@@ -2197,5 +2197,108 @@
   ],
   "schema": "noodlekb-rag-optimization-final-v1",
   "scope": "Optimization 1/2 and G2 bounded shared-QA round 4; no Web, Agent loop, note generation or graph implemented.",
-  "visibility": "Private course corpus: aggregate and anonymous per-case statistics only; cannot fully reproduce private results from public checkout."
+  "visibility": "Private course corpus: aggregate and anonymous per-case statistics only; cannot fully reproduce private results from public checkout.",
+  "bounded_followup": {
+    "base_commit": "48b81c8",
+    "status": "experiment_1_diagnosis_completed; context and short-chunk ablations in progress",
+    "historical_heldout": "The previous20 have already been unsealed; not used for current development or re-labelled as new blind validation.",
+    "experiment_1": {
+      "trajectory_source": "Previously saved V0 compatible900/135 full L20/V20; reused, not a new collection or historical unsaved trace.",
+      "facts_file_sha256": "75ecb3317e4da4495a24b692a6e87d98a77efd909d1dbb4048cd96637a989009",
+      "replay_file_sha256": "cd91b8e7fb81f8fe1dc69c066693fcb84e98569424bdbdd2b43ee74bbc4e1b51",
+      "fact_instances": 33,
+      "parsed_fact_instances": 30,
+      "candidate_fact_classes": {
+        "L20_only": 1,
+        "V20_only": 10,
+        "both": 18,
+        "neither": 4
+      },
+      "candidate_coverage": {
+        "lexical": {
+          "covered_instances": 19,
+          "original_macro": 0.5916666666666667,
+          "parsed_macro": 0.6416666666666667
+        },
+        "union": {
+          "covered_instances": 29,
+          "original_macro": 0.9166666666666666,
+          "parsed_macro": 0.975
+        },
+        "vector": {
+          "covered_instances": 28,
+          "original_macro": 0.8916666666666667,
+          "parsed_macro": 0.95
+        }
+      },
+      "arms": {
+        "A": {
+          "complete_count": 13,
+          "complete_rate": 0.65,
+          "development_rule_eligible": false,
+          "evaluated_rows": 24,
+          "gain_fact_instances": 0,
+          "hit_at_5": 0.9,
+          "lost_fact_instances": 0,
+          "mrr_at_5": 0.7641666666666667,
+          "question_count": 20,
+          "recall_at_5": 0.775
+        },
+        "B": {
+          "complete_count": 8,
+          "complete_rate": 0.4,
+          "development_rule_eligible": false,
+          "evaluated_rows": 24,
+          "gain_fact_instances": 3,
+          "hit_at_5": 0.65,
+          "lost_fact_instances": 9,
+          "mrr_at_5": 0.5166666666666667,
+          "question_count": 20,
+          "recall_at_5": 0.5166666666666667
+        },
+        "C": {
+          "complete_count": 11,
+          "complete_rate": 0.55,
+          "development_rule_eligible": false,
+          "evaluated_rows": 24,
+          "gain_fact_instances": 2,
+          "hit_at_5": 0.8,
+          "lost_fact_instances": 5,
+          "mrr_at_5": 0.6975,
+          "question_count": 20,
+          "recall_at_5": 0.6666666666666666
+        },
+        "D": {
+          "complete_count": 12,
+          "complete_rate": 0.6,
+          "development_rule_eligible": false,
+          "evaluated_rows": 24,
+          "gain_fact_instances": 2,
+          "hit_at_5": 0.8,
+          "lost_fact_instances": 3,
+          "mrr_at_5": 0.7016666666666667,
+          "question_count": 20,
+          "recall_at_5": 0.7
+        },
+        "E": {
+          "complete_count": 12,
+          "complete_rate": 0.6,
+          "development_rule_eligible": false,
+          "evaluated_rows": 24,
+          "gain_fact_instances": 2,
+          "hit_at_5": 0.8,
+          "lost_fact_instances": 3,
+          "mrr_at_5": 0.6666666666666666,
+          "question_count": 20,
+          "recall_at_5": 0.7
+        }
+      },
+      "lexical_unique_case": "Q21 has one L20-only necessary fact; Q13/Q14 are head-ranking improvements for facts already in V20.",
+      "Q22_diagnosis": "One vector-rank2 fragment supports two groups, matches PG but ranks beyondL20; C puts it6th on a tied score, D/E5th. Full ordered lexical rank not captured; no fabricated exact value.",
+      "new_provider_calls": 0,
+      "new_database_calls": 0,
+      "default_adoption": "No plain RRF passes development net-gain rule; retain vector reference.",
+      "rerank": "Existing same-pool D versus one reranker can be reused:6 fact gains,2 losses; no new requests. Development gains do not reverse prior final non-adoption."
+    }
+  }
 }
