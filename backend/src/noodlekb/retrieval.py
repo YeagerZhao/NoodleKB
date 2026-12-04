@@ -107,7 +107,7 @@ def lexical_candidates(service, query, prefix, kind, top_k, actor):
                  "score": float(rank)} for chunk, file, view, rank in rows]
 
 
-def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False):
+def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False):
     """No hidden indexing, query expansion, model calls or autonomous retries."""
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
@@ -124,7 +124,10 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
         raise KnowledgeError("INVALID_SEARCH_MODE", "mode仅支持lexical、vector或hybrid。", 422)
     if type(allow_cloud) is not bool:
         raise KnowledgeError("INVALID_PERMISSION", "外发许可必须为布尔值。", 422)
+    from .rerank_retrieval import validate_request, rerank_candidates, SearchResult, verify_rerank_current
+    validate_request(service, requested_mode, allow_rerank_cloud)
     actual_mode, degraded_reason, vector_info = requested_mode, None, None
+    rerank_info, rerank_state = None, None
     if requested_mode == "lexical":
         if not query_expression(query):
             raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
@@ -139,7 +142,12 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
                 candidates = vectors
             else:
                 from .hybrid import rrf_merge
-                candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical_candidates(service, query, prefix, kind, 20, actor), vectors, limit=top_k)]
+                lexical = lexical_candidates(service, query, prefix, kind, 20, actor)
+                if allow_rerank_cloud:
+                    pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
+                    candidates = pool[:top_k]
+                else:
+                    candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
         except KnowledgeError as error:
             # Explicit modes and policy/data errors never silently switch algorithms.
             transient = {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR", "EMBEDDING_PROVIDER_HTTP_ERROR"}
@@ -205,4 +213,8 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
               "degraded_reason": degraded_reason, "matches": matches}
     if vector_info is not None:
         result["vector"] = vector_info
+    if rerank_info is not None:
+        result["rerank"] = rerank_info
+        result = SearchResult(result, rerank_state)
+        verify_rerank_current(service, result, actor, prefix, kind)
     return result

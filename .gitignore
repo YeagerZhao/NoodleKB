@@ -66,3 +66,4 @@ desktop.ini
 !/evals/results/g2-lexical-v2.json
 !/evals/results/g2-hybrid-v1.json
 !/evals/results/g2-optimization-01.json
+!/evals/results/g2-rag-optimization-final.json

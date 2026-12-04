@@ -39,17 +39,42 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
     async def search(
         ctx: Context, query: str, prefix: str | None = None,
         kind: str | None = None, top_k: int = 5,
-        mode: str | None = None, allow_cloud: bool = False,
+        mode: str | None = None, allow_cloud: bool = False, allow_rerank_cloud: bool = False,
     ) -> dict:
         """Search current authorized text using lexical, vector, or hybrid mode.
 
         Vector/hybrid require local query egress policy plus allow_cloud=True,
         and send only this query text to the configured embedding provider.
+        Reranking separately requires local policy and allow_rerank_cloud=True;
+        hybrid mode sends the query plus its authorized candidate text to that provider.
         kind is MARKDOWN or PDF. Each match includes fixed revision/view IDs and
         read_args for the existing read tool. This does not generate an answer.
         """
         return await call_service(ctx, app.state.service.search, query=query,
-                                  prefix=prefix, kind=kind, top_k=top_k, mode=mode, allow_cloud=allow_cloud)
+                                  prefix=prefix, kind=kind, top_k=top_k, mode=mode, allow_cloud=allow_cloud,
+                                  allow_rerank_cloud=allow_rerank_cloud)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    async def ask_knowledge(
+        ctx: Context, query: str, prefix: str | None = None,
+        kind: str | None = None, top_k: int = 5, mode: str | None = None,
+        allow_query_cloud: bool = False, allow_generation_cloud: bool = False,
+        allow_rerank_cloud: bool = False,
+    ) -> dict:
+        """Answer using one authorized search, fixed reads, and at most one generation.
+
+        Generation sends the question and actual context to the configured answer
+        provider and requires local policy plus allow_generation_cloud=True.
+        Query embedding separately requires allow_query_cloud=True plus its local
+        policy. Reranking has its own local policy and allow_rerank_cloud=True;
+        it sends query and authorized hybrid candidate text. Returned citations pin source revision, view, and source location.
+        Missing evidence is reported; this tool does not autonomously search again.
+        """
+        return await call_service(ctx, app.state.service.ask_knowledge, query=query,
+                                  prefix=prefix, kind=kind, top_k=top_k, mode=mode,
+                                  allow_query_cloud=allow_query_cloud,
+                                  allow_generation_cloud=allow_generation_cloud,
+                                  allow_rerank_cloud=allow_rerank_cloud)
 
     @mcp.tool(annotations=read_only)
     async def read(

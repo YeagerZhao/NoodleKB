@@ -176,7 +176,7 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 
 ## G2 第三轮：向量与 RRF 检索
 
-三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；本轮未引入近似索引或重排，也未生成回答。实际评测、候选选择和宿主验收见 [评测与验证范围](../evals/README.md)。
+三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；未引入近似索引；可显式选择独立授权的重排，问答入口见下文。实际评测、候选选择和宿主验收见 [评测与验证范围](../evals/README.md)。
 
 ### 配置向量服务
 
@@ -214,6 +214,14 @@ HTTP `GET /v1/search` 和 MCP `search` 都增加 `mode`、`allow_cloud`，其他
 
 向量响应的 `vector` 包含 `eligible_files`、`indexed_files`、`complete` 和 `status`。覆盖统计只针对本次授权范围内、当前配置已完成词法索引的资料，`coverage_scope` 为 `current_authorized_lexical_index`；不是整个文件夹的摄入完整率。向量尚未全量建立时返回明确的 `partial`；没有可用向量时不发送搜索句，不把空结果解释为“知识库没有答案”。
 
+### 显式选择重排
+
+在忽略的本地配置中设置 `RERANK_API_KEY`、`RERANK_ENDPOINT`（获准的完整 HTTPS 原生接口 URL）和 `RERANK_MODEL=qwen3-rerank`。`NOODLE_RERANK_ALLOW_CLOUD` 默认 false；只有本机政策与本次 `allow_rerank_cloud=true` 同时许可，且使用 `mode=hybrid`，才会把问题及当前授权候选正文发送给重排服务。查询向量化、正文生成和重排许可彼此独立。
+
+HTTP/MCP 搜索可传 `{"query":"示例条件","mode":"hybrid","allow_cloud":true,"allow_rerank_cloud":true,"top_k":5}`。服务先取词法和向量各20片，按片段身份去重后对整个实际并集（最多40片）重排，再取最终命中；不会先用 RRF 截成5片。未选择这条路径时，原 hybrid 等权 k60 保持不变。
+
+重排响应给出 `rerank.requested`、`rerank.actual` 与 `rerank.degraded_reason`。重排预算拒绝、超时或无效响应可明确降级到同一候选池的等权 k10，`actual=false`；这不算实际完成重排。权限、版本或外发政策变化拒绝交付。发送前、响应后和最终交付前复核整个送出候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留 TLS 校验和系统代理、禁止重定向与自动重试。
+
 ### 可选的900-token结构切片
 
 开源模板保留 `NOODLE_CHUNK_MODE=v2`，无需下载 tokenizer。第三轮另实现 `structured-token-v1`：按章节、页内结构组织片段，以900个参考 token、135个重叠 token 起步，并保留原页/块或行号。MinerU V1 JSON 仍提供结构与出处，不强制下载 Markdown 或完整 ZIP。
@@ -229,3 +237,20 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 ~~~
 
 该 tokenizer 是公开的**参考计数器**，不是已证明与云端 `text-embedding-v4` 一致的计数器。实际服务用量另记，不能把参考计数当作账单。切换切片配置后重新调用 `/v1/index`，再明确建立文档向量；不重写历史原文和旧引用。
+
+
+## 共享有界问答
+
+`POST /v1/ask-knowledge` 与 MCP `ask_knowledge` 共用一次搜索、固定修订回读、至多一次生成。请求示例（公开合成问题）：
+
+~~~json
+{"query":"示例中的两个条件是什么？","top_k":5,"mode":"lexical","allow_query_cloud":false,"allow_generation_cloud":true}
+~~~
+
+先配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`（HTTPS 的 OpenAI 兼容根地址，服务追加 `/chat/completions`）、`ANSWER_MODEL`。`ANSWER_PROVIDER_ID=deepseek` 会显式关闭 thinking；其他服务不额外发送该字段。`NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 默认 false，须本机政策与本次 `allow_generation_cloud` 同时许可，才会把问题及实际上下文发送给回答服务。查询向量化另由 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD` 和本次 `allow_query_cloud` 管理；只允许生成不会自动允许向量外发。问答请求另可显式传 `allow_rerank_cloud=true`，仅在 hybrid 模式及 `NOODLE_RERANK_ALLOW_CLOUD=true` 下启用上述重排；其实际状态保留在 `retrieval.rerank`。
+
+`ANSWER_INPUT_TOKEN_LIMIT=16000` 是配置的模型总窗口参考预算，包含提示和输出预留；`ANSWER_MAX_OUTPUT_TOKENS=1200`、`ANSWER_TIMEOUT_SECONDS=45` 可按实际服务设置。上下文另限6000参考tokens，含标题与固定引用标签。结构模式复用已固定的本地参考 tokenizer，v2默认用保守UTF-8字节计数；它们都不是云模型的精确token计费。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
+
+上下文只合并真实页块/行字符位置重叠，超预算按排名从末尾舍弃完整单元，返回 `context.included_chunk_ids`、`dropped_chunk_ids` 和预算前后参考计数。模型返回带引用编号的 `claims` 和 `evidence_gaps`；服务生成 `answer` 与完整 `citations`，引用固定文件/修订/视图/页行和必要字符范围。运行时验证身份与授权，语义是否真正支持结论仍须评测或人工核对。
+
+`POST /v1/ask-knowledge/stream` 接受相同请求，返回 SSE `progress`，仅在正文完成格式、引用及当前权限/版本检查后发一个 `result`。任一证据撤权、撤回、观测失败、索引或已观察版本变化都会拒绝整份交付；`error` 不携带模型正文。没有证据或完整单元超过预算时不请求生成。此功能不追加搜索、不重试生成、不实现外层 Agent Loop；请求拒绝外发时调用数为零，所有回答接口均需有效客户端凭证。

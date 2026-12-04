@@ -22,6 +22,7 @@ from .parsing import pdf_assets
 from .parsing.mineru import MinerUParser
 from .service import FileService
 from .settings import Settings
+from .qa_api import install_qa_routes
 
 
 class SyncMarkdownRequest(BaseModel):
@@ -89,10 +90,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dimensions=settings.embedding_dimensions, input_version="title-section-body-v1",
             chunk_profile=profile.hash,
         )) if settings.embedding_api_key else None
+        from .answers import AnswerClient, AnswerConfig
+        answer = AnswerClient(AnswerConfig(
+            settings.answer_api_key, settings.answer_base_url, model=settings.answer_model,
+            provider_id=settings.answer_provider_id, input_token_limit=settings.answer_input_token_limit,
+            max_output_tokens=settings.answer_max_output_tokens, timeout_seconds=settings.answer_timeout_seconds,
+        )) if settings.answer_api_key else None
+        from .reranking import RerankClient, RerankConfig
+        rerank = RerankClient(RerankConfig(settings.rerank_api_key, settings.rerank_endpoint,
+                                          settings.rerank_model)) if settings.rerank_api_key else None
         service = FileService(engine, settings.knowledge_root, settings.data_root,
                               index_profile=profile, embedding_client=embedding,
                               allow_query_cloud=settings.embedding_allow_query_cloud,
-                              default_search_mode=settings.default_search_mode)
+                              default_search_mode=settings.default_search_mode, answer_client=answer,
+                              allow_generation_cloud=settings.answer_allow_generation_cloud,
+                              rerank_client=rerank, allow_rerank_cloud=settings.rerank_allow_cloud)
+        from .qa_context import reference_count
+        service.rerank_token_counter = tokenizer.count if tokenizer is not None else reference_count
         app.state.service = service
         app.state.access = AccessService(service, settings.owner_key)
         parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
@@ -197,9 +211,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         top_k: Annotated[int, Query(ge=1, le=20)] = 5,
         mode: str | None = None,
         allow_cloud: bool = False,
+        allow_rerank_cloud: bool = False,
     ):
         response.headers["Cache-Control"] = "no-store"
-        return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud)
+        return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud,
+                                        allow_rerank_cloud=allow_rerank_cloud)
 
     @private.get("/files")
     def list_files(
@@ -244,6 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def set_client_grant(client_id: str, body: ReadGrantRequest):
         return app.state.access.set_grant(client_id, body.file_id, body.revision_id, body.view_id, body.allowed)
 
+    install_qa_routes(private, app, require_actor)
     app.include_router(private)
     mcp, mcp_app = create_mcp_app(app)
     app.mount("/mcp", mcp_app)

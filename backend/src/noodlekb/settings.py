@@ -23,8 +23,32 @@ class Settings:
     tokenizer_path: Path | None = field(default=None, repr=False)
     tokenizer_sha256: str = ""
     default_search_mode: str = "lexical"
+    answer_api_key: str = field(default="", repr=False)
+    answer_base_url: str = field(default="", repr=False)
+    answer_model: str = ""
+    answer_provider_id: str = "openai-compatible"
+    answer_input_token_limit: int = 16000
+    answer_max_output_tokens: int = 1200
+    answer_timeout_seconds: float = 45.0
+    answer_allow_generation_cloud: bool = False
+    rerank_api_key: str = field(default="", repr=False)
+    rerank_endpoint: str = field(default="", repr=False)
+    rerank_model: str = "qwen3-rerank"
+    rerank_allow_cloud: bool = False
 
     def __post_init__(self) -> None:
+        if bool(self.rerank_api_key) != bool(self.rerank_endpoint):
+            raise ValueError("Rerank key and endpoint must be configured together")
+        if self.rerank_api_key:
+            from .reranking import RerankConfig
+            RerankConfig(self.rerank_api_key, self.rerank_endpoint, self.rerank_model)
+        if bool(self.answer_api_key) != bool(self.answer_base_url):
+            raise ValueError("Answer key and endpoint must be configured together")
+        if self.answer_api_key:
+            from .answers import AnswerConfig
+            AnswerConfig(self.answer_api_key, self.answer_base_url, model=self.answer_model,
+                         provider_id=self.answer_provider_id, input_token_limit=self.answer_input_token_limit,
+                         max_output_tokens=self.answer_max_output_tokens, timeout_seconds=self.answer_timeout_seconds)
         if self.chunk_mode not in {"v2", "structured-token-v1"} or self.default_search_mode not in {"lexical", "vector", "hybrid"}:
             raise ValueError("Unknown retrieval configuration")
         if type(self.embedding_dimensions) is not int or self.embedding_dimensions != 1024:
@@ -67,4 +91,16 @@ class Settings:
             tokenizer_path=Path(os.environ["NOODLE_TOKENIZER_PATH"]) if os.environ.get("NOODLE_TOKENIZER_PATH") else None,
             tokenizer_sha256=os.environ.get("NOODLE_TOKENIZER_SHA256", ""),
             default_search_mode=os.environ.get("NOODLE_DEFAULT_SEARCH_MODE", "lexical"),
+            answer_api_key=os.environ.get("ANSWER_API_KEY", "").strip(),
+            answer_base_url=os.environ.get("ANSWER_BASE_URL", "").strip(),
+            answer_model=os.environ.get("ANSWER_MODEL", "").strip(),
+            answer_provider_id=os.environ.get("ANSWER_PROVIDER_ID", "openai-compatible").strip(),
+            answer_input_token_limit=int(os.environ.get("ANSWER_INPUT_TOKEN_LIMIT", "16000")),
+            answer_max_output_tokens=int(os.environ.get("ANSWER_MAX_OUTPUT_TOKENS", "1200")),
+            answer_timeout_seconds=float(os.environ.get("ANSWER_TIMEOUT_SECONDS", "45")),
+            answer_allow_generation_cloud=os.environ.get("NOODLE_ANSWER_ALLOW_GENERATION_CLOUD", "false").casefold() == "true",
+            rerank_api_key=os.environ.get("RERANK_API_KEY", "").strip(),
+            rerank_endpoint=os.environ.get("RERANK_ENDPOINT", "").strip(),
+            rerank_model=os.environ.get("RERANK_MODEL", "qwen3-rerank").strip(),
+            rerank_allow_cloud=os.environ.get("NOODLE_RERANK_ALLOW_CLOUD", "false").casefold() == "true",
         )

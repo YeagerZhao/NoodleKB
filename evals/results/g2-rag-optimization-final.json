@@ -1,0 +1,2201 @@
+{
+  "base_commit": "97fcf52",
+  "budgets": {
+    "embedding": {
+      "attempts": 83,
+      "document_inputs": 370,
+      "estimated_yuan": 0.0924365,
+      "failed": 0,
+      "limits": {
+        "attempts": 350,
+        "document_inputs": 1600,
+        "estimated_yuan": 5.0,
+        "seconds": 1200.0
+      },
+      "pairs": 0,
+      "usage_unknown_count": 0
+    },
+    "generation_and_judging": {
+      "attempts": 97,
+      "failed": 1,
+      "limit_attempts": 100,
+      "limit_estimated_yuan": 10,
+      "pricing_note": "Official peak Flash USD rates converted at a conservative budget factor of 8 CNY/USD; not exchange-rate or bill verification. Unknown failed usage retains preflight estimate.",
+      "seconds": 129.4332975000434,
+      "usage_complete": false,
+      "yuan_estimate": 0.8222183999999999
+    },
+    "rerank": {
+      "attempts": 74,
+      "document_inputs": 0,
+      "estimated_yuan": 0.9732145,
+      "failed": 0,
+      "limits": {
+        "attempts": 80,
+        "estimated_yuan": 5.0,
+        "pairs": 3200
+      },
+      "pairs": 2346,
+      "usage_unknown_count": 0
+    },
+    "total_conservative_estimated_yuan": 1.8878693999999998
+  },
+  "corpus": {
+    "complete_sources": 8,
+    "content_set_sha256": "e62a73e18ca0a53f5745ce5b987b03e446f706d652d2f648aeabbc03b615cac1",
+    "default_local_v2_chunks": 1062,
+    "development_answerable": 20,
+    "development_questions": 24,
+    "heldout_answerable": 16,
+    "heldout_categories": {
+      "insufficient_evidence": 4,
+      "multi_evidence": 4,
+      "precise_condition": 4,
+      "synonym_cross_language": 8
+    },
+    "heldout_insufficient": 4,
+    "heldout_question_sha256": "de2b0c682aa25a153acaf9e9d3aed2448748b99ddce3cd58660a4c38e0bb0f51",
+    "heldout_questions": 20,
+    "human_gold_reviewed": 0,
+    "markdown_sources": 5,
+    "pdf_pages": 127,
+    "pdf_sources": 3,
+    "questions": 44,
+    "sampling_note": "Only two new support families; old sources remain full distractors. AI-prepared candidates, correlated purposeful sample, not independent industrial gold.",
+    "structured_chunks": 261
+  },
+  "date": "2026-12-04",
+  "decision": {
+    "absolute_quality": {
+      "candidate_all_evidence_80_target_met": false,
+      "candidate_complete_correct_80_target_met_by_auxiliary_score": false,
+      "candidate_latency_gates_met_in_observed_sample": true,
+      "candidate_pool_parsed_95_target_met": false,
+      "candidate_recall_85_target_met": false,
+      "human_semantic_and_gold_validation": "pending; absolute quality not accepted"
+    },
+    "conditional_experiments_skipped": {
+      "2048_dimensions": "Native role profile gave no development net gain; no semantic-ceiling diagnosis warranting higher dimensional cost.",
+      "600_token_chunks": "No demonstrated fact-carrier loss; no development evidence requiring the one permitted rechunk candidate.",
+      "BM25_production": "Fixed-control BM25 did not improve development Top5; do not install another engine.",
+      "another_embedding_template": "All development parsed facts carried and union parsed coverage 97.5%; not activated without dilution evidence."
+    },
+    "permitted_cloud_reference": "Compatible text-embedding-v4 / 1024 / title-section-body-v1, exact cosine; no automatic rerank enablement.",
+    "product_default": "v2 + local PG lexical; cloud opt-in remains disabled",
+    "replacement": "not_approved",
+    "replacement_reason": "Candidate improves recall and aggregate complete-answer count, but quality targets are missed, one insufficient semantic verdict is invalid/pending, and required human review is absent. Keep a simple reference and an opt-in challenger; no heldout tuning.",
+    "rerank_status": "Implemented, explicitly opt-in; development-selected candidate, not approved as a replacement for the simpler baseline."
+  },
+  "development": {
+    "native_query_document_vector": {
+      "complete_count": 13,
+      "complete_rate": 0.65,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.9,
+      "mrr_at_5": 0.7641666666666667,
+      "question_count": 20,
+      "recall_at_5": 0.775
+    },
+    "pg": {
+      "complete_count": 8,
+      "complete_rate": 0.4,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.65,
+      "mrr_at_5": 0.5166666666666667,
+      "question_count": 20,
+      "recall_at_5": 0.5166666666666667
+    },
+    "rerank": {
+      "complete_count": 15,
+      "complete_rate": 0.75,
+      "development_rule_eligible": true,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.95,
+      "mrr_at_5": 0.8333333333333334,
+      "question_count": 20,
+      "recall_at_5": 0.85
+    },
+    "rrf_equal_k10": {
+      "complete_count": 12,
+      "complete_rate": 0.6,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.8,
+      "mrr_at_5": 0.7016666666666667,
+      "question_count": 20,
+      "recall_at_5": 0.7
+    },
+    "rrf_equal_k60": {
+      "complete_count": 11,
+      "complete_rate": 0.55,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.8,
+      "mrr_at_5": 0.6975,
+      "question_count": 20,
+      "recall_at_5": 0.6666666666666666
+    },
+    "rrf_vector4_k60": {
+      "complete_count": 12,
+      "complete_rate": 0.6,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.8,
+      "mrr_at_5": 0.6666666666666666,
+      "question_count": 20,
+      "recall_at_5": 0.7
+    },
+    "vector": {
+      "complete_count": 13,
+      "complete_rate": 0.65,
+      "development_rule_eligible": false,
+      "evaluated_rows": 24,
+      "hit_at_5": 0.9,
+      "mrr_at_5": 0.7641666666666667,
+      "question_count": 20,
+      "recall_at_5": 0.775
+    }
+  },
+  "engineering_validation": {
+    "backend_full_run": {
+      "failed": 1,
+      "failure": "Test default-policy assertion affected by explicitly set local query-cloud environment.",
+      "passed": 469
+    },
+    "independent_code_review": "PASS; then narrow JSON protocol amendment PASS",
+    "other_hosts": "DSH discovery only; Antigravity live verification pending; not claimed compatible.",
+    "private_originals_published": false,
+    "production_database_mutated": false,
+    "public_core": {
+      "arms": 2,
+      "fixed_reference_and_all_required_facts_each": 5,
+      "questions_each": 5,
+      "semantic_review": "AI only, no human signoff"
+    },
+    "real_host": {
+      "host_model_turns": 0,
+      "name": "Codex",
+      "owned_public_schema_removed": true,
+      "sequence": [
+        "tools discovery",
+        "ask_knowledge",
+        "citation read",
+        "deny ungranted read"
+      ],
+      "tool_calls": 3,
+      "transport": "Streamable HTTP",
+      "version": "0.171.0-alpha.13.2"
+    },
+    "semantic_protocol_regression_afterward": {
+      "passed": 20
+    },
+    "targeted_after_test_only_environment_isolation_fix": {
+      "business_code_changed": false,
+      "passed": 1
+    }
+  },
+  "freeze": {
+    "answer_artifacts_unchanged": true,
+    "evaluation_only_json_protocol_amendment": {
+      "changed_implementation": {
+        "scripts/rag_semantic_judge.py": {
+          "after": "6cafed182e952599771f2ba00a7722e953960d1764516132d587d0a98d5dfdfd",
+          "before": "2a6b0c4ad25bbd82cb97d193e13f9627f17c11193b946cd33035d812c1d11aa6"
+        }
+      },
+      "corrected_paired_judge_max_attempts": 20,
+      "failed_auxiliary_attempts": 1,
+      "generation_total_limit_unchanged": 100,
+      "initial_failure": "HTTP refusal; no semantic verdict received; usage unknown",
+      "judge_prompt_sha256": "18d1de14d7fd194cbd1c5b0a8db4472d6e7bbbf50c207596e33e67eba71747eb",
+      "kind": "evaluation-only-json-protocol-repair-after-answer-freeze",
+      "original_freeze_sha256": "bc4cf832438ab315c0b658094ab12705038096c301614ea44c62f9676ca4bd66",
+      "reason_source": "https://api-docs.deepseek.com/guides/json_mode/",
+      "scope": "Only name the JSON format explicitly; no judging-criteria, dataset, retrieval, answer prompt or generated answer changes.",
+      "total_auxiliary_judge_max_attempts": 21
+    },
+    "fingerprint_note": "Original freeze uses exact tested workspace bytes, including pre-existing CRLF. Git canonical fingerprints normalize CRLF to LF per .gitattributes; source content is unchanged.",
+    "implementation_fingerprints": {
+      "backend/src/noodlekb/__init__.py": "31fb5d601d6ae591133bec64335f56542f0b4d0a342064a91234a7312dac70cc",
+      "backend/src/noodlekb/access.py": "9e3d15c47edc482e7efa8cfaa5b8a96f146614f5b138b9b9c0e54970008d6309",
+      "backend/src/noodlekb/access_logging.py": "e60a57279a8585766a7bb3913979af86e38f36c3bcb1f15a64d35ae726d6d56d",
+      "backend/src/noodlekb/answers.py": "79ae76c217ac33269d6f12498b38e1b10190e888fe075c8030f0d7afdeef8548",
+      "backend/src/noodlekb/api.py": "9a7c773d668ace4e8797ac1100986cd4ce4624026a13e7e93ac1daf0cf324216",
+      "backend/src/noodlekb/chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+      "backend/src/noodlekb/chunking.py": "b6b90e150875bf38abb8477c80b943528bd3d7f475ee2d7f2125a1007fed611b",
+      "backend/src/noodlekb/embeddings.py": "39ff1540f411e034f6e7b1b6f9332137074a6584c1ea0b6235035ace40d985cd",
+      "backend/src/noodlekb/errors.py": "bf61645f2811ead5f63625a0c6e2864fba188d81be8132fff755170666dfb6bf",
+      "backend/src/noodlekb/file_lifecycle.py": "ae8fdfeef5d7ca32e7adac171a77e9bfed43b520fed8a5f5ad38ac1d200c4896",
+      "backend/src/noodlekb/folder_sync.py": "6e54ac2c303241605bb28e50c03c88e775f71a03b9f18c15ede9866044d5f17c",
+      "backend/src/noodlekb/hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1",
+      "backend/src/noodlekb/index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+      "backend/src/noodlekb/indexing.py": "2ab9771654e3ed2db7ba18f9349b7708cca6af0d625a3ecda2802ba25c48f437",
+      "backend/src/noodlekb/lexical.py": "2f6487f0db29eedf3479707b4bb061b89315dd5cd4d5d3da339f92c8a87aae1c",
+      "backend/src/noodlekb/library_binding.py": "e68f388c524353d55c6a523ea3162b010de336c87f366bf3b32e4c6434375eeb",
+      "backend/src/noodlekb/markdown.py": "eebaaeac7785eff3fa6fb096f5e1522a73f1ac7345ac115209f448babfe2e31d",
+      "backend/src/noodlekb/mcp_server.py": "3250ac0dcf9476ac518d88f9b4db15fd25653d02b72845d24c5510ca616ea638",
+      "backend/src/noodlekb/models.py": "a41c2953379308ee21c3b876cdcf944dba552d137fdda9df760d12102915c39c",
+      "backend/src/noodlekb/qa.py": "fd31290c012991a30d0c81280050cd7aa898aa94732886d8f21d6cc2eb0361d8",
+      "backend/src/noodlekb/qa_api.py": "312dbb69db8a0c3b1fcbb7da4694fdbe886cd6e90e1b74649bf9c77ade46adb7",
+      "backend/src/noodlekb/qa_context.py": "e67265f4b53399b3b0a6f93cc62f140c2a8c85f301ccf66ee46ca024f94746bc",
+      "backend/src/noodlekb/qa_state.py": "3d049b76503e365a94d29a15c8368a0d3f6d512baae750f1328467400d7162dd",
+      "backend/src/noodlekb/rerank_retrieval.py": "0b1cd0d9e53520cc94d93618766722c72f9545963e8b2d417da3151955427ec7",
+      "backend/src/noodlekb/reranking.py": "4dfed266eeb1c9faade5737b3e5878b3640059072c0828cde0bb3120fa8e336c",
+      "backend/src/noodlekb/retrieval.py": "e5873a26faa8ed2e89fbfda81aaa66295986d3c6039aec1ff31d55cb6dbf68d2",
+      "backend/src/noodlekb/service.py": "56813c88bef8591a0e85de454faf05aa3e6b246c05357cd39257e1b53f98dc56",
+      "backend/src/noodlekb/settings.py": "538bc054cb87cf95c36467f8d46c02f3596b428b404300177451df64f5df3650",
+      "backend/src/noodlekb/test_database.py": "a09a5902a05f3ca28c1d05ce68425ff4d5d0159a23080f3aab052fddf99bddc1",
+      "backend/src/noodlekb/vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+      "backend/src/noodlekb/vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+      "backend/src/noodlekb/vector_types.py": "133871e5c8ea2ee2c1b1b4ff788a6b8e5ee39c620a4b5a7439816541e78e3017",
+      "scripts/evaluate_answers.py": "360832005461cdec253b2c33ecc01db4dec48caa20b3619aaddc9a6532a6c555",
+      "scripts/evaluate_hybrid.py": "6fef055ef91c7d94e8cf6e5b15ad3469eaeb53d04906166816390a9dacb2df86",
+      "scripts/evaluate_lexical.py": "8ea8e9c3a836651a418f969ebfccd0a11c390980c53d29118228b69b14f1bced",
+      "scripts/rag_answer_budget.py": "86d73f6e49de2b6a8a8fe2d465baebf9e33b2741d8df1db2bc66794f1b305907",
+      "scripts/rag_answer_evaluation.py": "7042b79d8ea22100f0e5d821f7b54d0830dc3c4e824714c2954d122bdf9cd797",
+      "scripts/rag_eval_scopes.py": "a36ec30c32bb46d42f7792178328579def0f5b376b3e42f712656f279c3e6359",
+      "scripts/rag_experiment_providers.py": "8fcf1d6a94ec0f1c9fc5499f5c80853470969e775c990b2322265c95fdb3777a",
+      "scripts/rag_experiment_state.py": "544e017d4122de233f771dec2473f7223b5ef721f835462c4d6818817f82f027",
+      "scripts/rag_lexical.py": "43d8e2e2b53721ac37e5814993e7ba279e294db166253145e76233b0ea76b1ef",
+      "scripts/rag_ranking_experiments.py": "df0f49980ff73dd389a4d244ffe438d1475f969f19622688ca376d55b5d4c460",
+      "scripts/rag_ranking_metrics.py": "be99a98c3adc358d91993e841e7190bf85b0e56a8835479076a3280975220214",
+      "scripts/rag_semantic_judge.py": "6cafed182e952599771f2ba00a7722e953960d1764516132d587d0a98d5dfdfd"
+    },
+    "implementation_git_lf_fingerprints": {
+      "backend/src/noodlekb/__init__.py": "31fb5d601d6ae591133bec64335f56542f0b4d0a342064a91234a7312dac70cc",
+      "backend/src/noodlekb/access.py": "9e3d15c47edc482e7efa8cfaa5b8a96f146614f5b138b9b9c0e54970008d6309",
+      "backend/src/noodlekb/access_logging.py": "e60a57279a8585766a7bb3913979af86e38f36c3bcb1f15a64d35ae726d6d56d",
+      "backend/src/noodlekb/answers.py": "79ae76c217ac33269d6f12498b38e1b10190e888fe075c8030f0d7afdeef8548",
+      "backend/src/noodlekb/api.py": "9a7c773d668ace4e8797ac1100986cd4ce4624026a13e7e93ac1daf0cf324216",
+      "backend/src/noodlekb/chunk_candidates.py": "0a92f7e5d7d0ccca7a39b860f884d4337b3034cb4f2c36166964aaae1bcc17d5",
+      "backend/src/noodlekb/chunking.py": "69fb596730bf2935bb498154b95cfb718ffe7f4da19a25711a1e8fd72e50ae78",
+      "backend/src/noodlekb/embeddings.py": "0ef98f570f0af0fa7cde404fcb06ad65635167404abc691840f305a559c5f329",
+      "backend/src/noodlekb/errors.py": "bf61645f2811ead5f63625a0c6e2864fba188d81be8132fff755170666dfb6bf",
+      "backend/src/noodlekb/file_lifecycle.py": "ae8fdfeef5d7ca32e7adac171a77e9bfed43b520fed8a5f5ad38ac1d200c4896",
+      "backend/src/noodlekb/folder_sync.py": "6e54ac2c303241605bb28e50c03c88e775f71a03b9f18c15ede9866044d5f17c",
+      "backend/src/noodlekb/hybrid.py": "f355a85f52db50650fbd2a3fbf53398d78668ee89fcdd38a2a2d50a6cd5904d1",
+      "backend/src/noodlekb/index_profiles.py": "2f0d3a3d494fa205d35a78343da22cd1bbd904607dd4e6b89fe2b23ffa52d4df",
+      "backend/src/noodlekb/indexing.py": "2ab9771654e3ed2db7ba18f9349b7708cca6af0d625a3ecda2802ba25c48f437",
+      "backend/src/noodlekb/lexical.py": "2f6487f0db29eedf3479707b4bb061b89315dd5cd4d5d3da339f92c8a87aae1c",
+      "backend/src/noodlekb/library_binding.py": "e68f388c524353d55c6a523ea3162b010de336c87f366bf3b32e4c6434375eeb",
+      "backend/src/noodlekb/markdown.py": "eebaaeac7785eff3fa6fb096f5e1522a73f1ac7345ac115209f448babfe2e31d",
+      "backend/src/noodlekb/mcp_server.py": "3250ac0dcf9476ac518d88f9b4db15fd25653d02b72845d24c5510ca616ea638",
+      "backend/src/noodlekb/models.py": "a41c2953379308ee21c3b876cdcf944dba552d137fdda9df760d12102915c39c",
+      "backend/src/noodlekb/qa.py": "fd31290c012991a30d0c81280050cd7aa898aa94732886d8f21d6cc2eb0361d8",
+      "backend/src/noodlekb/qa_api.py": "312dbb69db8a0c3b1fcbb7da4694fdbe886cd6e90e1b74649bf9c77ade46adb7",
+      "backend/src/noodlekb/qa_context.py": "e67265f4b53399b3b0a6f93cc62f140c2a8c85f301ccf66ee46ca024f94746bc",
+      "backend/src/noodlekb/qa_state.py": "3d049b76503e365a94d29a15c8368a0d3f6d512baae750f1328467400d7162dd",
+      "backend/src/noodlekb/rerank_retrieval.py": "0b1cd0d9e53520cc94d93618766722c72f9545963e8b2d417da3151955427ec7",
+      "backend/src/noodlekb/reranking.py": "4dfed266eeb1c9faade5737b3e5878b3640059072c0828cde0bb3120fa8e336c",
+      "backend/src/noodlekb/retrieval.py": "e5873a26faa8ed2e89fbfda81aaa66295986d3c6039aec1ff31d55cb6dbf68d2",
+      "backend/src/noodlekb/service.py": "56813c88bef8591a0e85de454faf05aa3e6b246c05357cd39257e1b53f98dc56",
+      "backend/src/noodlekb/settings.py": "538bc054cb87cf95c36467f8d46c02f3596b428b404300177451df64f5df3650",
+      "backend/src/noodlekb/test_database.py": "a09a5902a05f3ca28c1d05ce68425ff4d5d0159a23080f3aab052fddf99bddc1",
+      "backend/src/noodlekb/vector_index.py": "fb2089ae34d9bd95785cd9d7d336cf101b8347e2ba8f259e5cf6c5d073ce2bdb",
+      "backend/src/noodlekb/vector_retrieval.py": "8145a00ccb17d5fd2a79c6b7292132883530c2ddd536a9788199951cf68c41f6",
+      "backend/src/noodlekb/vector_types.py": "133871e5c8ea2ee2c1b1b4ff788a6b8e5ee39c620a4b5a7439816541e78e3017",
+      "scripts/evaluate_answers.py": "360832005461cdec253b2c33ecc01db4dec48caa20b3619aaddc9a6532a6c555",
+      "scripts/evaluate_hybrid.py": "bb58a925ccf4f5b8ac1b1189990d00c9001b7f4f2c6b90ea05704d5061b6a805",
+      "scripts/evaluate_lexical.py": "8ea8e9c3a836651a418f969ebfccd0a11c390980c53d29118228b69b14f1bced",
+      "scripts/rag_answer_budget.py": "86d73f6e49de2b6a8a8fe2d465baebf9e33b2741d8df1db2bc66794f1b305907",
+      "scripts/rag_answer_evaluation.py": "7042b79d8ea22100f0e5d821f7b54d0830dc3c4e824714c2954d122bdf9cd797",
+      "scripts/rag_eval_scopes.py": "a36ec30c32bb46d42f7792178328579def0f5b376b3e42f712656f279c3e6359",
+      "scripts/rag_experiment_providers.py": "8fcf1d6a94ec0f1c9fc5499f5c80853470969e775c990b2322265c95fdb3777a",
+      "scripts/rag_experiment_state.py": "544e017d4122de233f771dec2473f7223b5ef721f835462c4d6818817f82f027",
+      "scripts/rag_lexical.py": "5f93daf2fd32875024c6251b92eacd10cd099ac3b63f6befa9d4897be372cc5b",
+      "scripts/rag_ranking_experiments.py": "df0f49980ff73dd389a4d244ffe438d1475f969f19622688ca376d55b5d4c460",
+      "scripts/rag_ranking_metrics.py": "be99a98c3adc358d91993e841e7190bf85b0e56a8835479076a3280975220214",
+      "scripts/rag_semantic_judge.py": "6cafed182e952599771f2ba00a7722e953960d1764516132d587d0a98d5dfdfd"
+    },
+    "no_heldout_answer_or_retrieval_retuning": true,
+    "original_freeze_sha256": "bc4cf832438ab315c0b658094ab12705038096c301614ea44c62f9676ca4bd66",
+    "semantic_execution": {
+      "corrected_attempts": 20,
+      "failed_question_id": "holdout-20",
+      "initial_http_refusal": 1,
+      "invalid_paired_verdicts": 1,
+      "no_rerun_of_generated_answers": true,
+      "total_judge_attempts": 21,
+      "valid_paired_verdicts": 19
+    }
+  },
+  "heldout": {
+    "candidate_pool_reconstruction": {
+      "lexical": {
+        "original_coverage": 0.34375,
+        "parsed_coverage": 0.34375
+      },
+      "union": {
+        "original_coverage": 0.90625,
+        "parsed_coverage": 0.90625
+      },
+      "vector": {
+        "original_coverage": 0.90625,
+        "parsed_coverage": 0.90625
+      }
+    },
+    "cloud": {
+      "rerank": {
+        "auxiliary_claim_support": {
+          "human_reviewed_questions": 0,
+          "note": "Same-model auxiliary judgments; does not validate evidence_gaps or all narrative text and does not establish human-verified faithfulness.",
+          "pending_questions": 1,
+          "rate": 1.0,
+          "reviewed_claims": 51,
+          "reviewed_questions": 19,
+          "supported": 51
+        },
+        "configuration": {
+          "allow_generation_cloud": true,
+          "allow_query_cloud": true,
+          "allow_rerank_cloud": true,
+          "answer_model": "deepseek-flash",
+          "answer_profile_hash": "4897e84b68f1b965c7141152b3337993f9d6dc7c17e7fa1019d3a940b9e44cdc",
+          "context": {
+            "counter_identity": "qwen3-embedding-reference:def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+            "input_token_limit": 16000,
+            "max_output_tokens": 1200,
+            "max_reference_tokens": 6000
+          },
+          "embedding_profile_hash": "d1d4b7e6689a0b2d64b5ad8b35b7602c8d51decb4649643d88c89c2b1d0921c3",
+          "expected_actual_model": "deepseek-flash",
+          "experiment": {
+            "factory_sha256": "4c19d369350206f0611a9a56f486a146ec9b1cd52d9b9331ce2e6360e8e7c4c4",
+            "network_cache": "same endpoint/model/dim/purpose/input; authorization rechecked",
+            "raw_documents": "frozen originals; complete current snapshots",
+            "route": "V0+L20V20-union+qwen3-rerank;eq10-fallback",
+            "runner_sha256": "1f3771386a2000cc6e5bcb9a7783803550b093252f2ac8962bf2619aadb7a7d8",
+            "runtime_sha256": "9999601c1714bedf121900b3907decf9af12eca84af67f4dd93850ae9a23cb1f"
+          },
+          "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+          "mode": "hybrid",
+          "prompt_hash": "d5579c85db29d0057d3a8a23372cca95302b78b30b0bc430a0a6e765a57fe942",
+          "rerank_model": "qwen3-rerank",
+          "rerank_policy_allowed": true,
+          "rerank_profile_hash": "ad6a2d6448e39009ff088deec904badc6ed5b76263dbbf74b73b2b2e8b7de6ae"
+        },
+        "context_dropped_chunks": 0,
+        "fixed_readback_questions": 20,
+        "per_question": [
+          {
+            "answerable": true,
+            "case": "H01",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H02",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H03",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H04",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H05",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H06",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H07",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H08",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H09",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H10",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H11",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H12",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": false,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H13",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H14",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H15",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H16",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.5,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.5,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.5
+          },
+          {
+            "answerable": false,
+            "case": "H17",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": null,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": null,
+            "top5_recall": null
+          },
+          {
+            "answerable": false,
+            "case": "H18",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": null,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": null,
+            "top5_recall": null
+          },
+          {
+            "answerable": false,
+            "case": "H19",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": false,
+            "case": "H20",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "failed_validation",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          }
+        ],
+        "summary": {
+          "answerable_count": 16,
+          "by_category": {
+            "insufficient_evidence": {
+              "answerable_count": 0,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "context_recall": null,
+              "failed_count": 0,
+              "insufficient_count": 4,
+              "insufficient_handling": {
+                "pending": 1,
+                "rate": 1.0,
+                "reviewed": 3,
+                "successes": 3,
+                "wilson95": [
+                  0.4385029682449546,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "pending_semantic_review",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 3
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "top5_recall": null
+            },
+            "multi_evidence": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "context_recall": 0.625,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "top5_recall": 0.625
+            },
+            "precise_condition": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 4,
+                "successes": 3,
+                "wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ]
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "context_recall": 1.0,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "top5_recall": 1.0
+            },
+            "synonym_cross_language": {
+              "answerable_count": 8,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "completed_count": 8,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "context_recall": 0.75,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 8,
+                "successes": 8,
+                "wilson95": [
+                  0.6755924351161198,
+                  1.0
+                ]
+              },
+              "requested_count": 8,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 8
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "top5_recall": 0.75
+            }
+          },
+          "by_scope_id": {
+            "client_courses": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "completed_count": 5,
+              "context_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "context_recall": 1.0,
+              "failed_count": 0,
+              "insufficient_count": 1,
+              "insufficient_handling": {
+                "pending": 1,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "pending_semantic_review",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 5,
+                "successes": 5,
+                "wilson95": [
+                  0.5655175352168251,
+                  1.0
+                ]
+              },
+              "requested_count": 5,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "top5_recall": 1.0
+            },
+            "owner_all": {
+              "answerable_count": 8,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.625,
+                "reviewed": 8,
+                "successes": 5,
+                "wilson95": [
+                  0.30574239460262737,
+                  0.8631557141764026
+                ]
+              },
+              "completed_count": 10,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "context_recall": 0.8125,
+              "failed_count": 0,
+              "insufficient_count": 2,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 2,
+                "successes": 2,
+                "wilson95": [
+                  0.34238022750665303,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 10,
+                "successes": 10,
+                "wilson95": [
+                  0.7224672001371107,
+                  0.9999999999999999
+                ]
+              },
+              "requested_count": 10,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 10
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "top5_recall": 0.8125
+            },
+            "owner_courses": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "completed_count": 5,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "context_recall": 0.5,
+              "failed_count": 0,
+              "insufficient_count": 1,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 1,
+                "successes": 1,
+                "wilson95": [
+                  0.20654931437723745,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 5,
+                "successes": 5,
+                "wilson95": [
+                  0.5655175352168251,
+                  1.0
+                ]
+              },
+              "requested_count": 5,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 5
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "top5_recall": 0.5
+            }
+          },
+          "complete": true,
+          "complete_correct": {
+            "pending": 0,
+            "rate": 0.6875,
+            "reviewed": 16,
+            "successes": 11,
+            "wilson95": [
+              0.44404355834740666,
+              0.8583535614521796
+            ]
+          },
+          "completed_count": 20,
+          "context_complete": {
+            "pending": 0,
+            "rate": 0.75,
+            "reviewed": 16,
+            "successes": 12,
+            "wilson95": [
+              0.5050168346449122,
+              0.8981793250878696
+            ]
+          },
+          "context_recall": 0.78125,
+          "failed_count": 0,
+          "insufficient_count": 4,
+          "insufficient_handling": {
+            "pending": 1,
+            "rate": 1.0,
+            "reviewed": 3,
+            "successes": 3,
+            "wilson95": [
+              0.4385029682449546,
+              1.0
+            ]
+          },
+          "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+          "paired": {
+            "complete_correct": {
+              "improved": 1,
+              "pending": 0,
+              "regressed": 0,
+              "tied": 15
+            },
+            "context_recall": {
+              "improved": 2,
+              "pending": 0,
+              "regressed": 1,
+              "tied": 13
+            },
+            "top5_recall": {
+              "improved": 2,
+              "pending": 0,
+              "regressed": 1,
+              "tied": 13
+            }
+          },
+          "quality_status": "pending_semantic_review",
+          "readback": {
+            "pending": 0,
+            "rate": 1.0,
+            "reviewed": 20,
+            "successes": 20,
+            "wilson95": [
+              0.8388748419471806,
+              1.0
+            ]
+          },
+          "requested_count": 20,
+          "semantic_review_kinds": {
+            "human": 0,
+            "independent_ai": 19
+          },
+          "top5_complete": {
+            "pending": 0,
+            "rate": 0.75,
+            "reviewed": 16,
+            "successes": 12,
+            "wilson95": [
+              0.5050168346449122,
+              0.8981793250878696
+            ]
+          },
+          "top5_recall": 0.78125
+        },
+        "timing": {
+          "generation_seconds": {
+            "count": 20,
+            "max_seconds": 1.6909466999932192,
+            "min_seconds": 0.6593411999929231,
+            "observed_p95_seconds": 1.6707610999874305,
+            "p50_seconds": 1.2483911999879638
+          },
+          "read_context_seconds": {
+            "count": 20,
+            "max_seconds": 0.501013500004774,
+            "min_seconds": 0.18863640000927262,
+            "observed_p95_seconds": 0.37347209997824393,
+            "p50_seconds": 0.279206899998826
+          },
+          "rerank_provider_only": {
+            "count": 20,
+            "max_seconds": 0.9799427000107244,
+            "min_seconds": 0.35643030001665466,
+            "observed_p95_seconds": 0.9245414000179153,
+            "p50_seconds": 0.40920555000775494
+          },
+          "retrieval_and_context": {
+            "count": 20,
+            "max_seconds": 3.5162986000068486,
+            "min_seconds": 2.005653500003973,
+            "observed_p95_seconds": 3.328136700001778,
+            "p50_seconds": 2.81385250002495
+          },
+          "search_seconds": {
+            "count": 20,
+            "max_seconds": 3.0720116999873426,
+            "min_seconds": 1.8170170999947004,
+            "observed_p95_seconds": 3.042810799990548,
+            "p50_seconds": 2.567986500012921
+          },
+          "total_seconds": {
+            "count": 20,
+            "max_seconds": 6.770904699980747,
+            "min_seconds": 3.9493804999801796,
+            "observed_p95_seconds": 6.23414870002307,
+            "p50_seconds": 5.266430850009783
+          }
+        }
+      },
+      "vector": {
+        "auxiliary_claim_support": {
+          "human_reviewed_questions": 0,
+          "note": "Same-model auxiliary judgments; does not validate evidence_gaps or all narrative text and does not establish human-verified faithfulness.",
+          "pending_questions": 1,
+          "rate": 1.0,
+          "reviewed_claims": 53,
+          "reviewed_questions": 19,
+          "supported": 53
+        },
+        "configuration": {
+          "allow_generation_cloud": true,
+          "allow_query_cloud": true,
+          "allow_rerank_cloud": false,
+          "answer_model": "deepseek-flash",
+          "answer_profile_hash": "4897e84b68f1b965c7141152b3337993f9d6dc7c17e7fa1019d3a940b9e44cdc",
+          "context": {
+            "counter_identity": "qwen3-embedding-reference:def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+            "input_token_limit": 16000,
+            "max_output_tokens": 1200,
+            "max_reference_tokens": 6000
+          },
+          "embedding_profile_hash": "d1d4b7e6689a0b2d64b5ad8b35b7602c8d51decb4649643d88c89c2b1d0921c3",
+          "expected_actual_model": "deepseek-flash",
+          "experiment": {
+            "factory_sha256": "4c19d369350206f0611a9a56f486a146ec9b1cd52d9b9331ce2e6360e8e7c4c4",
+            "network_cache": "same endpoint/model/dim/purpose/input; authorization rechecked",
+            "raw_documents": "frozen originals; complete current snapshots",
+            "route": "V0-vector",
+            "runner_sha256": "1f3771386a2000cc6e5bcb9a7783803550b093252f2ac8962bf2619aadb7a7d8",
+            "runtime_sha256": "9999601c1714bedf121900b3907decf9af12eca84af67f4dd93850ae9a23cb1f"
+          },
+          "index_profile_hash": "b6ba75c5ab0a612ec5026da148912ece1ac70e74c1673297f10a028a51dc7461",
+          "mode": "vector",
+          "prompt_hash": "d5579c85db29d0057d3a8a23372cca95302b78b30b0bc430a0a6e765a57fe942",
+          "rerank_model": null,
+          "rerank_policy_allowed": false,
+          "rerank_profile_hash": null
+        },
+        "context_dropped_chunks": 0,
+        "fixed_readback_questions": 20,
+        "per_question": [
+          {
+            "answerable": true,
+            "case": "H01",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H02",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H03",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": true,
+            "case": "H04",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H05",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H06",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H07",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H08",
+            "category": "synonym_cross_language",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H09",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H10",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H11",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H12",
+            "category": "precise_condition",
+            "complete_correct_auxiliary": false,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H13",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H14",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": true,
+            "context_recall": 1.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": true,
+            "top5_recall": 1.0
+          },
+          {
+            "answerable": true,
+            "case": "H15",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.5,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 1.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.5
+          },
+          {
+            "answerable": true,
+            "case": "H16",
+            "category": "multi_evidence",
+            "complete_correct_auxiliary": false,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.5,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": false,
+            "case": "H17",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": null,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": null,
+            "top5_recall": null
+          },
+          {
+            "answerable": false,
+            "case": "H18",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": null,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_all",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": null,
+            "top5_recall": null
+          },
+          {
+            "answerable": false,
+            "case": "H19",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": null,
+            "five_piece_upper_bound_reconstructed_pool": null,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": true,
+            "scope_id": "owner_courses",
+            "semantic_status": "reviewed",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          },
+          {
+            "answerable": false,
+            "case": "H20",
+            "category": "insufficient_evidence",
+            "complete_correct_auxiliary": null,
+            "context_recall": 0.0,
+            "five_piece_upper_bound_all_chunks": 1.0,
+            "five_piece_upper_bound_reconstructed_pool": 0.0,
+            "fixed_readback": true,
+            "insufficient_correct_auxiliary": null,
+            "scope_id": "client_courses",
+            "semantic_status": "failed_validation",
+            "top5_all_evidence": false,
+            "top5_recall": 0.0
+          }
+        ],
+        "summary": {
+          "answerable_count": 16,
+          "by_category": {
+            "insufficient_evidence": {
+              "answerable_count": 0,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "context_recall": null,
+              "failed_count": 0,
+              "insufficient_count": 4,
+              "insufficient_handling": {
+                "pending": 1,
+                "rate": 1.0,
+                "reviewed": 3,
+                "successes": 3,
+                "wilson95": [
+                  0.4385029682449546,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "pending_semantic_review",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 3
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "top5_recall": null
+            },
+            "multi_evidence": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "context_recall": 0.625,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "top5_recall": 0.625
+            },
+            "precise_condition": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 4,
+                "successes": 3,
+                "wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ]
+              },
+              "completed_count": 4,
+              "context_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "context_recall": 1.0,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "requested_count": 4,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 4,
+                "successes": 4,
+                "wilson95": [
+                  0.5101091635454027,
+                  1.0
+                ]
+              },
+              "top5_recall": 1.0
+            },
+            "synonym_cross_language": {
+              "answerable_count": 8,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.625,
+                "reviewed": 8,
+                "successes": 5,
+                "wilson95": [
+                  0.30574239460262737,
+                  0.8631557141764026
+                ]
+              },
+              "completed_count": 8,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.625,
+                "reviewed": 8,
+                "successes": 5,
+                "wilson95": [
+                  0.30574239460262737,
+                  0.8631557141764026
+                ]
+              },
+              "context_recall": 0.625,
+              "failed_count": 0,
+              "insufficient_count": 0,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 8,
+                "successes": 8,
+                "wilson95": [
+                  0.6755924351161198,
+                  1.0
+                ]
+              },
+              "requested_count": 8,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 8
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.625,
+                "reviewed": 8,
+                "successes": 5,
+                "wilson95": [
+                  0.30574239460262737,
+                  0.8631557141764026
+                ]
+              },
+              "top5_recall": 0.625
+            }
+          },
+          "by_scope_id": {
+            "client_courses": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 4,
+                "successes": 3,
+                "wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ]
+              },
+              "completed_count": 5,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 4,
+                "successes": 3,
+                "wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ]
+              },
+              "context_recall": 0.75,
+              "failed_count": 0,
+              "insufficient_count": 1,
+              "insufficient_handling": {
+                "pending": 1,
+                "rate": null,
+                "reviewed": 0,
+                "successes": 0,
+                "wilson95": null
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "pending_semantic_review",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 5,
+                "successes": 5,
+                "wilson95": [
+                  0.5655175352168251,
+                  1.0
+                ]
+              },
+              "requested_count": 5,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 4
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 4,
+                "successes": 3,
+                "wilson95": [
+                  0.30064184258240184,
+                  0.9544127391902995
+                ]
+              },
+              "top5_recall": 0.75
+            },
+            "owner_all": {
+              "answerable_count": 8,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.625,
+                "reviewed": 8,
+                "successes": 5,
+                "wilson95": [
+                  0.30574239460262737,
+                  0.8631557141764026
+                ]
+              },
+              "completed_count": 10,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "context_recall": 0.8125,
+              "failed_count": 0,
+              "insufficient_count": 2,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 2,
+                "successes": 2,
+                "wilson95": [
+                  0.34238022750665303,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 10,
+                "successes": 10,
+                "wilson95": [
+                  0.7224672001371107,
+                  0.9999999999999999
+                ]
+              },
+              "requested_count": 10,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 10
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.75,
+                "reviewed": 8,
+                "successes": 6,
+                "wilson95": [
+                  0.40927543031016883,
+                  0.9285207872478909
+                ]
+              },
+              "top5_recall": 0.8125
+            },
+            "owner_courses": {
+              "answerable_count": 4,
+              "complete": true,
+              "complete_correct": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "completed_count": 5,
+              "context_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "context_recall": 0.5,
+              "failed_count": 0,
+              "insufficient_count": 1,
+              "insufficient_handling": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 1,
+                "successes": 1,
+                "wilson95": [
+                  0.20654931437723745,
+                  1.0
+                ]
+              },
+              "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+              "quality_status": "model_assisted_only",
+              "readback": {
+                "pending": 0,
+                "rate": 1.0,
+                "reviewed": 5,
+                "successes": 5,
+                "wilson95": [
+                  0.5655175352168251,
+                  1.0
+                ]
+              },
+              "requested_count": 5,
+              "semantic_review_kinds": {
+                "human": 0,
+                "independent_ai": 5
+              },
+              "top5_complete": {
+                "pending": 0,
+                "rate": 0.5,
+                "reviewed": 4,
+                "successes": 2,
+                "wilson95": [
+                  0.15003898915214947,
+                  0.8499610108478506
+                ]
+              },
+              "top5_recall": 0.5
+            }
+          },
+          "complete": true,
+          "complete_correct": {
+            "pending": 0,
+            "rate": 0.625,
+            "reviewed": 16,
+            "successes": 10,
+            "wilson95": [
+              0.38641040545502714,
+              0.8151876744113636
+            ]
+          },
+          "completed_count": 20,
+          "context_complete": {
+            "pending": 0,
+            "rate": 0.6875,
+            "reviewed": 16,
+            "successes": 11,
+            "wilson95": [
+              0.44404355834740666,
+              0.8583535614521796
+            ]
+          },
+          "context_recall": 0.71875,
+          "failed_count": 0,
+          "insufficient_count": 4,
+          "insufficient_handling": {
+            "pending": 1,
+            "rate": 1.0,
+            "reviewed": 3,
+            "successes": 3,
+            "wilson95": [
+              0.4385029682449546,
+              1.0
+            ]
+          },
+          "interval_note": "Wilson applies only to binary question outcomes; purposive correlated samples do not establish population guarantees.",
+          "quality_status": "pending_semantic_review",
+          "readback": {
+            "pending": 0,
+            "rate": 1.0,
+            "reviewed": 20,
+            "successes": 20,
+            "wilson95": [
+              0.8388748419471806,
+              1.0
+            ]
+          },
+          "requested_count": 20,
+          "semantic_review_kinds": {
+            "human": 0,
+            "independent_ai": 19
+          },
+          "top5_complete": {
+            "pending": 0,
+            "rate": 0.6875,
+            "reviewed": 16,
+            "successes": 11,
+            "wilson95": [
+              0.44404355834740666,
+              0.8583535614521796
+            ]
+          },
+          "top5_recall": 0.71875
+        },
+        "timing": {
+          "generation_seconds": {
+            "count": 20,
+            "max_seconds": 2.156087600014871,
+            "min_seconds": 0.6932222000032198,
+            "observed_p95_seconds": 1.9835361000150442,
+            "p50_seconds": 1.2529883499955758
+          },
+          "read_context_seconds": {
+            "count": 20,
+            "max_seconds": 0.07038950000423938,
+            "min_seconds": 0.041574800008675084,
+            "observed_p95_seconds": 0.06963919999543577,
+            "p50_seconds": 0.04832300000998657
+          },
+          "retrieval_and_context": {
+            "count": 20,
+            "max_seconds": 1.835635600000387,
+            "min_seconds": 1.305868500028737,
+            "observed_p95_seconds": 1.8007443000096828,
+            "p50_seconds": 1.4037241999903927
+          },
+          "search_seconds": {
+            "count": 20,
+            "max_seconds": 1.792093299998669,
+            "min_seconds": 1.2579663000069559,
+            "observed_p95_seconds": 1.7553349999943748,
+            "p50_seconds": 1.337561199994525
+          },
+          "total_seconds": {
+            "count": 20,
+            "max_seconds": 3.660784400010016,
+            "min_seconds": 2.263756700005615,
+            "observed_p95_seconds": 3.517379400000209,
+            "p50_seconds": 2.8360461499833036
+          }
+        }
+      }
+    },
+    "local_default_v2_lexical": {
+      "all_evidence_rate": 0.1875,
+      "answerable_count": 16,
+      "chunk_count": 1062,
+      "hit_at_5": 0.25,
+      "kind": "retrieval/readback only; no generation",
+      "latency_ms": {
+        "max": 504.4093000178691,
+        "median": 57.2392000030959,
+        "min": 50.24269997375086
+      },
+      "mrr_at_5": 0.16666666666666666,
+      "no_answer_candidates": [
+        {
+          "id": "holdout-17",
+          "returned_count": 5
+        },
+        {
+          "id": "holdout-18",
+          "returned_count": 5
+        },
+        {
+          "id": "holdout-19",
+          "returned_count": 5
+        },
+        {
+          "id": "holdout-20",
+          "returned_count": 5
+        }
+      ],
+      "question_count": 20,
+      "recall_at_5": 0.21875,
+      "zero_provider_calls": true
+    },
+    "reconstruction_note": "Post-score deterministic reconstruction from frozen source/index and previously cached query vectors; not the originally serialized live whole-pool trace, not used for tuning.",
+    "zero_new_api_for_pool_diagnosis": true
+  },
+  "limitations": [
+    "AI-generated labels and same-model scoring are not human gold or independent model validation.",
+    "One of four insufficient-question auxiliary judgments failed validation; leave pending, not a pass.",
+    "All existing sources remain full; public/private and structured/default slicing comparisons are labeled, never pooled as controlled algorithm gains.",
+    "Core evidence_gaps contained outside-context terminology; claim support does not imply every narrative token is grounded.",
+    "Observed P95 on 20 requests is not stable service tail latency. Candidate reused all query vectors; baseline requested 20 new query vectors.",
+    "Historical 189 document vectors reused; current budgets exclude their historical creation cost.",
+    "No guarantee of Recall@5 85% or industrial generalization; no graph/Agent/Web quality claim."
+  ],
+  "schema": "noodlekb-rag-optimization-final-v1",
+  "scope": "Optimization 1/2 and G2 bounded shared-QA round 4; no Web, Agent loop, note generation or graph implemented.",
+  "visibility": "Private course corpus: aggregate and anonymous per-case statistics only; cannot fully reproduce private results from public checkout."
+}
