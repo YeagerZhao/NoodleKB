@@ -35,8 +35,19 @@ class Settings:
     rerank_endpoint: str = field(default="", repr=False)
     rerank_model: str = "qwen3-rerank"
     rerank_allow_cloud: bool = False
+    translation_api_key: str = field(default="", repr=False)
+    translation_base_url: str = field(default="", repr=False)
+    translation_model: str = ""
+    translation_provider_id: str = "openai-compatible"
+    translation_allow_cloud: bool = False
 
     def __post_init__(self) -> None:
+        if bool(self.translation_api_key) != bool(self.translation_base_url):
+            raise ValueError("Translation key and endpoint must be configured together")
+        if self.translation_api_key:
+            from .query_translation import TranslationConfig
+            TranslationConfig(self.translation_api_key, self.translation_base_url, self.translation_model,
+                              provider_id=self.translation_provider_id)
         if bool(self.rerank_api_key) != bool(self.rerank_endpoint):
             raise ValueError("Rerank key and endpoint must be configured together")
         if self.rerank_api_key:
@@ -103,4 +114,9 @@ class Settings:
             rerank_endpoint=os.environ.get("RERANK_ENDPOINT", "").strip(),
             rerank_model=os.environ.get("RERANK_MODEL", "qwen3-rerank").strip(),
             rerank_allow_cloud=os.environ.get("NOODLE_RERANK_ALLOW_CLOUD", "false").casefold() == "true",
+            translation_api_key=os.environ.get("QUERY_TRANSLATION_API_KEY", "").strip(),
+            translation_base_url=os.environ.get("QUERY_TRANSLATION_BASE_URL", "").strip(),
+            translation_model=os.environ.get("QUERY_TRANSLATION_MODEL", "").strip(),
+            translation_provider_id=os.environ.get("QUERY_TRANSLATION_PROVIDER_ID", "openai-compatible").strip(),
+            translation_allow_cloud=os.environ.get("NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD", "false").casefold() == "true",
         )

@@ -42,9 +42,15 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         ctx: Context, query: str, prefix: str | None = None,
         kind: str | None = None, top_k: int = 5,
         mode: str | None = None, allow_cloud: bool = False, allow_rerank_cloud: bool = False,
+        preset: Literal["fast", "enhanced"] | None = None,
     ) -> dict:
         """Search current authorized text using lexical, vector, or hybrid mode.
 
+        preset=fast uses only the original query vector; enhanced translates this
+        query, uses bilingual BM25 and merged vectors, then weighted RRF and rerank.
+        Presets cannot be combined with mode and return at most five matches.
+        Translation has its own local policy; query and rerank egress remain explicit.
+        A mandatory preset failure stops this call instead of returning partial hits.
         Vector/hybrid require local query egress policy plus allow_cloud=True,
         and send only this query text to the configured embedding provider.
         Reranking separately requires local policy and allow_rerank_cloud=True;
@@ -54,7 +60,7 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         """
         return await call_service(ctx, app.state.service.search, query=query,
                                   prefix=prefix, kind=kind, top_k=top_k, mode=mode, allow_cloud=allow_cloud,
-                                  allow_rerank_cloud=allow_rerank_cloud)
+                                  allow_rerank_cloud=allow_rerank_cloud, preset=preset)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
     async def ask_knowledge(
@@ -62,9 +68,11 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         kind: str | None = None, top_k: int = 5, mode: str | None = None,
         allow_query_cloud: bool = False, allow_generation_cloud: bool = False,
         allow_rerank_cloud: bool = False, expansion: Literal["none", "adjacent"] = "none",
+        preset: Literal["fast", "enhanced"] | None = None,
     ) -> dict:
         """Answer using one authorized search, fixed reads, and at most one generation.
 
+        preset optionally selects the same fast/enhanced retrieval as search.
         Generation sends the question and actual context to the configured answer
         provider and requires local policy plus allow_generation_cloud=True.
         Query embedding separately requires allow_query_cloud=True plus its local
@@ -76,16 +84,18 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
                                   prefix=prefix, kind=kind, top_k=top_k, mode=mode,
                                   allow_query_cloud=allow_query_cloud,
                                   allow_generation_cloud=allow_generation_cloud,
-                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)
+                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, preset=preset)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
     async def retrieve_context(
         ctx: Context, query: str, prefix: str | None = None, kind: str | None = None,
         top_k: int = 5, mode: str | None = None, allow_query_cloud: bool = False,
         allow_rerank_cloud: bool = False, expansion: Literal["none", "adjacent"] = "none",
+        preset: Literal["fast", "enhanced"] | None = None,
     ) -> dict:
         """Return one trusted search plus bounded fixed-source context, without generation.
 
+        preset optionally selects the same fast/enhanced retrieval as search.
         adjacent optionally adds one complete neighbor per side within a saved
         heading occurrence (and one PDF page). Query embedding and reranking
         keep separate local and per-call egress permissions. Original matches
@@ -94,7 +104,7 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         return await call_service(ctx, app.state.service.retrieve_context, query=query,
                                   prefix=prefix, kind=kind, top_k=top_k, mode=mode,
                                   allow_query_cloud=allow_query_cloud,
-                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)
+                                  allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, preset=preset)
 
     @mcp.tool(annotations=read_only)
     async def read(

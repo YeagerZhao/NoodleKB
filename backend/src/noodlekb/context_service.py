@@ -28,7 +28,7 @@ def assemble_context(service, search_result, actor, prefix, kind, counter, *, bu
 
 
 def retrieve_context(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNER,
-                     mode=None, allow_query_cloud=False, allow_rerank_cloud=False, expansion="none"):
+                     mode=None, allow_query_cloud=False, allow_rerank_cloud=False, expansion="none", preset=None):
     service._require_running()
     validate_expansion(expansion)
     if any(type(value) is not bool for value in (allow_query_cloud, allow_rerank_cloud)):
@@ -38,7 +38,7 @@ def retrieve_context(service, query, prefix=None, kind=None, top_k=5, *, actor=O
     prefix = normalize_prefix(prefix)
     started = perf_counter()
     found = service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode,
-                           allow_cloud=allow_query_cloud, allow_rerank_cloud=allow_rerank_cloud)
+                           allow_cloud=allow_query_cloud, allow_rerank_cloud=allow_rerank_cloud, preset=preset)
     search_seconds = perf_counter()-started
     context = assemble_context(service, found, actor, prefix, kind, context_counter(service), expansion=expansion)
     return {"query": query, "retrieval": found, "context": context,

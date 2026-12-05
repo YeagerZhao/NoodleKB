@@ -42,7 +42,7 @@ def check_unlinked_path(root: Path, relative: Path):
 
 
 class FileService:
-    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path, *, index_profile=None, embedding_client=None, allow_query_cloud=False, default_search_mode="lexical", answer_client=None, allow_generation_cloud=False, rerank_client=None, allow_rerank_cloud=False):
+    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path, *, index_profile=None, embedding_client=None, allow_query_cloud=False, default_search_mode="lexical", answer_client=None, allow_generation_cloud=False, rerank_client=None, allow_rerank_cloud=False, translation_client=None, allow_translation_cloud=False):
         if engine.dialect.name != "postgresql":
             raise ValueError("G1 requires PostgreSQL")
         self.engine = engine
@@ -66,6 +66,9 @@ class FileService:
         self.allow_rerank_cloud = allow_rerank_cloud
         self.rerank_before_send = None
         self.rerank_token_counter = None
+        self.translation_client = translation_client
+        self.allow_translation_cloud = allow_translation_cloud
+        self.translation_before_send = None
         self._guard = None
         self._write_lock = threading.Lock()
 
@@ -464,22 +467,22 @@ class FileService:
         from .vector_index import index_embeddings
         return index_embeddings(self, prefix=prefix, allow_cloud=allow_cloud, actor=actor)
 
-    def search(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False):
+    def search(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False, preset=None):
         """HTTP and MCP share the same filtered lexical retrieval implementation."""
         from .retrieval import search
         return search(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud,
-                      allow_rerank_cloud=allow_rerank_cloud)
+                      allow_rerank_cloud=allow_rerank_cloud, preset=preset)
 
     def ask_knowledge(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER,
-                      mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None):
+                      mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None, preset=None):
         from .qa import ask_knowledge
         return ask_knowledge(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor,
                              mode=mode, allow_query_cloud=allow_query_cloud,
-                             allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, progress=progress)
+                             allow_generation_cloud=allow_generation_cloud, allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, progress=progress, preset=preset)
 
     def retrieve_context(self, query, prefix=None, kind=None, top_k=5, *, actor=OWNER, mode=None,
-                         allow_query_cloud=False, allow_rerank_cloud=False, expansion="none"):
+                         allow_query_cloud=False, allow_rerank_cloud=False, expansion="none", preset=None):
         from .context_service import retrieve_context
         return retrieve_context(self, query, prefix=prefix, kind=kind, top_k=top_k, actor=actor,
                                 mode=mode, allow_query_cloud=allow_query_cloud,
-                                allow_rerank_cloud=allow_rerank_cloud, expansion=expansion)
+                                allow_rerank_cloud=allow_rerank_cloud, expansion=expansion, preset=preset)

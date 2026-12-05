@@ -16,9 +16,10 @@ from .retrieval import _current_conditions, _joined_query, _read_args, _fragment
 
 class SearchResult(dict):
     """Internal state is an attribute, never serialized as candidate-pool content."""
-    def __init__(self, values, rerank_state):
+    def __init__(self, values, rerank_state, preset_state=None):
         super().__init__(values)
         self.rerank_state = rerank_state
+        self.preset_state = preset_state
 
 
 @dataclass(frozen=True)
@@ -98,9 +99,9 @@ def _check(service, state, actor, prefix, kind):
         raise KnowledgeError("RERANK_EVIDENCE_CHANGED", "重排候选的权限、正文或版本已变化。", 409)
 
 
-def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info):
+def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info, *, weights=(1.0, 1.0), strict=False):
     validate_request(service, "hybrid", True)
-    pool = rrf_merge(lexical, vectors, k=10, limit=20)
+    pool = rrf_merge(lexical, vectors, k=10, limit=20, weights=weights)
     snapshot = _snapshot(service, pool, actor, prefix, kind)
     by_id = {row["chunk_id"]: row for row in snapshot}
     if len(by_id) != len(pool):
@@ -144,6 +145,8 @@ def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vec
         _check(service, state, actor, prefix, kind)
         if error.code == "rerank_not_authorized":
             raise KnowledgeError("RERANK_NOT_AUTHORIZED", "本次重排外发被拒绝。", 403) from None
+        if strict:
+            raise KnowledgeError(error.code.upper(), "所选增强档重排失败，请稍后重试。", 503) from None
         ranked_pool = [c | {"score": c["rrf_score"]} for c in pool]
         info.update(degraded_reason=error.code.upper(), elapsed_seconds=perf_counter()-started)
     return ranked_pool, info, state

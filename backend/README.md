@@ -1,4 +1,4 @@
-# NoodleKB 后端：资料接入、受限回读与三路检索
+# NoodleKB 后端：资料接入、受限回读与两档检索
 
 Markdown 支持历史版本和解析视图回读。单份 PDF 可登记为持久任务，待授权后交由 MinerU 解析，结果支持按物理页回读。真实服务验收和当前环境限制见 [评测与验证范围](../evals/README.md)。
 
@@ -107,7 +107,7 @@ uv run --locked --env-file ../.env --env-file ../.env.local uvicorn noodlekb.api
 uv run --locked --env-file ../.env pytest
 ~~~
 
-数据库集成测试需要 NOODLE_TEST_DATABASE_URL，指向允许创建临时测试结构的开发或测试库，不能指向正式用户库。未配置时会跳过这些测试；“跳过”不等于通过。本轮实际跑了哪些检查、是否通过，查看本轮 REPORT，本文不预写成绩。
+数据库集成测试需要 NOODLE_TEST_DATABASE_URL，指向独立且允许创建临时测试结构的本机测试库，数据库名须含独立 test 名称段，例如 noodlekb_test；不能使用日常开发资料库或正式用户库。未配置时会跳过这些测试；“跳过”不等于通过。本轮实际跑了哪些检查、是否通过，查看本轮 REPORT，本文不预写成绩。
 
 资料默认 PRIVATE；本人可管理，独立客户端只能读取获授权的修订和解析视图。本地 HTTP 端口监听 127.0.0.1。
 
@@ -142,7 +142,7 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 
 ## G2 第二轮：建立词法索引并搜索
 
-已实现固定位置切片与PostgreSQL词法搜索。资料同步/解析成功后，由本人显式调用建索引；搜索不会自动建立索引，词法模式不调用模型。依赖新增锁定的jieba0.42.1用于本地中文分词，排序为ts_rank_cd，不是BM25。
+已实现固定位置切片与 PostgreSQL 词法索引。资料同步/解析成功后，由本人显式调用建索引；搜索不会自动建立索引，词法模式不调用模型。中文使用锁定的 jieba 0.42.1 搜索模式、HMM=False，文档和问题采用同一套规范化规则。第五轮已把默认排序改为 BM25：PG 提供词项与匹配范围，服务按完整授权资料池计算真实词频、片长和词项稀有程度，使用 k1=1.2、b=0.75 和 Lucene IDF；分数并列沿路径、片段序号和ID确定顺序。旧 ts_rank_cd 只用于历史离线对照，原 mode 和过滤参数保留，排名和分数可以变化。
 
 | 入口 | 使用方式 |
 | --- | --- |
@@ -174,16 +174,38 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [评测与验证范围](../evals/README.md)。
 
 
-## 已选定、待接入的快速与增强档
+## G2 第五轮：快速与增强档
 
-这是后续实现契约，下面的现有请求示例仍使用已实现的 `mode`；当前没有 `preset` 参数，不能直接照目标预设调用。
+两个预设已经接入HTTP/MCP和共享证据服务，G2第五轮工程验收通过。独立测试库迁移到0006后，导入24份资料的1779条既有缓存向量，核对3份课程PDF第2页固定回读；未重新发送文档做向量化。3对真实快/增强查询成功，真实Codex宿主（codex-cli 0.173.0-alpha.4.1）通过app-server完成14次工具调用：list一次、两档search各一次、10条固定引用read、一次无权读取拒绝，宿主模型对话轮次为0。本轮没有真实回答生成或MinerU调用。冻结输入回放、费用与尚未人工复核的质量边界见 [评测说明](../evals/README.md)。
 
-| 目标档位 | 实际计划路径 |
+| 调用档位 | 固定执行路径 |
 | --- | --- |
 | 快速 | 原query编码一次，纯向量取Top5，不翻译、不做BM25/RRF/重排 |
 | 增强 | 原query及另一语言译文；双语BM25 L20＋两语分别编码后单位化合并的一次V20；RRF k10、词法:向量2:3取20；原query调用qwen3-rerank取Top5 |
 
-正式接入将让 search/retrieve_context 和阶段性 ask 使用同一预设，并返回实际执行与失败信息；现有底层mode用于兼容和对照。两个预设不改变目录、客户端权限或固定修订/解析视图回读。缺配置或外发未获准时不伪装成所选档位完成；仍可显式选本地词法退路。查询翻译/编码与候选正文重排沿用各自内容的外发边界，不因选择增强就默认获得所有许可。模板、索引与配置本轮未改，设计与当前代码分开。
+HTTP `GET /v1/search` 把以下字段放在查询参数，MCP `search` 使用同样字段：
+
+~~~json
+{"query":"示例中的两个条件是什么？","preset":"fast","top_k":5,"allow_cloud":true}
+~~~
+
+增强档把 `preset` 改为 `enhanced`，另传 `allow_rerank_cloud=true`。`POST /v1/retrieve-context`、`POST /v1/ask-knowledge`（含 SSE）和对应 MCP 工具使用同一预设，但查询外发字段名为 `allow_query_cloud`；ask 的生成仍另须 `allow_generation_cloud`。选择增强不会自动取得任何外发许可。
+
+预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`top_k=1` 仅缩短最终输出，增强内部仍召回 L20/V20 并重排融合前20条。未提供 preset 时，search 原有1～20范围、mode选择及省略mode时的明确降级规则保留；context/ask 仍限1～5。fast 即使传了重排许可，也不执行翻译、BM25、RRF 或重排。
+
+增强另需配置独立的查询翻译服务：
+
+| 配置 | 作用 |
+| --- | --- |
+| QUERY_TRANSLATION_API_KEY / QUERY_TRANSLATION_BASE_URL | 凭证及 HTTPS OpenAI 兼容根地址；服务追加 `/chat/completions` |
+| QUERY_TRANSLATION_MODEL / QUERY_TRANSLATION_PROVIDER_ID | 明确模型和提供方；deepseek 会关闭 thinking |
+| NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD | 本机查询翻译政策，默认 false；同时核对本次查询外发许可 |
+
+翻译只发送原问题，不发送资料正文，也不请求答案、补充定义或动态选权；中文译为英文、英文反向译为中文。只接受一次有界的结构化译文，无自动修复或重试。它不借用回答生成许可，也不因生成许可为 true 而开放。原问题和译文优先同批向量编码，文档向量共用，向量查询仅执行一次。候选正文重排另外核对 `NOODLE_RERANK_ALLOW_CLOUD` 与本次重排许可。
+
+两个档位共用现有目录、授权和固定修订/解析视图回读。响应增加 `requested_preset`、`actual_preset`、`preset_completed`、`search_profile_hash` 和各阶段状态；这些表示本次链路，不保证全库索引覆盖完整。必经步骤失败在共享 search 中抛出错误，context/ask 同步停止，生成次数为零；增强不会把未重排结果当成功档位交付。无当前获准资料可成功返回空列表；有合法资料但完全没有兼容向量时返回 `VECTOR_INDEX_NOT_READY`。部分向量覆盖可返回已核验结果，同时给出 `vector.status=partial`，不能据此判断全库无答案。旧无 preset 的显式 hybrid 重排降级仍按下节说明保留。
+
+模板仍用 `v2 + lexical`、云默认关闭。900/135 与 v4/1024 是已选并评测的配置；按下节自行准备 tokenizer、切片和文档向量后再查询，不在 search 中暗中建索引。切片配置未变且输入兼容时复用已有向量，无需为增强档再建一份。
 
 ## G2 第三轮：向量与 RRF 检索
 
@@ -196,7 +218,7 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 两类外发分别授权：
 
 - 建文档向量：本人调用 `POST /v1/index/embeddings`，明确传 `allow_cloud=true`；仅覆盖本次固定资料和配置。PDF 的解析许可不替代这次许可。
-- 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，每次 HTTP/MCP 搜索再传 `allow_cloud=true`。这只允许发送本次搜索句，不重新发送原文。
+- 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，每次 HTTP/MCP 搜索再传 `allow_cloud=true`。这只允许发送本次搜索句（增强档还包含译文），不重新发送原文。
 
 请求沿用用户已有系统代理和证书配置，保留 TLS 校验，禁止重定向；每批最多10条输入，连接及读写等待分别设为30秒，无自动重试；这不是整批总耗时保证。失败需本人检查后重新调用，已完整发布且输入与配置未变的文档向量可以复用。
 
@@ -227,23 +249,23 @@ HTTP `GET /v1/search` 和 MCP `search` 都增加 `mode`、`allow_cloud`，其他
 
 ### 显式选择重排
 
-在忽略的本地配置中设置 `RERANK_API_KEY`、`RERANK_ENDPOINT`（获准的完整 HTTPS 原生接口 URL）和 `RERANK_MODEL=qwen3-rerank`。`NOODLE_RERANK_ALLOW_CLOUD` 默认 false；只有本机政策与本次 `allow_rerank_cloud=true` 同时许可，且使用 `mode=hybrid`，才会把问题及当前授权候选正文发送给重排服务。查询向量化、正文生成和重排许可彼此独立。
+在忽略的本地配置中设置 `RERANK_API_KEY`、`RERANK_ENDPOINT`（获准的完整 HTTPS 原生接口 URL）和 `RERANK_MODEL=qwen3-rerank`。`NOODLE_RERANK_ALLOW_CLOUD` 默认 false；只有本机政策与本次 `allow_rerank_cloud=true` 同时许可，且使用旧 `mode=hybrid` 或 `preset=enhanced`，才会把问题及当前授权候选正文发送给重排服务。查询向量化、正文生成和重排许可彼此独立。
 
 HTTP/MCP 搜索可传 `{"query":"示例条件","mode":"hybrid","allow_cloud":true,"allow_rerank_cloud":true,"top_k":5}`。服务先取词法和向量各20片，按片段身份去重，以等权RRF k10排列并截取前20片交给重排，再取最终命中；不会先截成5片。两路各20、重排最多20、默认输出5分别控制不同步骤；RRF的k10是排名公式常数，不是候选数。未选择这条路径时，原 hybrid 等权 k60 保持不变。
 
-重排响应给出 `rerank.requested`、`rerank.actual` 与 `rerank.degraded_reason`。重排预算拒绝、超时或无效响应可明确降级到同一候选池的等权 k10，`actual=false`；这不算实际完成重排。权限、版本或外发政策变化拒绝交付。发送前、响应后和最终交付前复核整个送出候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留 TLS 校验和系统代理、禁止重定向与自动重试。
+重排响应给出 `rerank.requested`、`rerank.actual` 与 `rerank.degraded_reason`。旧无 preset 调用中，重排预算拒绝、超时或无效响应可明确降级到同一候选池的等权 k10，`actual=false`；这不算实际完成重排。增强预设固定重排，遇到这些错误直接失败，不返回可用于后续生成的部分命中。权限、版本或外发政策变化拒绝交付。发送前、响应后和最终交付前复核整个送出候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留 TLS 校验和系统代理、禁止重定向与自动重试。
 
 ### 可选的900-token结构切片
 
 开源模板保留 `NOODLE_CHUNK_MODE=v2`，无需下载 tokenizer。第三轮另实现 `structured-token-v1`：按章节、页内结构组织片段，以900个参考 token、135个重叠 token 起步，并保留原页/块或行号。MinerU V1 JSON 仍提供结构与出处，不强制下载 Markdown 或完整 ZIP。
 
-此模式需要本人下载固定版本的 [Qwen3-Embedding tokenizer.json](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/tokenizer.json)，放入忽略的本地目录，例如仓库根的 `.local/assets/qwen3-embedding-tokenizer.json`。文件 SHA-256 应为 `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`；启动时会校验，代码不会自动下载模型。
+此模式需要本人下载固定版本的 [Qwen3-Embedding tokenizer.json](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/blob/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3/tokenizer.json)，保存在自己选定的本机资产目录，例如 `C:/NoodleKB-assets/qwen3-embedding-tokenizer.json`。该文件不随仓库打包，也不要求存在维护者的 `.local` 目录。文件 SHA-256 应为 `def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a`；启动时会校验，代码不会自动下载模型。
 
 从 backend 启动时，本地配置示例为：
 
 ~~~dotenv
 NOODLE_CHUNK_MODE=structured-token-v1
-NOODLE_TOKENIZER_PATH="../.local/assets/qwen3-embedding-tokenizer.json"
+NOODLE_TOKENIZER_PATH="C:/NoodleKB-assets/qwen3-embedding-tokenizer.json"
 NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a
 ~~~
 
@@ -258,7 +280,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 {"query":"示例中的两个条件是什么？","top_k":5,"mode":"lexical","allow_query_cloud":false,"allow_generation_cloud":true}
 ~~~
 
-先配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`（HTTPS 的 OpenAI 兼容根地址，服务追加 `/chat/completions`）、`ANSWER_MODEL`。`ANSWER_PROVIDER_ID=deepseek` 会显式关闭 thinking；其他服务不额外发送该字段。`NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 默认 false，须本机政策与本次 `allow_generation_cloud` 同时许可，才会把问题及实际上下文发送给回答服务。查询向量化另由 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD` 和本次 `allow_query_cloud` 管理；只允许生成不会自动允许向量外发。问答请求另可显式传 `allow_rerank_cloud=true`，仅在 hybrid 模式及 `NOODLE_RERANK_ALLOW_CLOUD=true` 下启用上述重排；其实际状态保留在 `retrieval.rerank`。
+先配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`（HTTPS 的 OpenAI 兼容根地址，服务追加 `/chat/completions`）、`ANSWER_MODEL`。`ANSWER_PROVIDER_ID=deepseek` 会显式关闭 thinking；其他服务不额外发送该字段。`NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 默认 false，须本机政策与本次 `allow_generation_cloud` 同时许可，才会把问题及实际上下文发送给回答服务。查询向量化另由 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD` 和本次 `allow_query_cloud` 管理；只允许生成不会自动允许向量外发。问答请求另可显式传 `allow_rerank_cloud=true`，在旧 hybrid 模式或 enhanced 预设及 `NOODLE_RERANK_ALLOW_CLOUD=true` 下启用上述重排；其实际状态保留在 `retrieval.rerank`。
 
 `ANSWER_INPUT_TOKEN_LIMIT=16000` 是配置的模型总窗口参考预算，包含提示和输出预留；`ANSWER_MAX_OUTPUT_TOKENS=1200`、`ANSWER_TIMEOUT_SECONDS=45` 可按实际服务设置。上下文另限6000参考tokens，含标题与固定引用标签。结构模式复用已固定的本地参考 tokenizer，v2默认用保守UTF-8字节计数；它们都不是云模型的精确token计费。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
 

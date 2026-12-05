@@ -1,4 +1,6 @@
 """Exact cosine candidates from the same current, authorized chunk projection."""
+import math
+
 from sqlalchemy import Float, func, literal, select
 from sqlalchemy.orm import Session
 
@@ -9,7 +11,26 @@ from .retrieval import _current_conditions, _joined_query
 from .vector_types import PublicVector
 
 
-def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud):
+def merged_query_vector(vectors):
+    """One query vector, or the normalized sum of separately normalized languages."""
+    units = []
+    for vector in vectors:
+        norm = math.hypot(*vector)
+        if not math.isfinite(norm) or norm <= 0:
+            raise KnowledgeError("EMBEDDING_INVALID_VECTOR", "查询向量无法安全归一化。", 503)
+        units.append([v / norm for v in vector])
+    if len(units) == 1:
+        return vectors[0]
+    if len(units) != 2 or len(units[0]) != len(units[1]):
+        raise KnowledgeError("EMBEDDING_INVALID_VECTOR", "查询向量数量或维度无效。", 503)
+    combined = [a + b for a, b in zip(*units)]
+    norm = math.hypot(*combined)
+    if not math.isfinite(norm) or norm < 1e-12:
+        raise KnowledgeError("EMBEDDING_INVALID_VECTOR", "两语查询向量无法安全合并。", 503)
+    return [v / norm for v in combined]
+
+
+def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud, *, translate_query=None):
     client = service.embedding_client
     if client is None:
         raise KnowledgeError("EMBEDDING_NOT_CONFIGURED", "尚未配置向量服务。", 503)
@@ -42,17 +63,21 @@ def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud):
         with Session(service.engine) as session:
             return session.scalar(vector_base.where(*conditions, *complete).limit(1)) is not None
 
+    texts = [query]
+    if translate_query is not None:
+        texts.append(translate_query(still_permitted))
+
     def permit():
         if not still_permitted():
             return False
-        if service.embedding_before_send is not None and service.embedding_before_send("query", [query]) is False:
+        if service.embedding_before_send is not None and service.embedding_before_send("query", texts) is False:
             return False
         # A budget hook may run user code; the final outbound boundary rechecks
         # current policy and client grants after the hook, like document indexing.
         return still_permitted()
 
     try:
-        embedded = client.embed([query], before_send=permit, purpose="query")
+        embedded = client.embed(texts, before_send=permit, purpose="query")
     except EmbeddingError as error:
         status = 403 if error.code == "embedding_not_authorized" else 503
         raise KnowledgeError(error.code.upper(), "查询向量暂不可用。", status) from None
@@ -61,7 +86,7 @@ def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud):
     # The extension lives in public; test schemas intentionally do not add public
     # to search_path. Explicit type/operator qualification preserves that boundary.
     distance = ChunkEmbedding.embedding.op("OPERATOR(public.<=>)", return_type=Float)(
-        literal(embedded.vectors[0], type_=PublicVector(1024))).label("distance")
+        literal(merged_query_vector(embedded.vectors), type_=PublicVector(1024))).label("distance")
     with Session(service.engine) as session:
         rows = session.execute(_joined_query(KnowledgeChunk, SourceFile, distance).join(
             ChunkEmbedding, ChunkEmbedding.chunk_id == KnowledgeChunk.chunk_id,
@@ -72,4 +97,7 @@ def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud):
                        "score": 1.0 - float(value)} for chunk, file, value in rows]
     info.update({"usage": embedded.usage, "embedding_seconds": embedded.elapsed_seconds,
                  "query_embedding_requested": True})
+    if translate_query is not None:
+        info["query_variant"] = "unit-mean-bilingual"
+        info["query_input_count"] = 2
     return candidates, info

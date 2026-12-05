@@ -77,7 +77,7 @@ def test_pg_simple_parity_and_scope_with_grants(comparison, database, roots):
         corpus = comparison.load_corpus(service, actor=actor, prefix="course")
         result = comparison.compare_lexical(service, "search sync_markdown search", actor=actor,
                                             prefix="course", corpus=corpus)
-        assert result["pg"] == lexical_candidates(service, "search sync_markdown search", "course", None, 20, actor)
+        assert result["bm25"] == lexical_candidates(service, "search sync_markdown search", "course", None, 20, actor)
         assert {x["file_id"] for x in result["bm25"]} == {allowed["file_id"]}
         assert set(result["matching_chunk_ids"]) == {x["chunk_id"] for x in result["pg"]}
         assert result["corpus"]["document_count"] == 1

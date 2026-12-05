@@ -49,7 +49,7 @@ def _validate(payload, citations):
 
 
 def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNER,
-                  mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None):
+                  mode=None, allow_query_cloud=False, allow_generation_cloud=False, allow_rerank_cloud=False, expansion="none", progress=None, preset=None):
     started = perf_counter()
     service._require_running()
     validate_expansion(expansion)
@@ -69,7 +69,7 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
     notify("searching")
     search_start = perf_counter()
     retrieved = service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor,
-                               mode=mode, allow_cloud=allow_query_cloud, allow_rerank_cloud=allow_rerank_cloud)
+                               mode=mode, allow_cloud=allow_query_cloud, allow_rerank_cloud=allow_rerank_cloud, preset=preset)
     search_seconds = perf_counter() - search_start
     read_start = perf_counter()
     counter = context_counter(service)

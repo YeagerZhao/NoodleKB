@@ -92,22 +92,11 @@ def _fragment_matches(document, locator, text):
 
 
 def lexical_candidates(service, query, prefix, kind, top_k, actor):
-    expression = query_expression(query)
-    if not expression:
-        return []
-    tsquery = func.to_tsquery(SIMPLE_CONFIG, literal(expression))
-    score = func.ts_rank_cd(KnowledgeChunk.lexical, tsquery).label("score")
-    with Session(service.engine) as session:
-        rows = session.execute(_joined_query(KnowledgeChunk, SourceFile, ParsedView, score).where(
-            *_current_conditions(actor, prefix, kind, service.index_profile.hash), KnowledgeChunk.lexical.op("@@")(tsquery),
-        ).order_by(score.desc(), SourceFile.path_key, KnowledgeChunk.ordinal, KnowledgeChunk.chunk_id).limit(top_k)).all()
-        return [{"chunk_id": chunk.chunk_id, "file_id": file.file_id,
-                 "revision_id": chunk.revision_id, "view_id": chunk.view_id,
-                 "text": chunk.text, "locator": chunk.locator, "section_path": chunk.section_path,
-                 "score": float(rank)} for chunk, file, view, rank in rows]
+    from .bm25_retrieval import bm25_candidates
+    return bm25_candidates(service, query, prefix, kind, top_k, actor)
 
 
-def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False):
+def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False, preset=None):
     """No hidden indexing, query expansion, model calls or autonomous retries."""
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
@@ -117,44 +106,55 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
     prefix = normalize_prefix(prefix)
     if kind is not None and kind not in {"MARKDOWN", "PDF"}:
         raise KnowledgeError("INVALID_FILTER", "kind 仅支持 MARKDOWN 或 PDF。", 422)
-    # Preserve the pre-vector contract: an omitted mode without query egress
-    # permission stays local, even after the owner chooses a semantic preference.
-    requested_mode = mode if mode is not None else (service.default_search_mode if allow_cloud else "lexical")
-    if requested_mode not in {"lexical", "vector", "hybrid"}:
-        raise KnowledgeError("INVALID_SEARCH_MODE", "mode仅支持lexical、vector或hybrid。", 422)
     if type(allow_cloud) is not bool:
         raise KnowledgeError("INVALID_PERMISSION", "外发许可必须为布尔值。", 422)
-    from .rerank_retrieval import validate_request, rerank_candidates, SearchResult, verify_rerank_current
-    validate_request(service, requested_mode, allow_rerank_cloud)
-    actual_mode, degraded_reason, vector_info = requested_mode, None, None
-    rerank_info, rerank_state = None, None
-    if requested_mode == "lexical":
-        if not query_expression(query):
-            raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
-        candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
+    preset_state, preset_metadata = None, {}
+    if preset is not None:
+        from .search_presets import validate_preset, preset_candidates
+        validate_preset(preset, mode, top_k)
+        requested_mode = actual_mode = "vector" if preset == "fast" else "hybrid"
+        degraded_reason = None
+        candidates, vector_info, rerank_info, rerank_state, preset_state, preset_metadata = preset_candidates(
+            service, query, prefix, kind, top_k, actor, allow_cloud, allow_rerank_cloud, preset)
     else:
-        from .vector_retrieval import vector_candidates
-        try:
-            vectors, vector_info = vector_candidates(service, query, prefix, kind,
-                                                     top_k if requested_mode == "vector" else 20,
-                                                     actor, allow_cloud)
-            if requested_mode == "vector":
-                candidates = vectors
-            else:
-                from .hybrid import rrf_merge
-                lexical = lexical_candidates(service, query, prefix, kind, 20, actor)
-                if allow_rerank_cloud:
-                    pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
-                    candidates = pool[:top_k]
-                else:
-                    candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
-        except KnowledgeError as error:
-            # Explicit modes and policy/data errors never silently switch algorithms.
-            transient = {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR", "EMBEDDING_PROVIDER_HTTP_ERROR"}
-            if mode is not None or error.code not in transient:
-                raise
-            actual_mode, degraded_reason = "lexical", error.code
+        # Preserve the pre-vector contract: an omitted mode without query egress
+        # permission stays local, even after the owner chooses a semantic preference.
+        requested_mode = mode if mode is not None else (service.default_search_mode if allow_cloud else "lexical")
+        if requested_mode not in {"lexical", "vector", "hybrid"}:
+            raise KnowledgeError("INVALID_SEARCH_MODE", "mode仅支持lexical、vector或hybrid。", 422)
+        if type(allow_cloud) is not bool:
+            raise KnowledgeError("INVALID_PERMISSION", "外发许可必须为布尔值。", 422)
+        from .rerank_retrieval import validate_request, rerank_candidates, SearchResult, verify_rerank_current
+        validate_request(service, requested_mode, allow_rerank_cloud)
+        actual_mode, degraded_reason, vector_info = requested_mode, None, None
+        rerank_info, rerank_state = None, None
+        if requested_mode == "lexical":
+            if not query_expression(query):
+                raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
             candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
+        else:
+            from .vector_retrieval import vector_candidates
+            try:
+                vectors, vector_info = vector_candidates(service, query, prefix, kind,
+                                                         top_k if requested_mode == "vector" else 20,
+                                                         actor, allow_cloud)
+                if requested_mode == "vector":
+                    candidates = vectors
+                else:
+                    from .hybrid import rrf_merge
+                    lexical = lexical_candidates(service, query, prefix, kind, 20, actor)
+                    if allow_rerank_cloud:
+                        pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
+                        candidates = pool[:top_k]
+                    else:
+                        candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
+            except KnowledgeError as error:
+                # Explicit modes and policy/data errors never silently switch algorithms.
+                transient = {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR", "EMBEDDING_PROVIDER_HTTP_ERROR"}
+                if mode is not None or error.code not in transient:
+                    raise
+                actual_mode, degraded_reason = "lexical", error.code
+                candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
     verified = []
     for candidate in candidates:
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], candidate["locator"])
@@ -210,11 +210,14 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
         matches = []
     result = {"query": query, "mode": actual_mode, "index_profile_hash": service.index_profile.hash,
               "requested_mode": requested_mode, "actual_mode": actual_mode,
-              "degraded_reason": degraded_reason, "matches": matches}
+              "degraded_reason": degraded_reason, "matches": matches, **preset_metadata}
     if vector_info is not None:
         result["vector"] = vector_info
     if rerank_info is not None:
         result["rerank"] = rerank_info
-        result = SearchResult(result, rerank_state)
+        from .rerank_retrieval import SearchResult, verify_rerank_current
+        result = SearchResult(result, rerank_state, preset_state)
         verify_rerank_current(service, result, actor, prefix, kind)
+    from .search_presets import verify_preset_current
+    verify_preset_current(service, result)
     return result

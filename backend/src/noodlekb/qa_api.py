@@ -18,6 +18,7 @@ class RetrieveContextRequest(BaseModel):
     kind: str | None = None
     top_k: int = Field(default=5, ge=1, le=5, strict=True)
     mode: str | None = None
+    preset: Literal["fast", "enhanced"] | None = None
     allow_query_cloud: StrictBool = False
     allow_rerank_cloud: StrictBool = False
     expansion: Literal["none", "adjacent"] = "none"

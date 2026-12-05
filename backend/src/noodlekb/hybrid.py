@@ -1,10 +1,12 @@
 """Pure reciprocal-rank fusion of already authorized, ordered chunk candidates."""
 
 from collections.abc import Mapping, Sequence
+import math
 
 
 def rrf_merge(
     lexical: Sequence[dict], vector: Sequence[dict], *, k: int = 60, limit: int = 5,
+    weights: tuple[float, float] = (1.0, 1.0),
 ) -> list[dict]:
     """Deduplicate each route before ranking, then merge by chunk identity.
 
@@ -16,8 +18,10 @@ def rrf_merge(
         raise ValueError("rrf_invalid_k")
     if type(limit) is not int or limit < 0:
         raise ValueError("rrf_invalid_limit")
+    if (not isinstance(weights, (tuple, list)) or len(weights) != 2 or any(type(w) not in (int, float) or not math.isfinite(w) or w <= 0 for w in weights)):
+        raise ValueError("rrf_invalid_weights")
     merged: dict[str, dict] = {}
-    for route_name, candidates in (("lexical", lexical), ("vector", vector)):
+    for route_name, candidates, weight in (("lexical", lexical, weights[0]), ("vector", vector, weights[1])):
         seen: set[str] = set()
         for candidate in candidates:
             if not isinstance(candidate, Mapping):
@@ -36,5 +40,5 @@ def rrf_merge(
                 }
             entry = merged[chunk_id]
             entry["route_ranks"][route_name] = rank
-            entry["rrf_score"] += 1.0 / (k + rank)
+            entry["rrf_score"] += weight / (k + rank)
     return sorted(merged.values(), key=lambda entry: (-entry["rrf_score"], entry["chunk_id"]))[:limit]

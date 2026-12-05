@@ -7,6 +7,8 @@ from .retrieval import _candidate_is_current, _current_conditions, _joined_query
 
 
 def verify_current(service, matches, actor, prefix, kind, search_result):
+    from .search_presets import verify_preset_current
+    verify_preset_current(service, search_result)
     from .rerank_retrieval import verify_rerank_current
     verify_rerank_current(service, search_result, actor, prefix, kind)
     if service.index_profile.hash != search_result["index_profile_hash"]:

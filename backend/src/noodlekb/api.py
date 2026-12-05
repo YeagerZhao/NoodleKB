@@ -99,12 +99,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .reranking import RerankClient, RerankConfig
         rerank = RerankClient(RerankConfig(settings.rerank_api_key, settings.rerank_endpoint,
                                           settings.rerank_model)) if settings.rerank_api_key else None
+        from .query_translation import TranslationClient, TranslationConfig
+        translation = TranslationClient(TranslationConfig(
+            settings.translation_api_key, settings.translation_base_url, settings.translation_model,
+            provider_id=settings.translation_provider_id,
+        )) if settings.translation_api_key else None
         service = FileService(engine, settings.knowledge_root, settings.data_root,
                               index_profile=profile, embedding_client=embedding,
                               allow_query_cloud=settings.embedding_allow_query_cloud,
                               default_search_mode=settings.default_search_mode, answer_client=answer,
                               allow_generation_cloud=settings.answer_allow_generation_cloud,
-                              rerank_client=rerank, allow_rerank_cloud=settings.rerank_allow_cloud)
+                              rerank_client=rerank, allow_rerank_cloud=settings.rerank_allow_cloud,
+                              translation_client=translation, allow_translation_cloud=settings.translation_allow_cloud)
         from .qa_context import reference_count
         service.rerank_token_counter = tokenizer.count if tokenizer is not None else reference_count
         app.state.service = service
@@ -210,12 +216,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         kind: str | None = None,
         top_k: Annotated[int, Query(ge=1, le=20)] = 5,
         mode: str | None = None,
+        preset: str | None = None,
         allow_cloud: bool = False,
         allow_rerank_cloud: bool = False,
     ):
         response.headers["Cache-Control"] = "no-store"
         return app.state.service.search(query, prefix=prefix, kind=kind, top_k=top_k, actor=actor, mode=mode, allow_cloud=allow_cloud,
-                                        allow_rerank_cloud=allow_rerank_cloud)
+                                        allow_rerank_cloud=allow_rerank_cloud, preset=preset)
 
     @private.get("/files")
     def list_files(
