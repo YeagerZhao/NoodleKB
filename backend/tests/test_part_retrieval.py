@@ -1,0 +1,148 @@
+"""Preserve evidence and accounting while batching embeddings and parallelizing I/O."""
+from copy import deepcopy
+from threading import Barrier, Event, Lock, current_thread
+from types import SimpleNamespace
+
+import pytest
+
+from noodlekb.embeddings import EmbeddingError, EmbeddingResult
+from noodlekb.errors import KnowledgeError
+from noodlekb.part_retrieval import retrieve_parts
+from noodlekb.reranking import RerankError, RerankResult
+
+
+def hit(key):
+    return {"chunk_id": key, "file_id": "f", "revision_id": "r", "view_id": "v",
+            "text": "source " + key, "section_path": [], "locator": {"page": 1}}
+
+
+def parts(count=2):
+    return [{"question": "q"+str(i), "zh": "zh"+str(i), "en": "en"+str(i)} for i in range(count)]
+
+
+class Scope:
+    source_metadata = {("f", "r", "v"): {"title": "Source"}}
+    def __init__(self, empty=False):
+        self.vectors, self.database_threads, self.empty = [], [], empty
+    def vector(self, vector, limit):
+        self.vectors.append(vector)
+        self.database_threads.append(current_thread().name)
+        return [] if self.empty else [hit("b"), hit("a")]
+    def lexical(self, query, translation, limit):
+        self.database_threads.append(current_thread().name)
+        return [] if self.empty else [hit("a"), hit("b")]
+
+
+class Embeddings:
+    def __init__(self): self.calls=[]
+    def embed(self, texts, *, purpose, before_send):
+        if before_send() is False: raise EmbeddingError("embedding_not_authorized")
+        self.calls.append((list(texts),purpose))
+        return EmbeddingResult([[float(i+1),1.0] for i in range(len(texts))], {"total_tokens":19}, .01, "fake")
+
+
+class Ranker:
+    def __init__(self, transport=None, barrier=None, release=None, fail=None):
+        self._transport, self.barrier, self.release, self.fail = transport,barrier,release,fail
+        self.calls, self.lock = [],Lock()
+    def rank(self, query, docs, *, before_send, token_counter):
+        if before_send() is False: raise RerankError("rerank_not_authorized")
+        for doc in docs: token_counter(doc)
+        with self.lock: self.calls.append((query,list(docs),current_thread().name))
+        if self.barrier: self.barrier.wait(timeout=3)
+        if self.release:
+            if query=="q0": assert self.release.wait(timeout=3)
+            else: self.release.set()
+        if query==self.fail: raise RerankError("rerank_provider_http_error")
+        return RerankResult(list(reversed(range(len(docs)))), [0.5]*len(docs), {"total_tokens":7}, .01,"fake")
+
+
+def service(embedding_hook=None, rerank_hook=None):
+    return SimpleNamespace(embedding_before_send=embedding_hook,rerank_before_send=rerank_hook,
+                           index_profile=SimpleNamespace(embedding_input=lambda title,section,text:"\n".join([title,*section,text])))
+
+
+def test_one_batch_preserves_language_pair_mapping_and_charges_usage_once():
+    scope,embedding,ranker=Scope(),Embeddings(),Ranker()
+    queries=parts();queries[1]["en"]=queries[1]["zh"]
+    original=deepcopy(queries)
+    matches,routes,stats=retrieve_parts(scope,queries,embedding,ranker,service(),len)
+    assert embedding.calls==[(["zh0","en0","zh1"],"query")]
+    assert scope.vectors[1]==[3.0,1.0]  # one-language original vector remains unaltered
+    assert scope.vectors[0]!=scope.vectors[1]
+    assert stats["embedding_usage"]=={"total_tokens":19} and stats["embedding_batch_size"]==3
+    assert all(r["embedding_usage"]=="shared_batch" for r in routes)
+    assert [r["part"] for r in routes]==original and queries==original
+    assert [m["chunk_id"] for m in matches]==["a","b"]  # score ties still use chunk ID
+    assert all(m["query_parts"]==[0,1] for m in matches)
+    assert all(name==current_thread().name for name in scope.database_threads)
+    assert stats["rerank_work_seconds"]==pytest.approx(sum(r["timing"]["rerank_seconds"] for r in routes))
+
+
+def test_reranks_really_overlap_but_output_keeps_original_part_order():
+    barrier,release=Barrier(2),Event()
+    ranker=Ranker(barrier=barrier,release=release)
+    matches,routes,stats=retrieve_parts(Scope(),parts(),Embeddings(),ranker,service(),len)
+    assert len({name for _,_,name in ranker.calls})==2
+    assert stats["execution_mode"]=="batched_parallel_rerank"
+    assert [r["part"]["question"] for r in routes]==["q0","q1"]
+    assert all(m["query_parts"]==[0,1] for m in matches)
+
+
+@pytest.mark.parametrize("transport",[object(),SimpleNamespace(parallel_safe=False)])
+def test_unmarked_injected_transport_uses_serial_fallback(transport):
+    ranker=Ranker(transport=transport)
+    _,_,stats=retrieve_parts(Scope(),parts(),Embeddings(),ranker,service(),len)
+    assert stats["execution_mode"]=="batched_serial_rerank"
+    assert [q for q,_,_ in ranker.calls]==["q0","q1"]
+    assert all(name==current_thread().name for _,_,name in ranker.calls)
+
+
+def test_explicitly_safe_transport_can_parallelize():
+    ranker=Ranker(transport=SimpleNamespace(parallel_safe=True),barrier=Barrier(2))
+    _,_,stats=retrieve_parts(Scope(),parts(),Embeddings(),ranker,service(),len)
+    assert stats["execution_mode"]=="batched_parallel_rerank" and len(ranker.calls)==2
+
+
+def test_three_parts_fit_in_one_six_text_batch_and_hooks_keep_all_inputs():
+    embedded_inputs=[];rerank_inputs=[]
+    svc=service(lambda purpose,texts:embedded_inputs.append((purpose,list(texts))),
+                lambda query,docs:rerank_inputs.append((query,list(docs))))
+    ranker=Ranker(barrier=Barrier(3));embedding=Embeddings()
+    _,routes,stats=retrieve_parts(Scope(),parts(3),embedding,ranker,svc,len)
+    assert len(embedding.calls)==1 and len(embedding.calls[0][0])==6
+    assert embedded_inputs==[("query",embedding.calls[0][0])]
+    assert {q for q,_ in rerank_inputs}=={"q0","q1","q2"}
+    assert len(routes)==3 and stats["embedding_batch_size"]==6
+
+
+def test_failure_in_one_rerank_never_returns_successful_subset():
+    ranker=Ranker(barrier=Barrier(2),fail="q1")
+    with pytest.raises(KnowledgeError,check=lambda e:e.code=="RERANK_PROVIDER_HTTP_ERROR"):
+        retrieve_parts(Scope(),parts(),Embeddings(),ranker,service(),len)
+    assert len(ranker.calls)==2  # both already-sent requests were joined
+
+
+def test_refused_embedding_stops_before_retrieval_or_rerank():
+    scope,embedding,ranker=Scope(),Embeddings(),Ranker()
+    with pytest.raises(KnowledgeError,check=lambda e:e.code=="EMBEDDING_NOT_AUTHORIZED"):
+        retrieve_parts(scope,parts(),embedding,ranker,service(embedding_hook=lambda *args:False),len)
+    assert not scope.database_threads and not ranker.calls and not embedding.calls
+
+
+def test_refused_rerank_hook_sends_no_rerank_requests():
+    ranker=Ranker()
+    with pytest.raises(KnowledgeError,check=lambda e:e.code=="RERANK_NOT_AUTHORIZED"):
+        retrieve_parts(Scope(),parts(),Embeddings(),ranker,service(rerank_hook=lambda *args:False),len)
+    assert ranker.calls==[]
+
+
+def test_single_part_and_empty_pools_do_not_start_threads():
+    ranker=Ranker()
+    _,routes,stats=retrieve_parts(Scope(),parts(1),Embeddings(),ranker,service(),len)
+    assert len(ranker.calls)==1 and ranker.calls[0][2]==current_thread().name
+    assert stats["execution_mode"]=="batched_serial_rerank"
+    ranker=Ranker()
+    matches,routes,stats=retrieve_parts(Scope(empty=True),parts(),Embeddings(),ranker,service(),len)
+    assert matches==[] and not ranker.calls
+    assert stats["rerank_work_seconds"]==0 and all(not r["matches"] for r in routes)

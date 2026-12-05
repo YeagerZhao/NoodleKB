@@ -17,6 +17,7 @@
 - MCP 当前契约仅 search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
 - MCP 成功返回 status/results；每项只有 text、supports、source_path、source_ref。不输出 coverage、missing、分数、原始候选或额外答案。模型只选内部编号，程序从真实输入映射原文与引用。
 - fast：原 query 向量 Top5，原文组织后一次证据选择 LLM。enhanced：一次规划最多3个子问及双语表达；每子问 BM25 L20＋两语单位化合并向量 V20，经2:3 RRF k10前20重排取5，轮转合并去重最多15；统一补齐原文、预算后一次证据选择，最终0～5段。不缺证补搜、不额外生成答案。
+- 性能执行：授权向量留PG临时快照，不整库JSON往返；模型前提交，finally清理并归还连接。fast不准备词法；enhanced≤6文本合批编码，数据库工作留主线程、最多3个独立重排并行，按原子问序归位。内部计时分并行wall和各请求work，usage只记一次；未知并发安全的注入transport串行。冻结回放检查证据不变，真实调用另记性能与模型波动。
 - 原文补齐在同一固定修订/视图内：Markdown同标题区间的命中结构段，PDF同物理页的命中解析块；单命中1800、整次6000参考token，原始独立命中优先。过长结构单元有界处理，不宣称完整章节。
 - MCP 请求入口一次冻结获授权 chunk、修订、视图及路径；各检索与内部读取复用该快照。撤权与资料更新从新请求生效，已开始请求沿初始范围完成。不得用 OWNER 全库检索后过滤。既有 HTTP live 检查语义不变，后台写入仍在提交前检查当前权限与版本。
 - 未配置客户端默认 local_bm25，零云；有结果 status=retrieved，supports为空，未做语义判断；空结果 no_match。云两档需可信 profile 的 allow_evidence_cloud=true，以及 NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true；规划复用查询翻译服务及其许可。查询向量、规划、重排、证据判断独立授权，模型不传 allow_*。

@@ -10,6 +10,8 @@
 
 ### Changed
 
+- 检索链补齐内部全路径计时；授权向量改为PostgreSQL内临时快照，避免整库向量往返，fast不准备无用词法。enhanced子问文本合批向量化、最多3路重排并行且按原序汇合；工具与召回参数不变。连接提交/清理、TEMP要求、冻结回放及真实对照见后端说明和evals。 本轮同8题成功MCP中位fast6.279→2.629秒、enhanced20.116→12.102秒，已标事实覆盖不变；16组冻结回放完全一致，3次失败等待单列，不宣称每题必快或语义零错误。
+
 - 本轮将MCP收敛为唯一search(query,prefix?,preset?)，撤销read_source注册，精准读取保留内部/HTTP；返回改为status/results，每项text/supports/source_path/source_ref，无支持空数组，不再返回missing/coverage或额外答案。
 - 新MCP链入口冻结本次授权资料、版本和路径，撤权及更新从新请求生效；HTTP旧实时复查和后台写入保护保留。fast向量Top5后一次证据选择，enhanced一次有界规划≤3子问，逐问双语L20/V20、2:3 RRF k10前20、重排5，汇合后统一原文补齐与一次选择。单命中1800、总6000参考token，最终0～5段，不缺证补搜。
 - 可信MCP profile增加可选allow_evidence_cloud，默认false；云两档还需全局生成许可，增强规划复用query服务许可。未配置local_bm25保持零云，status=retrieved且supports为空。新机制及真实对照结果见evals，历史两工具成绩不改写为单工具成绩。

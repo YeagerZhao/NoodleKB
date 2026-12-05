@@ -23,7 +23,12 @@ def make_scope():
     metadata = {f"c{i}": {"relative_path": f"scope/{i}.md", "kind": "MARKDOWN"} for i in (1, 2)}
     scope = RequestScope(service, Actor("reader"), "scope", rows,
                          {"c1": {"needle": 1}, "c2": {"needle": 2}},
-                         {"c1": [1.0]+[0.0]*1023}, metadata, "index", "embedding")
+                         {"c1": None}, metadata, "index", "embedding")
+    from sqlalchemy import Column, MetaData, String, Table
+    from noodlekb.vector_types import PublicVector
+    scope._vector_table = Table("snapshot_fixture", MetaData(), Column("chunk_id", String),
+                                Column("embedding", PublicVector(1024)), prefixes=["TEMPORARY"])
+    scope._vector_connection = FakeVectorConnection()
     return scope, calls
 
 
@@ -44,10 +49,22 @@ def test_frozen_records_do_not_share_mutable_input():
     scope, _ = make_scope()
     assert scope.eligible_files == 2 and scope.indexed_files == 1
     assert scope.source_metadata[("f1", "r1", "v1")]["relative_path"] == "scope/1.md"
-    source = [{"chunk_id": "c1", "file_id": "f", "revision_id": "r", "view_id": "v"}]
-    captured = RequestScope(scope.service, OWNER, None, source, {}, {}, {}, "index", None)
+    source = [{"chunk_id": "c1", "file_id": "f", "revision_id": "r", "view_id": "v", "title": "Needle"}]
+    captured = RequestScope(scope.service, OWNER, None, source, {}, {}, {"c1": scope.metadata["c1"]}, "index", None)
     source[0]["file_id"] = "replaced"
     assert captured.rows[0]["file_id"] == "f"
+
+
+class FakeVectorConnection:
+    def __init__(self):
+        self.statements, self.invalidated, self.closed = [], False, False
+    def execute(self, statement):
+        self.statements.append(statement)
+        return SimpleNamespace(all=lambda: [("c1", 0.25)])
+    def invalidate(self):
+        self.invalidated = True
+    def close(self):
+        self.closed = True
 
 
 class FakeSession:
@@ -81,16 +98,18 @@ def test_lexical_uses_frozen_records_and_existing_bm25(monkeypatch):
     assert "client_grants" not in statement and "knowledge_chunks" not in statement
 
 
-def test_vector_uses_pg_exact_cosine_on_frozen_vectors(monkeypatch):
+def test_vector_uses_pg_exact_cosine_on_frozen_vectors():
     scope, _ = make_scope()
-    session = FakeSession()
-    monkeypatch.setattr("noodlekb.request_scope.Session", lambda engine: session)
     result = scope.vector([1.0]+[0.0]*1023, limit=5)
     assert result[0]["chunk_id"] == "c1" and result[0]["score"] == 0.75
-    statement, params = session.statements[-1]
-    assert "OPERATOR(public.<=>)" in statement and "ORDER BY distance, doc.chunk_id" in statement
-    assert params["limit"] == 5 and [r["chunk_id"] for r in params["documents"]] == ["c1"]
-    assert "client_grants" not in statement and "chunk_embeddings" not in statement
+    statement = scope._vector_connection.statements[-1]
+    compiled = statement.compile()
+    assert "OPERATOR(public.<=>)" in str(compiled) and "ORDER BY distance, snapshot_fixture.chunk_id" in str(compiled)
+    assert compiled.params["param_2"] == 5
+    assert len(compiled.params["param_1"]) == 1024
+    assert "documents" not in compiled.params and "client_grants" not in str(compiled)
+    assert "chunk_embeddings" not in str(compiled)
+    assert scope.timing["vector"][-1]["vectors_transferred"] == 0
 
 
 @pytest.mark.parametrize("vector", [[], [1.0], [float("nan")]*1024, [0.0]*1024])
@@ -162,3 +181,59 @@ def test_snapshot_metadata_dates_are_json_serializable():
     captured = RequestScope(scope.service, scope.actor, scope.prefix, scope.rows, scope.frequencies,
                             scope.vectors, scope.metadata, scope.index_profile_hash, scope.embedding_profile_hash)
     assert "2026-12-06" in json.dumps(captured.metadata)
+
+
+def test_scope_stage_timing_does_not_change_candidates(monkeypatch):
+    scope, _ = make_scope()
+    session = FakeSession()
+    monkeypatch.setattr("noodlekb.request_scope.Session", lambda engine: session)
+    assert [hit["chunk_id"] for hit in scope.lexical("needle", limit=5)] == ["c2", "c1"]
+    assert scope.vector([1.0]+[0.0]*1023, limit=5)[0]["score"] == 0.75
+    for name in ("vector", "lexical"):
+        stage, = scope.timing[name]
+        assert stage["total_seconds"] >= stage["database_seconds"] >= 0
+    scope.read_revision("f1", "r1", view_id="v1")
+    scope.read_revision("f1", "r1", view_id="v1")
+    assert scope.timing["reads"]["requests"] == 2 and scope.timing["reads"]["cache_hits"] == 1
+
+
+def test_closed_scope_never_falls_back_to_live_or_json_vectors():
+    scope, _ = make_scope()
+    scope._vector_table = SimpleNamespace(drop=lambda *args, **kwargs: None)
+    connection = scope._vector_connection
+    scope.close()
+    scope.close()
+    assert connection.closed
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "SEARCH_SCOPE_CLOSED"):
+        scope.vector([1.0]+[0.0]*1023)
+
+
+def test_failed_snapshot_drop_invalidates_before_pool_return():
+    from sqlalchemy.exc import SQLAlchemyError
+    scope, _ = make_scope()
+    def broken(*args, **kwargs):
+        raise SQLAlchemyError("private temporary table cleanup failure")
+    scope._vector_table = SimpleNamespace(drop=broken)
+    connection = scope._vector_connection
+    scope.close()
+    assert connection.invalidated and connection.closed
+
+
+def test_fast_capture_skips_unused_lexical_preparation(monkeypatch):
+    scope, _ = make_scope()
+    service = scope.service
+    service.index_profile, service.embedding_client = SimpleNamespace(hash="index"), None
+    class CaptureSession:
+        def execute(self, statement):
+            return SimpleNamespace(mappings=lambda: [{"chunk_id": c, **m} for c,m in scope.metadata.items()])
+    @contextmanager
+    def snapshot(service):
+        yield CaptureSession()
+    monkeypatch.setattr("noodlekb.request_scope._snapshot_session", snapshot)
+    monkeypatch.setattr("noodlekb.request_scope._rows", lambda *args: scope.rows)
+    def forbidden(*args):
+        pytest.fail("fast may not prepare BM25 frequencies")
+    monkeypatch.setattr("noodlekb.request_scope._prepare_corpus", forbidden)
+    captured = RequestScope.from_service(service, OWNER, need_vectors=False, need_lexical=False)
+    assert captured.frequencies == {} and not captured.timing["capture"]["lexical_prepared"]
+    assert captured.source_metadata is captured.source_metadata

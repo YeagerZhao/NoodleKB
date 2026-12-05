@@ -142,3 +142,21 @@ def test_default_planner_uses_query_only_provider_and_bounded_plan_output():
     assert client.config.api_key == cfg.api_key and client.config.base_url == cfg.base_url
     assert client.config.model == cfg.model
     assert client.config.max_output_tokens == 1200 and client.config.input_token_limit == 16000
+
+
+def test_empty_scope_total_includes_cleanup_without_cloud_calls(monkeypatch):
+    from types import SimpleNamespace
+    from noodlekb import rag_search
+    now = [0.0]
+    def close():
+        now[0] += 2.0
+    scope = SimpleNamespace(eligible_files=0, indexed_files=0, index_profile_hash="fixed",
+                            timing={}, close=close)
+    service = SimpleNamespace(_require_running=lambda: None, embedding_client=None,
+                              answer_client=None, rerank_client=None, answer_token_counter=None,
+                              index_profile=SimpleNamespace(tokenizer=None))
+    monkeypatch.setattr(rag_search, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(rag_search.RequestScope, "from_service", lambda *args, **kwargs: scope)
+    result, audit = rag_search.search_knowledge(service, "absent?", preset="local_bm25")
+    assert result == {"status": "no_match", "results": []}
+    assert audit["total_seconds"] == audit["timing"]["cleanup_seconds"] == 2.0
