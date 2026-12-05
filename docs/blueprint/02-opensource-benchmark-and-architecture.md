@@ -1,6 +1,6 @@
 # 02. 开源实践与 MVP 系统架构
 
-初稿：2026-12-02；更新：2026-12-04。本文定义完整 MVP 目标；G1 资料底座、G2 第一轮受限回读与 MCP、第二轮词法及第三轮向量/RRF已完成，其余能力按阶段实施。需求以 [01 需求规格](./01-requirements-specification.md) 为准，验收见 [03 实施与评测](./03-refactor-keep-drop-and-roadmap.md)，取舍见 [05 决策记录](./05-key-design-decisions.md)。
+初稿：2026-12-02；更新：2026-12-05。本文定义完整 MVP 目标；G1 资料底座、G2 第一轮受限回读与 MCP、第二轮词法及第三轮向量/RRF已完成，其余能力按阶段实施。需求以 [01 需求规格](./01-requirements-specification.md) 为准，验收见 [03 实施与评测](./03-refactor-keep-drop-and-roadmap.md)，取舍见 [05 决策记录](./05-key-design-decisions.md)。
 
 ## 1. 从开源实践学习什么
 
@@ -62,7 +62,7 @@ flowchart TB
 - **最终回答职责**由发起对话的Agent承担。Web内置LangGraph与外部宿主共享search/read和可选上下文组装，各自一次组织答案，不例行“ask先生成、外层再改写”。G2的ask_knowledge暂用于阶段性质量测试和Web联调，不能提前删除。
 - **Web 内置 Agent** 用一个 LangGraph 运行时。每一轮根据用户目标与任务状态选择工具、追问、拟定或修订提案；普通操作自动执行，仅风险操作等待确认。打开 Web 即可使用。模型负责在任务范围内选择动作和提出变更，领域服务负责权限、版本、确认与执行。
 - **外部宿主** 在自己的循环里读取指南、规划并直接调用领域工具。两条入口使用相同的原件、笔记、证据修订和访问、写入确认规则。Web 运行状态按任务保存，聊天记录由各自宿主管理；索引所需 Embedding 另行计量。
-- **实际进度**已有资料接入、受限回读、词法/向量/RRF及阶段性共享问答；新增有界回读的本轮代码与实测状态见 [评测说明](../../evals/README.md)。Codex已验证ask→read与权限拒绝；DSH工具发现、Antigravity实连状态分别记录。LangGraph与Web仍待实施。
+- **实际进度**已有资料接入、受限回读、词法/向量/RRF及阶段性共享问答。当前产品的词法排序仍是 PostgreSQL `ts_rank_cd`，环境模板仍用 v2 和本地词法，云调用关闭。下文两档为待实施目标，BM25、双语和加权 RRF 已在私有实验中对照。有界回读和其他实测状态见 [评测说明](../../evals/README.md)。Codex已验证ask→read与权限拒绝；DSH工具发现、Antigravity实连状态分别记录。LangGraph与Web仍待实施。
 
 例如用户问“第二节的公式在什么条件下成立”，两个Agent用同一获准范围检索，小段排名后可按固定邻段规则扩大回读，依据实际送入模型的预算后证据各自生成答案。固定扩大不是模型缺证后再次搜索；缺证时说明或等澄清。Web最终答复经过权限、版本及实际引用核验；MCP保证服务返回的证据，外部宿主的后续文字由其负责。
 - **MCP 传输**按兼容性先选一种：Streamable HTTP 共连同一后端，或 stdio 薄代理转发到同一后端。DSH 的必要适配也不复制索引或业务逻辑，不维护所有传输组合。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
@@ -109,13 +109,27 @@ flowchart TB
 
 ask_knowledge当前HTTP/MCP/SSE保留，至多生成一次，核验前只给进度。最终架构不要求外层Agent例行调用该生成工具。退役需LangGraph通过原核心问答/引用/缺证/权限/版本用例，Web与测试迁移且外部宿主不再依赖；之后才删除注册与无人使用的生成入口，保留证据组装、引用和样本。当前不提前移除。
 
-文档和查询使用同一套词法分词规则。当前用 PostgreSQL 的 `tsvector` 保存词项，用 `ts_rank_cd` 排序。后续默认词法排序和显式混合检索的词法候选均选用 BM25，它根据词的稀有程度、词频和片段长度打分。已完成本地 Python 离线对照，生产接入待实施，`ts_rank_cd` 保留作历史对照。
+**两档目标流程（待接入）**
 
-向量先用精确距离作为小库基线，RRF 自己实现；重排、HNSW、查询扩展都不作为 MVP 依赖。固定一个 Embedding 配置并记录版本，变更时明确离线重建，不承诺热切换。云向量、RRF 和重排仍按需显式启用。
+~~~text
+调用者选择档位，服务确定获准范围
+├─ 快速：原问题 → 编码 → 向量 Top5
+└─ 增强：原问题 → 译成另一语言 → 中英查询
+   ├─ 双语词法 → BM25 L20
+   └─ 分别编码 → 合成一个查询向量 → 一次向量 V20
+   L20 + V20 → 加权 RRF 前 20 → 按原问题重排 → Top5
+Top5 → 固定修订定位 → 按需回读或组装上下文
+~~~
+
+快速档直接编码原始问题，省略翻译、BM25、RRF 与重排。增强档先覆盖中文原问题与英文译文，英文原问题沿同一流程译为中文。词法使用 BM25（`k1=1.2`、`b=0.75`），沿用文档和查询的词法规范化、jieba search 模式（`HMM=false`）与原问题词优先的 64 词预算。原问题和译文分别编码，得到 `u=normalize(vraw)`、`t=normalize(vtranslation)`，再以 `q=normalize(u+t)` 做一次向量排序。
+
+两路各取最多 20 条授权候选，按 `chunk_id` 合并，同一路排名从 1 起算。RRF 加和 `2/(10+r_L)` 与 `3/(10+r_V)`，缺席的一路贡献为 0，同分按 `chunk_id` 确定顺序。这里的 10 是平滑常数。融合取前 20，由 `qwen3-rerank` 用原问题和 `title-section-body-v1` 序列化候选重排，输入不含 RRF 分数，保留前 5。两档固定检索参数，省略动态选权、自主补搜和补读。同节邻段扩展默认 `none`。
+
+两档采用同一参考切片与文档/查询 Embedding 配置，目标为 900 参考 tokens、135 tokens 重叠及 v4/1024 维。向量先用精确距离。记录索引配置版本，变更时离线重建；HNSW 和热切换留待后续。现行 `tsvector` 与 `ts_rank_cd` 词法路径仍可显式用于离线或兼容调用，所选档位缺配置、授权或必要能力时应明确报告未完成。
 
 PDF切片默认消费MinerU Content List V1整理后的块、标题和物理页码；Markdown导出仅作可选阅读/结构辅助，不作为第二份独立来源。若归一化丢字段，先修字段映射，不为切片实验重传PDF或默认下载全ZIP；组合多块仍保留完整出处。官方输出和下游实践的适用边界见 [评测说明](../../evals/README.md)。
 
-第二轮保留1800字符、无重叠的结构基线。第三轮已实现900参考tokens、15%重叠的结构候选，并按真实课程开发题选择后冻结；MinerU JSON保留出处，同一片段对照词法、向量和RRF，留出题只核对。该小样例支持纯向量偏好，不支持默认RRF；模板仍用v2及本地词法，新切片需显式配置本地参考tokenizer。详细结果与适用范围见 [当前评测与验证范围](../../evals/README.md)。
+第二轮保留1800字符、无重叠的结构基线。第三轮已实现900参考tokens、15%重叠的结构候选，并按真实课程开发题选择后冻结；MinerU JSON保留出处，同一片段对照词法、向量和RRF，留出题只核对。该历史小样例支持纯向量偏好，不支持当时对照的默认 RRF。当前模板仍用 v2 及本地词法，新切片需显式配置本地参考 tokenizer。详细结果与适用范围见 [当前评测与验证范围](../../evals/README.md)。
 
 首版优先验证应用层统一规范化与预分词，再交给 PG simple 配置，避免先维护中文分词扩展镜像。分词器、词典/模式及查询词的 AND/OR 规则纳入索引配置；相同处理规则不保证长文与短查询切分粒度相同。G2 用中文术语、英文标识符和长问句查看实际 token 与查询，再决定最小策略，不预填召回提升。
 
@@ -252,16 +266,16 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 | --- | --- | --- |
 | get_guide | scope/topic 可选 | 获授权目录用途、命名规则、受信 Skill、skill_sha256 与 policy_version；不返回密钥或范围外目录详情 |
 | list_files | path_prefix、layer、status、title_query、metadata_filters、cursor、limit | 正式资料分页列表；metadata_filters 白名单支持 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status；SQL/标题词法过滤，不用 Top-K 冒充列全 |
-| retrieve_context | query、检索范围、expansion=none或adjacent | 一次可信search后组装预算内证据，不生成回答；原始命中不改，邻段有独立来源定位和origin_chunk_ids，交付前再核权限/版本。当前实测状态见evals说明 |
-| ask_knowledge（G2阶段性保留） | query、prefix/kind、mode、top_k、expansion及查询/重排/生成外发许可 | 成功时返回候选回答及支持要点的引用（文件、修订、视图、页/行或锚点）；缺证时说明缺口，失效时返回需刷新。复用 search/read 的授权，模型出站前另查外发政策。该次工具调用无写入副作用 |
-| search | query、path_prefix、layer、metadata_filters、top_k | 相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中按已选策略检索一次；返回修订、定位及新鲜度，不检索内部原子正文或触发规划 |
+| retrieve_context | query、检索范围、`preset=fast\|enhanced`、`expansion=none` 或 `adjacent` | 共用一次 search 后组装预算内证据，不生成回答。原始命中不改，邻段有独立来源定位和 `origin_chunk_ids`，交付前再核权限和版本 |
+| ask_knowledge（G2 阶段性保留） | query、prefix/kind、与 search 相同的 preset、expansion 及独立外发许可 | 成功时返回候选回答及支持要点的引用（文件、修订、视图、页/行或锚点）。缺证时说明缺口，失效时返回需刷新。复用 search/read 的授权，生成外发另行核验。调用无写入副作用 |
+| search | query、path_prefix、layer、metadata_filters、`preset=fast\|enhanced` | 按相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中执行所选预设，默认最多 5 条。返回修订、定位及新鲜度 |
 | read | file_id、revision_id 可选；稳定 anchor_id 或 view_id + locator；原件可按 page 回读 | 引用通过 anchor → parsed_view → source_revision 唯一回查，定位必须属于该修订；历史仍执行当前授权，不按最新解析替换旧引用 |
 | place_file | input_ref 或已登记 file_id、目标目录/名称、expected_revision、目标可见性/共享范围、idempotency_key | 新投递不覆盖发布，已登记文件仅同卷移动；PRIVATE→SHARED 必须引用 OWNER 已确认位置和范围的提案，不能用目标目录默认值自动降密；不改原件正文 |
 | generate_note（拟名） | 源文件/修订、阅读范围、写作要求及模板、目标、幂等键；更新另含 expected_note_revision | 显式委托同一生成流程，继承调用者和外发限制；返回业务回执，按章节产生一篇或多篇笔记。普通新建自动保存，风险修改等待确认；返回各已发布笔记的固定修订 |
 | save_note | content（Markdown）、kind、target、expected_note_revision、idempotency_key；SOURCE_BOUND 另含 source_file_id、source_revision_id、source_scope 及可选 reading_unit_key | 保存正文并校验源绑定、范围、权限及版本；新建必须目标不存在，更新须匹配已有修订。无原子清单也可 SOURCE_BOUND；不接收外部 assembly_manifest，不二次规划；生成身份由服务记录 |
 | status | 本服务发给调用方的业务回执标识 | 返回获授权任务的排队、执行中、待确认、等待输入/预算暂停、完成、取消、冲突或失败状态，以及已发布的可见产物及其固定修订引用。外部接口不接受内部 run_id、thread_id 或 checkpoint 标识，不返回对话、图节点或工具观察 |
 
-G2 第一轮实际暴露 `list_files(prefix, limit, offset)` 与 `read(file_id, revision_id?, view_id?, line_start?, line_end?, page?)`。上表描述目标契约，后续扩展需兼容已接入的客户端。
+G2 第一轮实际暴露 `list_files(prefix, limit, offset)` 与 `read(file_id, revision_id?, view_id?, line_start?, line_end?, page?)`。上表的预设是目标契约，最终字段由下一轮接口设计确定。保留现有 `mode` 和 `top_k` 的兼容和实验用途，界面默认交付 Top5；显式预设须拒绝与它冲突的模式、重排或权重覆盖。入口沿用 search、retrieve_context 及阶段性的 ask，不增加同类工具。
 
 `generate_note`、`save_note` 和 `place_file` 共用执行规则：普通授权操作自动执行，调用者不必为每次新建回 Web；只有风险操作保存待审提案及业务回执。OWNER 在 Web 核对候选、基础版本、位置及共享范围后确认，原调用者仍用同一回执 `status` 取得最终结果。过期版本、目标占用和路径越界直接拒绝，批准也不能绕过。
 
@@ -346,7 +360,7 @@ PRIVATE→SHARED 是可见性变更，必须在归位提案中列明 OWNER 将�
 
 服务内模型和解析 API 调用受独立外发政策控制，可读权限不自动允许发给任意 provider。**外部宿主获准读取内容后，如何向自己的模型发送由该宿主控制，NoodleKB 无法强制追踪或阻止。** 同一 OS 账号直接读盘也不属于应用层权限隔离保证。本地优先表示资料和管理底座本地保存，不表示所有模型调用离线。
 
-每条云解析、文档/查询 Embedding 和生成请求都在出站前核对调用者、输入范围与目标 provider；随首个适配器接入验收，调用前已拒绝时不得发起该次请求。执行中撤权阻止后续请求并在结果交付前复核，但不能承诺撤回已经发出的网络请求或内容。用替身服务核对允许/拒绝路径即可，不为验权限重复付费调用模型。
+每条云解析、查询翻译、文档/查询 Embedding、重排和生成请求都在出站前分别核对调用者、实际发送内容与目标 provider。翻译核对原问题，查询编码核对原问题和译文，重排核对原问题及获准候选正文与元数据。发送候选和交付结果前复查检索授权。随各适配器接入验收，调用前已拒绝时不得发起该请求。执行中撤权阻止后续请求并在结果交付前复核，但不能承诺撤回已经发出的网络请求或内容。用替身服务核对允许/拒绝路径即可，不为验权限重复付费调用模型。
 
 ### Inbox 边界的最小验收样例
 
@@ -391,4 +405,4 @@ PRIVATE→SHARED 是可见性变更，必须在归位提案中列明 OWNER 将�
 
 解析、建索引、检索、生成和文件提交分别计时计费。图谱、笔记或解析产物不能给自身效果自证；用 [03 阶段评测](./03-refactor-keep-drop-and-roadmap.md) 的冻结样例判断，保留负结果。
 
-TXT、DOCX、问答工具内部的自主循环检索、实时监听、复杂重排/近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。
+TXT、DOCX、问答工具内部的自主循环检索、实时监听、两档之外的复杂重排、近似索引、多 Worker 和完整 CLI 第二产品接口不进入 MVP 简历。它们只能在 MVP 实际可用后，由新需求或失败样例触发下一步规划。
