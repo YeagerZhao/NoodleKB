@@ -110,10 +110,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                               default_search_mode=settings.default_search_mode, answer_client=answer,
                               allow_generation_cloud=settings.answer_allow_generation_cloud,
                               rerank_client=rerank, allow_rerank_cloud=settings.rerank_allow_cloud,
-                              translation_client=translation, allow_translation_cloud=settings.translation_allow_cloud)
+                              translation_client=translation, allow_translation_cloud=settings.translation_allow_cloud,
+                              fast_min_score=settings.fast_min_score, enhanced_min_score=settings.enhanced_min_score)
         from .qa_context import reference_count
         service.rerank_token_counter = tokenizer.count if tokenizer is not None else reference_count
         app.state.service = service
+        app.state.mcp_profiles = settings.mcp_client_profiles
         app.state.access = AccessService(service, settings.owner_key)
         parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
         app.state.pdf_parser = parser

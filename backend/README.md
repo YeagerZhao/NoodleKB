@@ -135,9 +135,32 @@ uv run --locked --env-file ../.env pytest
 
 创建凭证后保存在本地私密配置或进程环境。首次授权前在原目录成功同步，以确认文件身份。授权具体修订不会自动开放未来修订或其他视图。已有文件移动后旧授权继续指向原 ID，旧路径上的新文件不继承。
 
-HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先范围过滤再分页。HTTP `GET /v1/files/{file_id}/read` 和 MCP `read` 接受相同的修订、视图及页/行范围。OWNER 的历史回读与客户端的历史回读都核对版本归属，客户端另行核对精确授权。
+HTTP `GET /v1/files` 保留 prefix、limit、offset 分页，`GET /v1/files/{file_id}/read` 保留修订、视图及页/行范围；目录浏览留给 HTTP/Web。MCP 的旧 read 改为 read_source，list_files、retrieve_context、ask_knowledge 不再注册。HTTP/SSE 和内部评测的问答能力继续保留，不以 G3 完成为撤销 MCP 注册的前置条件。删除无人使用的底层生成入口仍须满足既定迁移条件。OWNER 与客户端历史回读都核对版本归属，客户端另行核对精确授权。
 
-宿主配置使用上述本地 MCP 地址和对应客户端的 Bearer 凭证；选择 Streamable HTTP，先发现工具，再调用 list_files，按返回身份调用 read。需要 search 时先由本人建索引，再将命中的 read_args 原样用于 read。当前工具定义见 [MCP 入口](src/noodlekb/mcp_server.py)，实际宿主验证范围见 [评测说明](../evals/README.md)。宿主凭证保存在私密本地配置，不提交其真实配置。
+阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。宿主使用上述本地 MCP 地址、对应客户端 Bearer 凭证和 Streamable HTTP。先由本人建立索引，再发现以下两个工具；宿主凭证只存在本地私密配置。工具定义见 [MCP 入口](src/noodlekb/mcp_server.py)，实际宿主结果见 [评测说明](../evals/README.md)。
+
+| MCP 工具 | 参数 | 成功结果 |
+| --- | --- | --- |
+| search | query 必填，1～512字符；prefix、preset 可选，preset 仅 fast/enhanced | `{"evidence":[{"text":"正文","source_name":"来源名","source_ref":"固定引用"}]}` |
+| read_source | source_ref 必填，location 可选 | `{"text":"正文","source_name":"来源名","source_ref":"固定引用"}` |
+
+仅非空时添加 `warnings`。模型不接收 request_id、answerability、used_preset、分数、重复 location 或原始 Top5；原始候选、排名和审计留在内部/HTTP评测。search 复用共享证据组装和权限复核，不生成答案；空证据不保证原文没有答案，服务错误和索引缺口仍明确报告。
+
+`source_ref` 格式为 `noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8`，Markdown 改用 `?line_start=10&line_end=30`；三个身份均为 UUID。它固定原文修订及解析视图，只是定位，不是授权凭证。read_source 每次仍核验当前调用者权限。location 只允许 `{"page":8}` 或 `{"line_start":10,"line_end":30}`，行号从1开始、两端包含，位置必须与资料格式匹配。省略时沿用 ref 默认位置；ref 无位置则报错，不读取整本 PDF。显式覆盖位置后，返回 source_ref 对应实际回读范围。
+
+模型侧不再提供 kind、mode、expansion、top_k 或 allow_*。MCP 原始候选上限固定5，证据另受服务预算控制，expansion 固定 none。两档检索算法保持不变；HTTP 的诊断与评测参数见后文。
+
+### 配置 MCP 客户端的检索许可
+
+在本地可信环境配置 `NOODLE_MCP_CLIENT_PROFILES`，JSON 键是已创建的 client_id；本人用 `$owner`。例如只允许本地检索：
+
+~~~dotenv
+NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["local_bm25"],"default_preset":"local_bm25"},"$owner":{"allowed_presets":["local_bm25"],"default_preset":"local_bm25"}}
+~~~
+
+allowed_presets 可包含 local_bm25、fast、enhanced；default_preset 必须在该列表中。未配置客户端（包括本人）默认 local_bm25；模型省略 preset 即使用连接默认，local_bm25 不作为模型可传的 preset。本人确认该客户端的外发范围后，才在可信配置中允许 fast/enhanced 并按需调整默认档位。配置变更需重启服务。
+
+可信 profile 允许、原有全局云外发政策和当前资料读取授权必须共同满足，模型不能用参数授予自己许可。fast 需要查询向量许可，enhanced 还需要查询翻译及候选正文重排许可；不会把 allow_* 写死为 true 后绕过政策。显式 fast/enhanced 未配置或未获准时直接报错，不静默降级成本地检索。
 
 
 ## G2 第二轮：建立词法索引并搜索
@@ -148,9 +171,9 @@ HTTP `GET /v1/files` 和 MCP `list_files` 支持 prefix、limit、offset，先�
 | --- | --- |
 | POST /v1/index | 本人凭证，JSON为 `{}` 或 `{"prefix":"courses"}`；返回建立、复用、跳过及错误情况 |
 | GET /v1/search | 独立客户端或本人凭证；query必填，prefix/kind可选，top_k为1～20，query最多512字符；kind仅MARKDOWN/PDF |
-| MCP search | 与HTTP相同参数及授权规则，返回matches，每项含固定身份、正文、locator和read_args |
+| MCP search | 仅 query/prefix/preset，交付最简 evidence；固定引用用 read_source 回读，见上节 |
 
-收到命中后，将read_args传给原read工具即可核对来源。指定修订和视图不能省略成当前版本。位置规则见下方“固定引用的位置规则”。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
+HTTP 收到命中后，将 read_args 传给 HTTP 读取接口即可核对来源；MCP 使用 source_ref 调用 read_source。指定修订和视图不能省略成当前版本。位置规则见下方“固定引用的位置规则”。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
 
 当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；词法索引由 `0005_lexical_search` 引入，第三轮的当前迁移为 `0006_chunk_embeddings`。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
 
@@ -176,22 +199,22 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 
 ## G2 第五轮：快速与增强档
 
-两个预设已经接入HTTP/MCP和共享证据服务，G2第五轮工程验收通过。独立测试库迁移到0006后，导入24份资料的1779条既有缓存向量，核对3份课程PDF第2页固定回读；未重新发送文档做向量化。3对真实快/增强查询成功，真实Codex宿主（codex-cli 0.173.0-alpha.4.1）通过app-server完成14次工具调用：list一次、两档search各一次、10条固定引用read、一次无权读取拒绝，宿主模型对话轮次为0。本轮没有真实回答生成或MinerU调用。冻结输入回放、费用与尚未人工复核的质量边界见 [评测说明](../evals/README.md)。
+两个预设已在第五轮接入 HTTP/MCP 和共享证据服务，以下为该轮历史工程结果；本轮两工具适配结果见第7节。独立测试库迁移到0006后，导入24份资料的1779条既有缓存向量，核对3份课程PDF第2页固定回读；未重新发送文档做向量化。3对真实快/增强查询成功，真实Codex宿主（codex-cli 0.173.0-alpha.4.1）通过app-server完成14次工具调用：list一次、两档search各一次、10条固定引用read、一次无权读取拒绝，宿主模型对话轮次为0。本轮没有真实回答生成或MinerU调用。冻结输入回放、费用与尚未人工复核的质量边界见 [评测说明](../evals/README.md)。
 
 | 调用档位 | 固定执行路径 |
 | --- | --- |
 | 快速 | 原query编码一次，纯向量取Top5，不翻译、不做BM25/RRF/重排 |
 | 增强 | 原query及另一语言译文；双语BM25 L20＋两语分别编码后单位化合并的一次V20；RRF k10、词法:向量2:3取20；原query调用qwen3-rerank取Top5 |
 
-HTTP `GET /v1/search` 把以下字段放在查询参数，MCP `search` 使用同样字段：
+HTTP `GET /v1/search` 把以下字段放在查询参数；MCP 只接收 query/prefix/preset，外发许可来自上述可信客户端配置：
 
 ~~~json
 {"query":"示例中的两个条件是什么？","preset":"fast","top_k":5,"allow_cloud":true}
 ~~~
 
-增强档把 `preset` 改为 `enhanced`，另传 `allow_rerank_cloud=true`。`POST /v1/retrieve-context`、`POST /v1/ask-knowledge`（含 SSE）和对应 MCP 工具使用同一预设，但查询外发字段名为 `allow_query_cloud`；ask 的生成仍另须 `allow_generation_cloud`。选择增强不会自动取得任何外发许可。
+增强档把 `preset` 改为 `enhanced`，另传 `allow_rerank_cloud=true`。`POST /v1/retrieve-context`、`POST /v1/ask-knowledge`（含 SSE）使用同一底层预设，但查询外发字段名为 `allow_query_cloud`；ask 的生成仍另须 `allow_generation_cloud`。选择增强不会自动取得任何外发许可。
 
-预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`top_k=1` 仅缩短最终输出，增强内部仍召回 L20/V20 并重排融合前20条。未提供 preset 时，search 原有1～20范围、mode选择及省略mode时的明确降级规则保留；context/ask 仍限1～5。fast 即使传了重排许可，也不执行翻译、BM25、RRF 或重排。
+HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`top_k=1` 仅缩短最终输出，增强内部仍召回 L20/V20 并重排融合前20条。未提供 preset 时，search 原有1～20范围、mode选择及省略mode时的明确降级规则保留；context/ask 仍限1～5。fast 即使传了重排许可，也不执行翻译、BM25、RRF 或重排。
 
 增强另需配置独立的查询翻译服务：
 
@@ -203,7 +226,7 @@ HTTP `GET /v1/search` 把以下字段放在查询参数，MCP `search` 使用同
 
 翻译只发送原问题，不发送资料正文，也不请求答案、补充定义或动态选权；中文译为英文、英文反向译为中文。只接受一次有界的结构化译文，无自动修复或重试。它不借用回答生成许可，也不因生成许可为 true 而开放。原问题和译文优先同批向量编码，文档向量共用，向量查询仅执行一次。候选正文重排另外核对 `NOODLE_RERANK_ALLOW_CLOUD` 与本次重排许可。
 
-两个档位共用现有目录、授权和固定修订/解析视图回读。响应增加 `requested_preset`、`actual_preset`、`preset_completed`、`search_profile_hash` 和各阶段状态；这些表示本次链路，不保证全库索引覆盖完整。必经步骤失败在共享 search 中抛出错误，context/ask 同步停止，生成次数为零；增强不会把未重排结果当成功档位交付。无当前获准资料可成功返回空列表；有合法资料但完全没有兼容向量时返回 `VECTOR_INDEX_NOT_READY`。部分向量覆盖可返回已核验结果，同时给出 `vector.status=partial`，不能据此判断全库无答案。旧无 preset 的显式 hybrid 重排降级仍按下节说明保留。
+两个档位共用现有目录、授权和固定修订/解析视图回读。HTTP/内部响应增加 `requested_preset`、`actual_preset`、`preset_completed`、`search_profile_hash` 和各阶段状态；这些表示本次链路，不保证全库索引覆盖完整。必经步骤失败在共享 search 中抛出错误，context/ask 同步停止，生成次数为零；增强不会把未重排结果当成功档位交付。无当前获准资料可成功返回空列表；有合法资料但完全没有兼容向量时返回 `VECTOR_INDEX_NOT_READY`。部分向量覆盖可返回已核验结果，同时给出 `vector.status=partial`，不能据此判断全库无答案。旧无 preset 的显式 hybrid 重排降级仍按下节说明保留。
 
 模板仍用 `v2 + lexical`、云默认关闭。900/135 与 v4/1024 是已选并评测的配置；按下节自行准备 tokenizer、切片和文档向量后再查询，不在 search 中暗中建索引。切片配置未变且输入兼容时复用已有向量，无需为增强档再建一份。
 
@@ -218,7 +241,7 @@ HTTP `GET /v1/search` 把以下字段放在查询参数，MCP `search` 使用同
 两类外发分别授权：
 
 - 建文档向量：本人调用 `POST /v1/index/embeddings`，明确传 `allow_cloud=true`；仅覆盖本次固定资料和配置。PDF 的解析许可不替代这次许可。
-- 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，每次 HTTP/MCP 搜索再传 `allow_cloud=true`。这只允许发送本次搜索句（增强档还包含译文），不重新发送原文。
+- 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，HTTP 搜索再传 `allow_cloud=true`；MCP 由可信客户端 profile 允许对应档位。这只允许发送本次搜索句（增强档还包含译文），不重新发送原文。
 
 请求沿用用户已有系统代理和证书配置，保留 TLS 校验，禁止重定向；每批最多10条输入，连接及读写等待分别设为30秒，无自动重试；这不是整批总耗时保证。失败需本人检查后重新调用，已完整发布且输入与配置未变的文档向量可以复用。
 
@@ -229,13 +252,13 @@ HTTP `GET /v1/search` 把以下字段放在查询参数，MCP `search` 使用同
 | 同步和解析 | 沿用 Markdown/PDF 接口，先得到固定修订与解析视图 |
 | 建切片和词法索引 | 本人向 `POST /v1/index` 传 `{}` 或 `{"prefix":"courses"}` |
 | 建文档向量 | 本人向 `POST /v1/index/embeddings` 传 `{"prefix":"courses","allow_cloud":true}`；也可省略 prefix 处理全部符合条件的资料 |
-| 搜索并核对 | HTTP/MCP `search` 返回命中，将命中的 `read_args` 原样传给读取接口或 MCP `read` |
+| 搜索并核对 | HTTP search 命中的 read_args 传给 HTTP 读取接口；MCP search 的 source_ref 传给 read_source |
 
 向量构建在网络返回后复核修订、解析视图、目录和完整切片集合，按一份文件完整发布。正文、解析或切片配置变化后，旧向量不再算当前索引；只移动文件、不改内容时可复用。中途失败不会把半份结果标成完成。开发库升级前先备份，迁移不等于重新解析或自动向量化用户资料。
 
 ### 选择搜索模式
 
-HTTP `GET /v1/search` 和 MCP `search` 都增加 `mode`、`allow_cloud`，其他过滤参数不变。例如 MCP 可传 `{"query":"最大间隔分类器","mode":"vector","allow_cloud":true,"top_k":5}`；HTTP 把相同字段放在查询参数中。
+以下旧 mode 仅保留在 HTTP/内部入口，MCP 使用上节两工具契约。HTTP `GET /v1/search` 可传 `{"query":"最大间隔分类器","mode":"vector","allow_cloud":true,"top_k":5}`；实际 HTTP 调用把这些字段放在查询参数中。
 
 | 调用 | 行为 |
 | --- | --- |
@@ -251,7 +274,7 @@ HTTP `GET /v1/search` 和 MCP `search` 都增加 `mode`、`allow_cloud`，其他
 
 在忽略的本地配置中设置 `RERANK_API_KEY`、`RERANK_ENDPOINT`（获准的完整 HTTPS 原生接口 URL）和 `RERANK_MODEL=qwen3-rerank`。`NOODLE_RERANK_ALLOW_CLOUD` 默认 false；只有本机政策与本次 `allow_rerank_cloud=true` 同时许可，且使用旧 `mode=hybrid` 或 `preset=enhanced`，才会把问题及当前授权候选正文发送给重排服务。查询向量化、正文生成和重排许可彼此独立。
 
-HTTP/MCP 搜索可传 `{"query":"示例条件","mode":"hybrid","allow_cloud":true,"allow_rerank_cloud":true,"top_k":5}`。服务先取词法和向量各20片，按片段身份去重，以等权RRF k10排列并截取前20片交给重排，再取最终命中；不会先截成5片。两路各20、重排最多20、默认输出5分别控制不同步骤；RRF的k10是排名公式常数，不是候选数。未选择这条路径时，原 hybrid 等权 k60 保持不变。
+HTTP 搜索可传 `{"query":"示例条件","mode":"hybrid","allow_cloud":true,"allow_rerank_cloud":true,"top_k":5}`。服务先取词法和向量各20片，按片段身份去重，以等权RRF k10排列并截取前20片交给重排，再取最终命中；不会先截成5片。两路各20、重排最多20、默认输出5分别控制不同步骤；RRF的k10是排名公式常数，不是候选数。未选择这条路径时，原 hybrid 等权 k60 保持不变。
 
 重排响应给出 `rerank.requested`、`rerank.actual` 与 `rerank.degraded_reason`。旧无 preset 调用中，重排预算拒绝、超时或无效响应可明确降级到同一候选池的等权 k10，`actual=false`；这不算实际完成重排。增强预设固定重排，遇到这些错误直接失败，不返回可用于后续生成的部分命中。权限、版本或外发政策变化拒绝交付。发送前、响应后和最终交付前复核整个送出候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留 TLS 校验和系统代理、禁止重定向与自动重试。
 
@@ -274,7 +297,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 ## G2阶段性有界问答
 
-`POST /v1/ask-knowledge` 与 MCP `ask_knowledge` 共用一次搜索、固定修订回读、至多一次生成。请求示例（公开合成问题）：
+`POST /v1/ask-knowledge` 和内部评测共用一次搜索、固定修订回读、至多一次生成；ask_knowledge 不再注册 MCP。请求示例（公开合成问题）：
 
 ~~~json
 {"query":"示例中的两个条件是什么？","top_k":5,"mode":"lexical","allow_query_cloud":false,"allow_generation_cloud":true}
@@ -291,7 +314,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 ## 不生成答案的共享证据入口
 
-`POST /v1/retrieve-context` 和 MCP `retrieve_context` 一次检索后组装证据，不需要回答模型或生成许可。例：
+HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答模型或生成许可；MCP 新 search 复用同一组装层，不再注册 retrieve_context。例：
 
 ~~~json
 {"query":"示例中的适用条件","mode":"lexical","expansion":"adjacent"}
@@ -301,6 +324,24 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 向量/重排仍分别要求已有本机及本次请求许可；这个入口不会隐式调用生成。组装前、后及发生读取错误时复查当前权限、修订和索引状态，包括实际已发送的完整重排池。上下文返回不替外部宿主保证其之后的改写。
 
-`ask_knowledge` 的HTTP/MCP/SSE现也接受相同 `expansion`，仍最多生成一次，默认不扩展。该入口保留既有G2问答验收和后续G3必要Web联调；最终由Web LangGraph与外部Agent各自组织答案，共享证据层。运行时通过原核心问答/引用/缺证/权限/版本用例、Web/测试完成迁移、外部宿主解除依赖后，才退役ask注册与无人使用生成入口；当前未删除。
+`ask_knowledge` 的 HTTP/SSE 现也接受相同 `expansion`，仍最多生成一次，默认不扩展。该入口保留既有G2问答验收和后续G3必要Web联调；最终由Web LangGraph与外部Agent各自组织答案，共享证据层。本轮可先撤销 ask 的 MCP 注册，HTTP/SSE/评测继续保留；运行时通过原核心问答/引用/缺证/权限/版本用例、Web/测试完成迁移、外部宿主解除依赖后，再删除无人使用的底层生成入口。
 
 评测 `evaluate_answers.py --expansion none|adjacent` 使用v2冻结契约，记录上下文schema、策略hash、1800/6000上限及计数器；历史v1冻结只配合历史代码复现，当前运行明确拒绝，不能把旧none成绩当新adjacent结果。三层实际证据仅在内部trace取得；正式工具不返回预算前扩展全文。效果与尚未实测项见 [评测说明](../evals/README.md)。
+
+
+## 本轮离线证据筛选的边界
+
+MCP 两工具适配已完成阶段一必要验证；阶段二33项离线、2项新增 PostgreSQL 测试通过，并已复用旧题与候选缓存完成零生成对照。只在原始 Top5 后筛选：fast 比较余弦分数，enhanced 比较 rerank_score；不增加早期 BM25/向量过滤，本轮候选均有新增事实损失，未获采纳，两档默认保持 off。候选排序、完整重排池和两档算法不因后置筛选改变。
+
+可选分数下限由可信本地配置控制，不是 MCP 模型参数；本轮实验没有选出可上线的数值，保留空值：
+
+~~~dotenv
+NOODLE_FAST_MIN_SCORE=
+NOODLE_ENHANCED_MIN_SCORE=
+~~~
+
+空值表示 off。`NOODLE_FAST_MIN_SCORE` 比较 fast 原始 Top5 的余弦 `score`，`NOODLE_ENHANCED_MIN_SCORE` 比较 enhanced 原始 Top5 的 `rerank_score`，二者不可共用标尺。配置数值后按 `score >= threshold` 保留原有顺序，不保底留下 Top1；筛选发生在证据合并和预算裁剪之前，本地 BM25 不套用这两个下限。它们不增加 `min_score` 或 `answerability` 等 MCP 参数/结果字段；普通 MCP 证据仍只有 text/source_name/source_ref。修改配置需重启服务。
+
+本轮 fast 回放150题，enhanced 严格子集143题（排除7道历史翻译回退）。最低候选阈值分别造成2题丢4个必要事实、1题丢1个必要事实，虽然减少参考 token，仍不满足采纳门槛。保持 off 时，两档14道候选原件缺证题均返回非空证据；fast 另有27道、enhanced 20道可答题未找齐必要事实但仍非空。因此不能把非空证据视为答案完整，也不能用单分数阈值证明可靠识别 partial 或正确拒答。原始/预算后覆盖、候选阈值和分母见 [评测说明](../evals/README.md)。
+
+旧真实资料题已曝光，问答对仅作开发与分组回放；人工语义标注未完成，增强缓存另有7道历史翻译回退。只有 query、完整有序候选池、输入正文/模板及模型指纹一致才复用分数。无对应缓存的新题记待验，本轮不新增向量、重排、真实问答生成或模型裁判调用。离线事实覆盖和格式检查不能证明能可靠识别所有缺证，也不代替最终回答的引用支撑评测。Web/G3 尚未开始。

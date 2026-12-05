@@ -118,6 +118,8 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
         claims, citations, gaps = _validate(generated.payload, mapping)
         if context["audit"]["dropped_chunk_ids"]:
             gaps.append("部分检索证据因上下文预算未送入模型，回答只覆盖实际提供的证据。")
+    elif context["audit"]["selection"]["dropped_chunk_ids"] and not context["audit"]["selection"]["kept_chunk_ids"]:
+        gaps = ["本次检索候选均未达到相关性阈值，未调用回答模型；不能据此断言整个知识库没有答案。"]
     elif retrieved["matches"]:
         gaps = ["获准证据完整单元超过本次上下文预算，未调用回答模型。"]
     notify("verifying")

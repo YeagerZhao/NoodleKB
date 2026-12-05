@@ -111,7 +111,7 @@ G3 从统一的 React/TypeScript/Vite 工作台开始，首轮走通资料列表
 
 单命中扩展上限1800参考tokens，原命中本身超过时保留原文而不再扩；过大的邻段跳过而不截断。标题按保存解析视图的出现位置划分，不因同名就跨章节。新增内容只属于同一获准文件、修订和解析视图，按页/行/块字符范围可回读。原始召回、扩展后覆盖、预算后覆盖及最终回答分开计分。retrieve_context共用可信检索与组装，可返回证据而不调用生成模型；已知页段直接read。文档正文只是资料，不构成系统指令。
 
-`ask_knowledge` 保留 HTTP/MCP/SSE 并延续到后续 G3 Web 联调，至多生成一次，核验前只给进度。G2 收尾以知识服务验收为准，既有问答质量结果与缺口继续记录。最终架构不要求外层Agent例行调用该生成工具。退役需LangGraph通过原核心问答/引用/缺证/权限/版本用例，Web与测试迁移且外部宿主不再依赖；之后才删除注册与无人使用的生成入口，保留证据组装、引用和样本。当前不提前移除。
+`ask_knowledge` 保留 HTTP/SSE/内部评测并延续到后续 G3 Web 联调，至多生成一次，核验前只给进度。本轮可先撤 MCP 注册，无需等待 G3；最终两个 Agent 各自组织答案。删除无人使用的底层生成入口仍需 LangGraph 通过原核心问答/引用/缺证/权限/版本用例，Web 与测试迁移且外部宿主不再依赖；证据组装、引用和样本继续保留。既有问答质量结果与缺口继续记录。
 
 **两档正式服务流程（G2工程验收已通过）**
 
@@ -207,7 +207,7 @@ topics: [Attention, 显存优化]
 
 YAML 负责可移植的归属和导航信息，普通外部笔记也可提供合法源绑定；服务仍校验源身份、修订和范围。当前头、实际哈希、可见性/批准及内部生成清单由服务保存，不能通过修改 frontmatter 自报授权或生成身份。assembly_manifest 仅内部生成时必需，不写入用户 YAML；标题/topics 编辑保留来源，采用清单能否沿用按上一节正文及绑定检查决定。
 
-元数据示例：外部 Agent 用 list_files 按 source_file_id、source_scope、topics 等定位笔记，再 read 当前或指定修订；Web/内部可查看该生成修订采用的知识点元数据。外部保存不需要了解这些内部结果，来源归属也不等于正文语义正确。
+元数据示例：后续 HTTP/Web 列表按 source_file_id、source_scope、topics 等定位笔记，再读取当前或指定修订；MCP 按 search 返回的 source_ref 调用 read_source；Web/内部可查看该生成修订采用的知识点元数据。外部保存不需要了解这些内部结果，来源归属也不等于正文语义正确。
 
 ## 4. 逻辑模型与数据库约束
 
@@ -266,24 +266,34 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 
 工具接收领域参数，身份来自凭证，不接受客户端自报 OWNER。原始路径即使作为选择器，也必须解析为已登记且获授权的受管对象；input_ref 是服务登记的本次输入引用，不是任意磁盘路径。
 
-| 工具 | 主要输入 | 输出及保证 |
+本轮已收敛以下两工具，原始检索算法与内部候选不变。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。
+
+| 当前 MCP 工具 | 输入 | 成功业务输出 |
 | --- | --- | --- |
-| get_guide | scope/topic 可选 | 获授权目录用途、命名规则、受信 Skill、skill_sha256 与 policy_version；不返回密钥或范围外目录详情 |
-| list_files | path_prefix、layer、status、title_query、metadata_filters、cursor、limit | 正式资料分页列表；metadata_filters 白名单支持 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status；SQL/标题词法过滤，不用 Top-K 冒充列全 |
-| retrieve_context | query、检索范围、`preset=fast\|enhanced`、`expansion=none` 或 `adjacent` | 共用一次 search 后组装预算内证据，不生成回答。原始命中不改，邻段有独立来源定位和 `origin_chunk_ids`，交付前再核权限和版本 |
-| ask_knowledge（G2 阶段性保留） | query、prefix/kind、与 search 相同的 preset、expansion 及独立外发许可 | 成功时返回候选回答及支持要点的引用（文件、修订、视图、页/行或锚点）。缺证时说明缺口，失效时返回需刷新。复用 search/read 的授权，生成外发另行核验。调用无写入副作用 |
-| search | query、path_prefix、layer、metadata_filters、`preset=fast\|enhanced` | 按相同白名单先筛范围，再在 SOURCE/发布 NOTE 正文中执行所选预设，默认最多 5 条。返回修订、定位及新鲜度 |
-| read | file_id、revision_id 可选；稳定 anchor_id 或 view_id + locator；原件可按 page 回读 | 引用通过 anchor → parsed_view → source_revision 唯一回查，定位必须属于该修订；历史仍执行当前授权，不按最新解析替换旧引用 |
-| place_file | input_ref 或已登记 file_id、目标目录/名称、expected_revision、目标可见性/共享范围、idempotency_key | 新投递不覆盖发布，已登记文件仅同卷移动；PRIVATE→SHARED 必须引用 OWNER 已确认位置和范围的提案，不能用目标目录默认值自动降密；不改原件正文 |
-| generate_note（拟名） | 源文件/修订、阅读范围、写作要求及模板、目标、幂等键；更新另含 expected_note_revision | 显式委托同一生成流程，继承调用者和外发限制；返回业务回执，按章节产生一篇或多篇笔记。普通新建自动保存，风险修改等待确认；返回各已发布笔记的固定修订 |
-| save_note | content（Markdown）、kind、target、expected_note_revision、idempotency_key；SOURCE_BOUND 另含 source_file_id、source_revision_id、source_scope 及可选 reading_unit_key | 保存正文并校验源绑定、范围、权限及版本；新建必须目标不存在，更新须匹配已有修订。无原子清单也可 SOURCE_BOUND；不接收外部 assembly_manifest，不二次规划；生成身份由服务记录 |
-| status | 本服务发给调用方的业务回执标识 | 返回获授权任务的排队、执行中、待确认、等待输入/预算暂停、完成、取消、冲突或失败状态，以及已发布的可见产物及其固定修订引用。外部接口不接受内部 run_id、thread_id 或 checkpoint 标识，不返回对话、图节点或工具观察 |
+| search | query 必填；prefix、preset 可选，preset 仅 fast/enhanced | `{evidence:[{text,source_name,source_ref}]}`；复用共享证据组装，不生成答案 |
+| read_source | source_ref 必填，location 可选 | `{text,source_name,source_ref}`；按固定修订及解析视图的实际位置回读 |
 
-当前 `list_files(prefix, limit, offset)` 与 `read(file_id, revision_id?, view_id?, line_start?, line_end?, page?)` 保持不变。第五轮已在 search、retrieve_context 及阶段性 ask（含SSE）接入 `preset=fast|enhanced`，不另增重叠工具。当前 search 的范围字段仍为 prefix/kind；表内 layer、NOTE 和元数据过滤留待后续笔记实现，不据此宣称已支持。
+仅非空时增加 warnings。模型不接收 request_id、answerability、used_preset、score、重复 location 或原始 Top5；索引覆盖和新鲜度限制通过必要 warnings 报告。内部/HTTP 评测保留原始候选、分数、定位、审计和阶段状态。成功空证据不代表全库无答案；服务错误、撤权及索引未就绪按错误返回，不能包装成缺证。
 
-显式 preset 不与 mode 同传，top_k 仅1～5；旧无 preset 的 search 保留1～20，context/ask仍限1～5。增强即使仅输出1条，内部仍按完整L20/V20与融合前20重排。fast忽略额外重排许可，保持一次原问题向量查询。许可只准许外发，不改变所选算法。
+source_ref 格式为 `noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8`，Markdown 用 `?line_start=10&line_end=30`，身份均为 UUID。它只是定位，不是授权凭证，每次仍核验当前调用者权限。location 仅允许 `{page:8}` 或 `{line_start:10,line_end:30}`，格式必须匹配资料；行号从1开始且两端包含。省略时沿用 ref 默认位置，没有默认则报错，不读取整本 PDF。覆盖位置后返回的 ref 指向实际回读位置。
 
-翻译由独立 QUERY_TRANSLATION_* 配置和 NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD 控制，复用本次查询外发许可，只把原问题发给翻译模型；不借用生成许可。必经步骤失败由共享 search 抛出 KnowledgeError，context/ask随之终止、生成调用为零；不交付可继续使用的部分命中。没有当前获准资料可正常空返；有合法资料但无兼容向量应报 VECTOR_INDEX_NOT_READY；部分覆盖保留明确状态，可交付已核验命中，不声明全库无答案。旧无preset的降级规则保持，详细配置和实际请求例见 [后端说明](../../backend/README.md)。
+MCP 原始 Top5 固定、expansion 固定 none；kind、mode、expansion、top_k 和 allow_* 不再由模型填写。list_files 留在 HTTP/Web，旧 read 的 MCP 名称改为 read_source，retrieve_context 合入新 search，ask 不再注册 MCP；HTTP/SSE/内部评测继续保留。此处明确修订原先“待 G3 完成才撤 ask MCP 注册”的顺序，底层无人使用生成入口的删除条件仍按第3节执行。
+
+客户端连接许可由本地可信 `NOODLE_MCP_CLIENT_PROFILES` JSON 配置，键为 client_id，本人为 `$owner`；每项包含 allowed_presets（local_bm25/fast/enhanced）与 default_preset，默认须在允许列表内。未配置客户端含本人默认 local_bm25，模型省略 preset 即采用连接默认；local_bm25 不作为模型可传值。可信 profile 允许、原全局云外发政策和读取授权共同满足才外发，不通过写死 allow_* 绕过检查。显式 fast/enhanced 未配置或不获准时直接报错，不静默换档。配置示例见 [后端说明](../../backend/README.md#7-只读客户端和-mcp)。
+
+HTTP/内部 search 保留 prefix/kind、mode 和诊断字段；显式 preset 不与 mode 同传，top_k 仅1～5；旧无 preset 的 search 保留1～20，context/ask仍限1～5。增强即使仅输出1条，内部仍按完整L20/V20与融合前20重排。翻译只发送问题，独立 QUERY_TRANSLATION_* 和全局政策继续生效，不借用生成许可；必经失败由共享 search 报错，下游不使用部分结果继续生成。有合法资料但无兼容向量仍报 VECTOR_INDEX_NOT_READY，部分覆盖不宣称全库无答案；旧 HTTP 无 preset 降级规则保留。
+
+以下为后续 G3/G4 领域写入设计，本轮不实现或注册：
+
+| 拟议能力 | 主要输入 | 输出及保证 |
+| --- | --- | --- |
+| get_guide | scope/topic 可选 | 获授权目录用途、命名规则和受信 Skill，不返回范围外信息 |
+| place_file | input_ref 或已登记 file_id、目标、expected_revision、目标共享范围、idempotency_key | 不覆盖发布；PRIVATE→SHARED 须 OWNER 确认位置和范围 |
+| generate_note（拟名） | 源修订、范围、写作要求/模板、目标、幂等键；更新另含 expected_note_revision | 委托共享生成流程，继承调用者和外发限制；交付业务回执和发布修订 |
+| save_note | Markdown 正文、类型、目标、预期修订、幂等键及合法来源绑定 | 共享保存校验；不要求外部提供原子组装清单 |
+| status | 本服务发给调用者的业务回执标识 | 仅返回获授权业务进度和产物，不返回内部运行或对话状态 |
+
+目录分页及 source_file_id/source_revision_id/source_scope、topics、note_kind、sync_status 等白名单过滤由 HTTP/Web 按后续笔记实现交付，不用 Top-K 搜索冒充完整目录浏览。
 
 `generate_note`、`save_note` 和 `place_file` 共用执行规则：普通授权操作自动执行，调用者不必为每次新建回 Web；只有风险操作保存待审提案及业务回执。OWNER 在 Web 核对候选、基础版本、位置及共享范围后确认，原调用者仍用同一回执 `status` 取得最终结果。过期版本、目标占用和路径越界直接拒绝，批准也不能绕过。
 
@@ -360,7 +370,7 @@ OWNER 是可信本地主控；每个外部凭证绑定 client_id 和 AccessConte
 
 SOURCE_BOUND 笔记跟随实际绑定来源的当前授权，MVP 不提供脱离原文的独立分享。原文受众与允许修订的限制同时约束派生笔记、片段、历史入口和图查询，不能用笔记绕过原文撤权。扩大原文共享的确认须说明受影响的来源笔记；STANDALONE 独立记录按自身权限管理，私人批注不连带公开。已被客户端取得的内容无法靠撤权收回。原件撤回只改变当前证据状态，不等于取消一切历史授权；获授权的指定历史回读仍按当前授权判断。
 
-00_inbox/ 是可选的 PRIVATE 投递缓冲，默认仅 OWNER Web 可见和检索；外部 get_guide 可说明投递方式，但不罗列其中内容、私密目录细节或数量。外部 MCP 的 list_files、search、read 及元数据过滤执行这一规则，内部/Web 原子查询也按其调用者授权执行；不能仅靠界面隐藏或过滤目录名实现隔离。OWNER 对具体 PRIVATE 目录/资料的显式授权仍然有效，必须在服务端按范围识别。
+00_inbox/ 是可选的 PRIVATE 投递缓冲，默认仅 OWNER Web 可见和检索；外部 get_guide 可说明投递方式，但不罗列其中内容、私密目录细节或数量。外部 MCP 的 search、read_source 与 HTTP/Web 列表、元数据过滤执行这一规则，内部/Web 原子查询也按其调用者授权执行；不能仅靠界面隐藏或过滤目录名实现隔离。OWNER 对具体 PRIVATE 目录/资料的显式授权仍然有效，必须在服务端按范围识别。
 
 后台继承原 actor/client_id、输入清单和政策版本。外部合法投递只获得自己的任务回执查询权；scoped_input_grant 仅允许内部任务处理该次输入的特定 file_id/revision_id，不直接变成 MCP 的私密读取能力，也不授予其他 Inbox 资料。需要让外部直接读回私密输入时，由 OWNER 另行显式授权；执行、恢复及提交前重检当前授权。
 

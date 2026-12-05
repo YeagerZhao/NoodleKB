@@ -40,8 +40,16 @@ class Settings:
     translation_model: str = ""
     translation_provider_id: str = "openai-compatible"
     translation_allow_cloud: bool = False
+    mcp_client_profiles: object = field(default_factory=dict, repr=False)
+    fast_min_score: float | None = None
+    enhanced_min_score: float | None = None
 
     def __post_init__(self) -> None:
+        from .evidence_selection import parse_threshold
+        object.__setattr__(self, "fast_min_score", parse_threshold(self.fast_min_score, "NOODLE_FAST_MIN_SCORE"))
+        object.__setattr__(self, "enhanced_min_score", parse_threshold(self.enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE"))
+        from .mcp_policy import parse_profiles
+        object.__setattr__(self, "mcp_client_profiles", parse_profiles(self.mcp_client_profiles))
         if bool(self.translation_api_key) != bool(self.translation_base_url):
             raise ValueError("Translation key and endpoint must be configured together")
         if self.translation_api_key:
@@ -119,4 +127,7 @@ class Settings:
             translation_model=os.environ.get("QUERY_TRANSLATION_MODEL", "").strip(),
             translation_provider_id=os.environ.get("QUERY_TRANSLATION_PROVIDER_ID", "openai-compatible").strip(),
             translation_allow_cloud=os.environ.get("NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD", "false").casefold() == "true",
+            mcp_client_profiles=os.environ.get("NOODLE_MCP_CLIENT_PROFILES", "{}"),
+            fast_min_score=os.environ.get("NOODLE_FAST_MIN_SCORE", ""),
+            enhanced_min_score=os.environ.get("NOODLE_ENHANCED_MIN_SCORE", ""),
         )

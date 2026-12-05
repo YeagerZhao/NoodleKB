@@ -32,9 +32,7 @@ def test_http_mcp_and_progress_sse_share_fixed_answer_contract(database, roots):
         assert http.status_code == 200 and http.headers["cache-control"] == "no-store"
         body = http.json()
         mcp = rpc(client, reader, "tools/call", {"name": "ask_knowledge", "arguments": args}).json()["result"]
-        assert not mcp.get("isError")
-        result = structured(mcp)
-        assert result["claims"] == body["claims"] and result["citations"] == body["citations"]
+        assert mcp.get("isError") is True  # Phase-only generation is no longer registered on MCP.
         citation, = body["citations"]
         assert all(citation[key] == doc[key] for key in ("file_id", "revision_id", "view_id"))
         read_args = citation["read_args"]
@@ -48,9 +46,9 @@ def test_http_mcp_and_progress_sse_share_fixed_answer_contract(database, roots):
         for event in events[:-1]:
             assert event.startswith("event: progress\n")
             assert set(json.loads(event.split("data: ", 1)[1])) == {"stage"}
-        assert len(service.answer_client.calls) == 3
+        assert len(service.answer_client.calls) == 2
         denied = client.post("/v1/ask-knowledge", headers=reader, json={"query": "conditions"})
-        assert denied.status_code == 403 and len(service.answer_client.calls) == 3
+        assert denied.status_code == 403 and len(service.answer_client.calls) == 2
 
 
 @pytest.mark.parametrize("change", ["revoke", "disable", "withdraw", "observation", "new_revision", "new_view"])

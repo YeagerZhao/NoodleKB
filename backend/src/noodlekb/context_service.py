@@ -4,7 +4,8 @@ from time import perf_counter
 from .access import OWNER
 from .errors import KnowledgeError
 from .indexing import normalize_prefix
-from .qa_context import build_context, reference_count, validate_expansion
+from .qa_context import assemble_units, build_context, reference_count, validate_expansion
+from .evidence_selection import select_matches
 from .qa_state import verify_current
 
 
@@ -16,9 +17,17 @@ def context_counter(service):
 def assemble_context(service, search_result, actor, prefix, kind, counter, *, budget=6000, expansion="none", counter_identity=None):
     """Only an in-process trusted search result belongs here, never client JSON."""
     verify_current(service, search_result["matches"], actor, prefix, kind, search_result)
+    preset = search_result.get("actual_preset")
+    threshold = getattr(service, f"{preset}_min_score", None) if preset in {"fast", "enhanced"} else None
     try:
-        context = build_context(service, search_result["matches"], actor, counter, budget, expansion=expansion,
+        if threshold is not None:
+            # Verify every original hit before filtering: a low score must not
+            # hide damaged snapshots, mismatched text or revoked fixed reads.
+            assemble_units(service, search_result["matches"], actor)
+        kept, selection = select_matches(search_result["matches"], preset=preset, threshold=threshold)
+        context = build_context(service, kept, actor, counter, budget, expansion=expansion,
                                 counter_identity=counter_identity)
+        context["audit"]["selection"] = selection
     except KnowledgeError:
         # A revoked fixed read must not bypass the same current-state diagnosis.
         verify_current(service, search_result["matches"], actor, prefix, kind, search_result)

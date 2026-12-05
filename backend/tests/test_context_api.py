@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from noodlekb.retrieval import _fragment_matches
+from noodlekb.source_refs import parse_source_ref
 from test_read_access import app_for, create_client, grant, rpc
 from test_search_api import structured
 from test_qa_api import setup
@@ -24,10 +25,14 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
             assert http.status_code == 200 and http.headers["cache-control"] == "no-store"
             result = http.json()
             assert result["retrieval"] == expected
-            mcp = rpc(client, reader, "tools/call", {"name": "retrieve_context", "arguments": arguments}).json()["result"]
-            assert not mcp.get("isError")
-            via_mcp = structured(mcp)
-            assert via_mcp["context"] == result["context"] and via_mcp["retrieval"] == result["retrieval"]
+            if expansion == "none":
+                mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions"}}).json()["result"]
+                assert not mcp.get("isError")
+                evidence = structured(mcp)["evidence"]
+                assert [e["text"] for e in evidence] == [u["text"] for u in result["context"]["units"]]
+                for item in evidence:
+                    identity = parse_source_ref(item["source_ref"])
+                    assert identity["revision_id"] == document["revision_id"] and identity["view_id"] == document["view_id"]
             assert set(result["context"]) == {"units", "audit"}
             assert result["context"]["audit"]["expansion"] == expansion
             for unit in result["context"]["units"]:

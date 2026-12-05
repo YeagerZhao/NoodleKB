@@ -103,12 +103,12 @@ def test_http_mcp_and_qa_pass_explicit_rerank_permission(hybrid_service):
     http = client.get("/v1/search", headers=OWNER, params=args)
     assert http.status_code == 200 and http.json()["rerank"]["actual"]
     mcp = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": args}).json()["result"]
-    assert not mcp.get("isError") and structured(mcp)["rerank"]["actual"]
+    assert mcp.get("isError") is True  # Fine-grained controls remain on HTTP only.
     service.answer_client, service.allow_generation_cloud = FakeAnswers(), True
     body = client.post("/v1/ask-knowledge", headers=OWNER, json={"query": "needle", "mode": "hybrid",
         "allow_query_cloud": True, "allow_generation_cloud": True, "allow_rerank_cloud": True})
     assert body.status_code == 200 and body.json()["retrieval"]["rerank"]["actual"]
-    assert len(calls) == 3 and len(service.answer_client.calls) == 1
+    assert len(calls) == 2 and len(service.answer_client.calls) == 1
 
 
 @pytest.mark.parametrize("failure", ["provider", "budget"])

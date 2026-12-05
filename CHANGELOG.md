@@ -6,11 +6,19 @@
 
 ### Planned
 
+
 - Web阅读不再是G2门槛；G3从统一Web工作台的阅读/搜索/引用开始，再加入个人Agent、笔记和整理；G4补图谱及发布体验。G2第五轮工程验收已通过，后续Web仍未实施。
 
 - 已选两档的实验依据与匿名成绩保留在评测说明；Web档位选择尚未实现，正式服务代码接入记录见下方Changed，不把旧实验与本轮工程验收合并。
 
 ### Changed
+
+- 阶段一已将默认 MCP 收敛为 search(query,prefix?,preset?) 与 read_source(source_ref,location?)；search 复用证据组装，证据仅 text/source_name/source_ref，warnings 非空才出现。list_files 留 HTTP/Web，retrieve_context 合入 search，ask 撤 MCP 注册而保留 HTTP/SSE/内部评测；删除底层生成入口仍受迁移条件约束。可信 NOODLE_MCP_CLIENT_PROFILES 按客户端允许检索档位，未配置默认 local_bm25，与全局政策及资料授权共同约束外发。
+- 阶段一30项契约、56项相关 PostgreSQL 测试通过；真实 Codex app-server 0.173.0-alpha.4.1 恰好发现两个工具，完成搜索、固定引用回读及未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二结果见下条。
+
+- 阶段二交付可选的原 Top5 后分数筛选及审计，33项离线、2项新增 PostgreSQL 测试通过。仅复用旧真实题与缓存完成实验，fast150题、enhanced严格143题（排7道历史翻译回退）；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。本地 NOODLE_FAST_MIN_SCORE / NOODLE_ENHANCED_MIN_SCORE 空值关闭，分别比较余弦 score / rerank_score，不作为 MCP 参数。参考 token 减少不能抵消必要事实损失；证据非空不能说明已找齐，也不代表拒答能力达标。无新增真实问答、裁判或云调用，旧题曝光与未人审限制保留。
+
+以下工具名称保留各轮历史交付语义；当前 MCP 契约以上述两工具为准。
 
 - G2第五轮把本地 lexical 默认排序接为 BM25（k1=1.2、b=.75、Lucene IDF），与增强档共用完整授权池统计、真实词频和确定性并列。保留PG词项准入及现有索引，不新增搜索集群；旧参数继续接受，排名和分数可变化，ts_rank_cd保留历史离线对照。
 - HTTP/MCP search、retrieve_context及阶段ask（含SSE）接入fast/enhanced。fast仅原query向量；enhanced仅query翻译、双语BM25 L20＋两语单位化合并V20、2:3/k10 RRF前20、原query重排Top5。预设top_k限1～5且不与mode同传，内部候选深度不随输出缩减。必经失败直接报错、下游不继续生成；旧无preset降级规则保留，向量覆盖状态独立报告。

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from noodlekb.errors import KnowledgeError
 from noodlekb.models import FileRevision, KnowledgeChunk
+from noodlekb.source_refs import parse_source_ref
 
 from fastapi.testclient import TestClient
 
@@ -38,14 +39,20 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         body = http.json()
         assert body["matches"] and body["matches"][0]["file_id"] == doc["file_id"]
         via_mcp = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔", "prefix": "courses"}}).json()["result"]
-        assert not via_mcp.get("isError") and structured(via_mcp) == body
+        assert not via_mcp.get("isError")
+        evidence, = structured(via_mcp)["evidence"]
+        assert set(evidence) == {"text", "source_name", "source_ref"}
+        identity = parse_source_ref(evidence["source_ref"])
+        assert all(identity[key] == doc[key] for key in ("file_id", "revision_id", "view_id"))
+        fixed = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": evidence["source_ref"]}}).json()["result"]
+        assert not fixed.get("isError") and evidence["text"] in structured(fixed)["text"]
         hit = body["matches"][0]
         read_args = {key: value for key, value in hit["read_args"].items() if key != "file_id"}
         read = client.get(f'/v1/files/{hit["file_id"]}/read', headers=a, params=read_args).json()
         assert hit["text"] in read["text"] and read["view_id"] == hit["view_id"]
         assert client.get("/v1/search", headers=b, params={"query": "软间隔"}).json()["matches"] == []
         grant(client, "codex", doc, allowed=False)
-        assert structured(rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"])["matches"] == []
+        assert structured(rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"])["evidence"] == []
 
 
 def test_search_request_limits_are_consistent(database, roots):
@@ -88,7 +95,7 @@ def test_http_mcp_evidence_errors_are_explicit_and_do_not_leak(database, roots, 
             monkeypatch.setattr(service, "read_revision", unavailable)
         http = client.get("/v1/search", headers=authorized, params={"query": "SVM", "top_k": 1})
         assert http.status_code == status and http.json()["code"] == code
-        mcp = rpc(client, authorized, "tools/call", {"name": "search", "arguments": {"query": "SVM", "top_k": 1}}).json()["result"]
+        mcp = rpc(client, authorized, "tools/call", {"name": "search", "arguments": {"query": "SVM"}}).json()["result"]
         assert mcp.get("isError") is True and code in json.dumps(mcp)
         for response in (http.text, json.dumps(mcp)):
             assert private_body not in response and reference not in response

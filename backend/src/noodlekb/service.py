@@ -42,7 +42,7 @@ def check_unlinked_path(root: Path, relative: Path):
 
 
 class FileService:
-    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path, *, index_profile=None, embedding_client=None, allow_query_cloud=False, default_search_mode="lexical", answer_client=None, allow_generation_cloud=False, rerank_client=None, allow_rerank_cloud=False, translation_client=None, allow_translation_cloud=False):
+    def __init__(self, engine: Engine, knowledge_root: Path, data_root: Path, *, index_profile=None, embedding_client=None, allow_query_cloud=False, default_search_mode="lexical", answer_client=None, allow_generation_cloud=False, rerank_client=None, allow_rerank_cloud=False, translation_client=None, allow_translation_cloud=False, fast_min_score=None, enhanced_min_score=None):
         if engine.dialect.name != "postgresql":
             raise ValueError("G1 requires PostgreSQL")
         self.engine = engine
@@ -69,6 +69,9 @@ class FileService:
         self.translation_client = translation_client
         self.allow_translation_cloud = allow_translation_cloud
         self.translation_before_send = None
+        from .evidence_selection import parse_threshold
+        self.fast_min_score = parse_threshold(fast_min_score, "NOODLE_FAST_MIN_SCORE")
+        self.enhanced_min_score = parse_threshold(enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE")
         self._guard = None
         self._write_lock = threading.Lock()
 

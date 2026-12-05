@@ -86,7 +86,7 @@
 
 **理由：** 避免内层先生成、外层例行重写的双次生成。检索、回读与回答各自可测，才能区分哪个环节带来收益。简单备选是只读原命中，不默认扩展；新策略先用同一Top5、同模型/提示/预算做配对验证。
 
-**过渡：** `ask_knowledge` 保留 HTTP/MCP/SSE，承接既有 G2 问答验收和后续 G3 Web 联调，仍最多一次生成。G2 收尾只验知识服务，既有问答质量缺口留在原记录中。只有LangGraph通过原核心问答、引用、缺证、权限和版本用例，Web/测试迁移完成、外部宿主不再依赖后，才移除对外注册和无人使用的生成入口。证据组装、绑定与评测样本不删除。
+**过渡：** 本轮按已确认的新顺序先撤 ask_knowledge 的 MCP 注册，不等待 G3 完成；HTTP/SSE/内部评测继续承接既有 G2 验收及后续 Web 联调，仍最多一次生成。删除无人使用的底层生成入口仍需 LangGraph 通过原核心问答、引用、缺证、权限和版本用例，Web/测试完成迁移且外部宿主不再依赖。证据组装、绑定与评测样本不删除，既有质量缺口继续记录。
 
 **边界：** 不新增证据不足后的自主补查；有界相邻回读是确定性规则，不由模型追加搜索。内置Agent交付前核对实际证据，撤权不能只删引用而保留正文。外部宿主负责自己最终文本；引用定位通过不等于语义支撑通过。
 
@@ -124,9 +124,13 @@
 
 ## ADR-11：MCP 主接口与统一领域执行
 
-**选择：** MCP 最终暴露指南、列表、搜索、修订回读、可选证据组装、文件整理、笔记生成/保存和业务回执查询，接入对象为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
+**选择：** 本轮 MCP 仅注册 search(query,prefix?,preset?) 和 read_source(source_ref,location?)，先做适配再做缓存分数离线筛选。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。search 复用共享证据组装，成功返回 evidence 数组；read_source 回读固定来源，两者证据仅 text/source_name/source_ref，warnings 仅非空时出现。列表留 HTTP/Web，retrieve_context 合入 search；指南、文件整理、笔记生成/保存及业务回执留待 G3/G4，当前不注册。接入对象仍为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
 
 **理由：** 跨桌面宿主的工具描述与结构化调用更一致。协议不替代宿主规划，也不自动共享数据库、权限或聊天记忆。检查点归内部运行时，外部 `status` 只查询调用者获授权的业务结果。[MCP 架构](https://modelcontextprotocol.io/docs/learn/architecture)
+
+**参数与许可：** MCP 不让模型填写 kind/mode/expansion/top_k/allow_*；原始 Top5 固定、expansion none，两档算法不变。可信 NOODLE_MCP_CLIENT_PROFILES 按 client_id（本人 $owner）配置 allowed_presets 与 default_preset，未配默认 local_bm25。连接档位许可、全局外发政策和读取授权共同满足才外发；显式 fast/enhanced 未获准时报错，不静默降级。source_ref 绑定文件/修订/视图 UUID 及页码或行范围，不是授权凭证；read_source 省略 location 时必须有 ref 默认位置，无默认则报错，不取整本 PDF。模型输出不重复分数、位置或原始候选，诊断留内部/HTTP。
+
+**筛选边界：** 只在原 Top5 后比较 fast 余弦/enhanced rerank_score，本轮候选未满足零新增事实损失门槛，两档默认保持 off；不做早期 BM25/向量过滤。旧真实题与分数缓存只用于相同输入的开发/分组回放，旧题已曝光、候选未人审和7道历史翻译回退单列。本轮不新增真实问答生成或模型裁判，不把格式/事实规则检查解释为可靠检出所有缺证，Web/G3 尚未开始。
 
 **公共接口取舍：** 外部 save_note 直接接收 Markdown 及合法来源绑定；显式 generate_note（拟名）委托共享生成流程，带来源修订、范围、写作要求/模板及目标，更新时带预期笔记修订。两者共用领域保存校验和执行规则，外部只查业务回执及获准产物；生成器自行处理内部原子和清单。首版不提供独立 list_note_units MCP 工具；原子元数据保留内部/Web 查询，减少宿主对内部生成结构的依赖。
 

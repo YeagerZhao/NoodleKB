@@ -8,6 +8,7 @@ from noodlekb.api import create_app
 from noodlekb.folder_sync import sync_folder
 from noodlekb.models import ClientGrant, ReadClient, SourceFile
 from noodlekb.settings import Settings
+from noodlekb.source_refs import make_source_ref, parse_source_ref
 from test_pdf_ingest import FakeParser, complete, FIXTURES
 
 
@@ -73,25 +74,22 @@ def test_exact_grants_http_mcp_and_revocation(database, roots):
         assert rpc(client, {}, "tools/list").status_code == 401
         assert rpc(client, a, "tools/list").status_code == 200
         tools = rpc(client, a, "tools/list").json()["result"]["tools"]
-        assert {tool["name"] for tool in tools} == {"read", "list_files", "search", "ask_knowledge", "retrieve_context"}
-        for tool in tools:
-            if tool["name"] in {"search", "ask_knowledge"}:
-                permission = tool["inputSchema"]["properties"]["allow_rerank_cloud"]
-                assert permission["type"] == "boolean" and permission["default"] is False
-        mcp_read = rpc(client, a, "tools/call", {"name": "read", "arguments": {
-            "file_id": document["file_id"], "view_id": document["view_id"],
-        }}).json()["result"]
+        assert {tool["name"] for tool in tools} == {"search", "read_source"}
+        schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+        assert set(schemas["search"]["properties"]) == {"query", "prefix", "preset"}
+        assert set(schemas["read_source"]["properties"]) == {"source_ref", "location"}
+        ref = make_source_ref(document["file_id"], document["revision_id"], document["view_id"],
+                              {"line_start": 1, "line_end": 3})
+        mcp_read = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}}).json()["result"]
         assert not mcp_read.get("isError")
         assert document["revision_id"] in json.dumps(mcp_read)
-        denied = rpc(client, b, "tools/call", {"name": "read", "arguments": {"file_id": document["file_id"]}})
+        denied = rpc(client, b, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}})
         assert denied.json()["result"]["isError"] is True
 
         grant(client, "codex", document, allowed=False)
         assert client.get("/v1/files", headers=a).json() == []
         assert client.get(base, headers=a, params={"view_id": document["view_id"]}).status_code == 404
-        assert rpc(client, a, "tools/call", {"name": "read", "arguments": {
-            "file_id": document["file_id"], "view_id": document["view_id"],
-        }}).json()["result"]["isError"] is True
+        assert rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}}).json()["result"]["isError"] is True
         grant(client, "codex", document)
         client.put("/v1/clients/codex/enabled", headers=OWNER, json={"enabled": False})
         assert client.get(base, headers=a).status_code == 401
@@ -166,7 +164,8 @@ def test_client_pdf_page_reads_fixed_view_and_cannot_mix_documents(database, roo
         direct = client.get(base, headers=a, params={"view_id": doc["view_id"], "page": 2})
         assert direct.status_code == 200
         assert all(block["page"] == 2 for block in direct.json()["blocks"])
-        mcp = rpc(client, a, "tools/call", {"name": "read", "arguments": doc | {"page": 2}}).json()["result"]
+        ref = make_source_ref(**doc, location={"page": 2})
+        mcp = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}}).json()["result"]
         assert not mcp.get("isError") and "evidence on page 2" in json.dumps(mcp)
         assert client.get(f'/v1/files/{other["file_id"]}/read', headers=a,
                           params={"view_id": doc["view_id"]}).status_code == 404

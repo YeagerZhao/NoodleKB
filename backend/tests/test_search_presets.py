@@ -9,6 +9,8 @@ from noodlekb.access import Actor
 from noodlekb.errors import KnowledgeError
 from noodlekb.hybrid import rrf_merge
 from noodlekb.models import SourceFile
+from noodlekb.mcp_policy import parse_profiles
+from noodlekb.source_refs import parse_source_ref
 from noodlekb.query_translation import TranslationClient, TranslationConfig
 from noodlekb.vector_retrieval import merged_query_vector
 from test_hybrid_search import hybrid_service
@@ -194,7 +196,7 @@ def test_legacy_search_top6_remains_valid_but_preset_context_and_ask_reject_it(h
     legacy = {"query": "needle", "mode": "lexical", "top_k": 6}
     assert len(client.get("/v1/search", headers=OWNER, params=legacy).json()["matches"]) == 6
     result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": legacy}).json()["result"]
-    assert len(structured(result)["matches"]) == 6
+    assert result.get("isError") is True  # MCP no longer accepts legacy mode/top_k.
     for args in ({"query": "needle", "preset": "fast", "top_k": 6},
                  {"query": "needle", "preset": "fast", "mode": "vector"}):
         assert client.get("/v1/search", headers=OWNER, params=args).status_code == 422
@@ -215,23 +217,27 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     assert http.status_code == 200
     hit, = http.json()["matches"]
     args = {k: v for k, v in search_args.items() if k != "allow_cloud"} | {"allow_query_cloud": True}
-    for name in ("search", "retrieve_context", "ask_knowledge"):
-        call_args = search_args if name == "search" else args | (
-            {"allow_generation_cloud": True} if name == "ask_knowledge" else {})
-        result = rpc(client, OWNER, "tools/call", {"name": name, "arguments": call_args}).json()["result"]
-        assert not result.get("isError")
-        body = structured(result)
-        if name != "search":
-            response = client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=call_args)
-            assert response.status_code == 200
-            direct = getattr(service, name)(**call_args)
-            for value in (body, response.json(), direct):
-                assert value["retrieval"]["actual_preset"] == "enhanced"
-                assert value["retrieval"]["matches"][0]["read_args"] == hit["read_args"]
-                citation = value["citations"][0] if name == "ask_knowledge" else value["context"]["units"][0]["citation"]
-                assert citation["read_args"] == hit["read_args"]
-        else:
-            assert body["actual_preset"] == "enhanced" and body["matches"][0]["read_args"] == hit["read_args"]
+    client.app.state.mcp_profiles = parse_profiles({"$owner": {
+        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": "fast"}})
+    result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {
+        "query": "needle", "preset": "enhanced"}}).json()["result"]
+    assert not result.get("isError")
+    item, = structured(result)["evidence"]
+    assert set(item) == {"text", "source_name", "source_ref"}
+    assert parse_source_ref(item["source_ref"]) == hit["read_args"]
+    fixed = rpc(client, OWNER, "tools/call", {"name": "read_source", "arguments": {
+        "source_ref": item["source_ref"]}}).json()["result"]
+    assert not fixed.get("isError") and item["text"] in structured(fixed)["text"]
+    for name in ("retrieve_context", "ask_knowledge"):
+        call_args = args | ({"allow_generation_cloud": True} if name == "ask_knowledge" else {})
+        response = client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=call_args)
+        assert response.status_code == 200
+        direct = getattr(service, name)(**call_args)
+        for value in (response.json(), direct):
+            assert value["retrieval"]["actual_preset"] == "enhanced"
+            assert value["retrieval"]["matches"][0]["read_args"] == hit["read_args"]
+            citation = value["citations"][0] if name == "ask_knowledge" else value["context"]["units"][0]["citation"]
+            assert citation["read_args"] == hit["read_args"]
     stream = client.post("/v1/ask-knowledge/stream", headers=OWNER,
                          json=args | {"allow_generation_cloud": True})
     events = [part for part in stream.text.split("\n\n") if part.strip()]
@@ -239,7 +245,7 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     final = json.loads(events[-1].split("data: ", 1)[1])
     assert final["retrieval"]["actual_preset"] == "enhanced"
     assert final["citations"][0]["read_args"] == hit["read_args"]
-    assert len(service.answer_client.calls) == 4
+    assert len(service.answer_client.calls) == 3
 
 
 def test_weighted_rrf_and_unit_mean_have_independent_numeric_expectations():

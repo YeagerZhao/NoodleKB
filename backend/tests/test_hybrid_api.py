@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from test_hybrid_search import SyntheticEmbeddings
 from test_read_access import OWNER, app_for, create_client, grant, rpc
 from test_search_api import structured
+from noodlekb.source_refs import make_source_ref, parse_source_ref
 
 
 def semantic_result(value):
@@ -48,11 +49,10 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
             })
             assert mcp_response.status_code == 200
             mcp = mcp_response.json()["result"]
-            assert not mcp.get("isError")
-            assert semantic_result(structured(mcp)) == semantic_result(body)
+            assert mcp.get("isError") is True  # Legacy controls are HTTP-only.
             assert body["requested_mode"] == mode and body["actual_mode"] == mode
             assert body["degraded_reason"] is None
-            assert len(provider.calls) - before == (0 if mode == "lexical" else 2)
+            assert len(provider.calls) - before == (0 if mode == "lexical" else 1)
             hit, = body["matches"]
             for key in ("file_id", "revision_id", "view_id"):
                 assert hit[key] == document[key]
@@ -64,10 +64,14 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
                                           if key != "file_id"})
             assert via_http.status_code == 200
             via_mcp = rpc(client, reader, "tools/call", {
-                "name": "read", "arguments": read_arguments,
+                "name": "read_source", "arguments": {"source_ref": make_source_ref(
+                    hit["file_id"], hit["revision_id"], hit["view_id"],
+                    {k: v for k, v in read_arguments.items() if k in {"page", "line_start", "line_end"}})},
             }).json()["result"]
             assert not via_mcp.get("isError")
-            assert structured(via_mcp) == via_http.json()
+            assert structured(via_mcp)["text"] == via_http.json()["text"]
+            assert all(parse_source_ref(structured(via_mcp)["source_ref"])[k] == document[k]
+                       for k in ("file_id", "revision_id", "view_id"))
             assert hit["text"] in via_http.json()["text"]
             assert via_http.json()["revision_id"] == document["revision_id"]
             assert via_http.json()["view_id"] == document["view_id"]
@@ -85,7 +89,7 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
                     "name": "search", "arguments": arguments,
                 }).json()["result"]
                 assert mcp.get("isError") is True
-                assert "EMBEDDING_NOT_AUTHORIZED" in str(mcp)
+                assert "Unexpected keyword" in str(mcp) or "Extra inputs" in str(mcp)
                 assert len(provider.calls) == before
 
 
