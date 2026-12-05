@@ -217,17 +217,21 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     assert http.status_code == 200
     hit, = http.json()["matches"]
     args = {k: v for k, v in search_args.items() if k != "allow_cloud"} | {"allow_query_cloud": True}
+    from test_rag_search import FakeSelection, FakePlanning
+    original_answers = service.answer_client
+    service.answer_client, service.planning_client = FakeSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
-        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": "fast"}})
+        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
     result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")
-    item, = structured(result)["evidence"]
-    assert set(item) == {"text", "source_name", "source_ref"}
-    assert parse_source_ref(item["source_ref"]) == hit["read_args"]
-    fixed = rpc(client, OWNER, "tools/call", {"name": "read_source", "arguments": {
-        "source_ref": item["source_ref"]}}).json()["result"]
-    assert not fixed.get("isError") and item["text"] in structured(fixed)["text"]
+    item, = structured(result)["results"]
+    assert set(item) == {"text", "supports", "source_path", "source_ref"}
+    identity = parse_source_ref(item["source_ref"])
+    assert all(identity[k] == hit[k] for k in ("file_id", "revision_id", "view_id"))
+    assert item["text"] in service.read_revision(**identity)["text"]
+    assert len(service.answer_client.calls) == len(service.planning_client.calls) == 1
+    service.answer_client = original_answers
     for name in ("retrieve_context", "ask_knowledge"):
         call_args = args | ({"allow_generation_cloud": True} if name == "ask_knowledge" else {})
         response = client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=call_args)

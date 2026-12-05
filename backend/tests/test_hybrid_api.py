@@ -68,10 +68,8 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
                     hit["file_id"], hit["revision_id"], hit["view_id"],
                     {k: v for k, v in read_arguments.items() if k in {"page", "line_start", "line_end"}})},
             }).json()["result"]
-            assert not via_mcp.get("isError")
-            assert structured(via_mcp)["text"] == via_http.json()["text"]
-            assert all(parse_source_ref(structured(via_mcp)["source_ref"])[k] == document[k]
-                       for k in ("file_id", "revision_id", "view_id"))
+            assert via_mcp.get("isError")  # Precise reads remain available through HTTP.
+            assert "A margin separates" not in str(via_mcp)
             assert hit["text"] in via_http.json()["text"]
             assert via_http.json()["revision_id"] == document["revision_id"]
             assert via_http.json()["view_id"] == document["view_id"]

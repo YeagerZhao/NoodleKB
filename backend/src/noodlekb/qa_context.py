@@ -28,8 +28,8 @@ def context_profile_hash(expansion="none", counter_identity="unspecified-referen
 
 
 def validate_expansion(expansion):
-    if expansion not in ("none", "adjacent"):
-        raise KnowledgeError("INVALID_EXPANSION", "expansion 仅支持 none 或 adjacent。", 422)
+    if expansion not in ("none", "adjacent", "passage"):
+        raise KnowledgeError("INVALID_EXPANSION", "expansion 仅支持 none、adjacent 或 passage。", 422)
 
 
 def reference_count(text):
@@ -168,18 +168,19 @@ def _size(counter, units):
 def assemble_context_before_budget(service, matches, actor, counter, *, expansion="none"):
     """Internal trace surface; unbudgeted source text must never be returned by tools."""
     validate_expansion(expansion)
-    from .neighbor_context import adjacent_candidates
+    from .neighbor_context import adjacent_candidates, passage_candidates
     cache = {}
     records = [dict(hit, _rank=rank) for rank,hit in enumerate(matches)]
     original = assemble_units(service, records, actor, cache)
     skipped = []
-    if expansion == "adjacent":
+    if expansion in ("adjacent", "passage"):
         for rank,hit in enumerate(matches):
             own = assemble_units(service, [dict(hit, _rank=rank)], actor, cache)
             if _size(counter, own) > MAX_HIT_REFERENCE_TOKENS:
                 skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": "original_over_hit_budget"})
                 continue
-            neighbors, reason = adjacent_candidates(service, hit, actor, cache, rank)
+            expand = passage_candidates if expansion == "passage" else adjacent_candidates
+            neighbors, reason = expand(service, hit, actor, cache, rank)
             if reason:
                 skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": reason})
             for neighbor in neighbors:

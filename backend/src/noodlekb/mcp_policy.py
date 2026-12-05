@@ -13,6 +13,7 @@ PRESETS = frozenset({"local_bm25", "fast", "enhanced"})
 class ClientProfile:
     allowed_presets: frozenset[str] = frozenset({"local_bm25"})
     default_preset: str = "local_bm25"
+    allow_evidence_cloud: bool = False
 
 DEFAULT_PROFILE = ClientProfile()
 
@@ -37,15 +38,17 @@ def parse_profiles(raw):
     for client, value in raw.items():
         # Settings is frozen; dataclasses.replace revalidates its frozen map.
         if isinstance(value, ClientProfile):
-            value = {"allowed_presets": list(value.allowed_presets), "default_preset": value.default_preset}
+            value = {"allowed_presets": list(value.allowed_presets), "default_preset": value.default_preset, "allow_evidence_cloud": value.allow_evidence_cloud}
         if (not isinstance(client, str) or (client != "$owner" and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", client))
-                or not isinstance(value, dict) or set(value) != {"allowed_presets", "default_preset"}):
+                or not isinstance(value, dict) or not {"allowed_presets", "default_preset"} <= set(value) or bool(set(value) - {"allowed_presets", "default_preset", "allow_evidence_cloud"})):
             raise ValueError("Invalid MCP client profile")
         allowed, default = value["allowed_presets"], value["default_preset"]
         if (not isinstance(allowed, list) or not allowed or any(not isinstance(p, str) or p not in PRESETS for p in allowed)
                 or len(set(allowed)) != len(allowed) or not isinstance(default, str) or default not in allowed):
             raise ValueError("Invalid MCP preset permissions")
-        profiles[client] = ClientProfile(frozenset(allowed), default)
+        if type(value.get("allow_evidence_cloud", False)) is not bool:
+            raise ValueError("Invalid MCP evidence permission")
+        profiles[client] = ClientProfile(frozenset(allowed), default, value.get("allow_evidence_cloud", False))
     return MappingProxyType(profiles)
 
 def profile_for(app, actor):

@@ -6,21 +6,23 @@
 
 ### Planned
 
-- 规划共享有据问答：固定证据验证结构化合成A，冻结合成后单独验证Query拆分改写B，再接入MCP与内置Agent。内部目标返回逐事项答案、实际支持片段和固定来源，避免重复合成；外部MCP首版只提供检索证据，目标取消read_source注册，精准读取留内部。当前代码仍为search/read_source；单工具search及text/source_path/source_ref新证据结构待后续验收。本次只改文档，不调用真实模型，历史实验成绩不变。
-
-
-- Web阅读不再是G2门槛；G3从统一Web工作台的阅读/搜索/引用开始，再加入个人Agent、笔记和整理；G4补图谱及发布体验。G2第五轮工程验收已通过，后续Web仍未实施。
-
-- 已选两档的实验依据与匿名成绩保留在评测说明；Web档位选择尚未实现，正式服务代码接入记录见下方Changed，不把旧实验与本轮工程验收合并。
+- G3制作统一Web阅读/搜索/引用，再接LangGraph、笔记与整理；G4补来源/主题/双链图和发布体验。当前完整MVP尚未发布。
 
 ### Changed
+
+- 本轮将MCP收敛为唯一search(query,prefix?,preset?)，撤销read_source注册，精准读取保留内部/HTTP；返回改为status/results，每项text/supports/source_path/source_ref，无支持空数组，不再返回missing/coverage或额外答案。
+- 新MCP链入口冻结本次授权资料、版本和路径，撤权及更新从新请求生效；HTTP旧实时复查和后台写入保护保留。fast向量Top5后一次证据选择，enhanced一次有界规划≤3子问，逐问双语L20/V20、2:3 RRF k10前20、重排5，汇合后统一原文补齐与一次选择。单命中1800、总6000参考token，最终0～5段，不缺证补搜。
+- 可信MCP profile增加可选allow_evidence_cloud，默认false；云两档还需全局生成许可，增强规划复用query服务许可。未配置local_bm25保持零云，status=retrieved且supports为空。新机制及真实对照结果见evals，历史两工具成绩不改写为单工具成绩。
+
+以下保留各轮当时的交付记录，当前MCP契约以上述单工具为准。
+
 
 - 阶段一已将默认 MCP 收敛为 search(query,prefix?,preset?) 与 read_source(source_ref,location?)；search 复用证据组装，证据仅 text/source_name/source_ref，warnings 非空才出现。list_files 留 HTTP/Web，retrieve_context 合入 search，ask 撤 MCP 注册而保留 HTTP/SSE/内部评测；该轮保留的生成能力后续将复用为共享核心，旧入口清理由新服务迁移验收决定。可信 NOODLE_MCP_CLIENT_PROFILES 按客户端允许检索档位，未配置默认 local_bm25，与全局政策及资料授权共同约束外发。
 - 阶段一30项契约、56项相关 PostgreSQL 测试通过；真实 Codex app-server 0.173.0-alpha.4.1 恰好发现两个工具，完成搜索、固定引用回读及未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二结果见下条。
 
 - 阶段二交付可选的原 Top5 后分数筛选及审计，33项离线、2项新增 PostgreSQL 测试通过。仅复用旧真实题与缓存完成实验，fast150题、enhanced严格143题（排7道历史翻译回退）；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。本地 NOODLE_FAST_MIN_SCORE / NOODLE_ENHANCED_MIN_SCORE 空值关闭，分别比较余弦 score / rerank_score，不作为 MCP 参数。参考 token 减少不能抵消必要事实损失；证据非空不能说明已找齐，也不代表拒答能力达标。无新增真实问答、裁判或云调用，旧题曝光与未人审限制保留。
 
-以下工具名称保留各轮历史交付语义；当前 MCP 契约以上述两工具为准。
+以下工具名称保留各轮历史交付语义，不代表当前MCP注册清单。
 
 - G2第五轮把本地 lexical 默认排序接为 BM25（k1=1.2、b=.75、Lucene IDF），与增强档共用完整授权池统计、真实词频和确定性并列。保留PG词项准入及现有索引，不新增搜索集群；旧参数继续接受，排名和分数可变化，ts_rank_cd保留历史离线对照。
 - HTTP/MCP search、retrieve_context及阶段ask（含SSE）接入fast/enhanced。fast仅原query向量；enhanced仅query翻译、双语BM25 L20＋两语单位化合并V20、2:3/k10 RRF前20、原query重排Top5。预设top_k限1～5且不与mode同传，内部候选深度不随输出缩减。必经失败直接报错、下游不继续生成；旧无preset降级规则保留，向量覆盖状态独立报告。

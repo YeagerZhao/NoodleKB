@@ -1,4 +1,4 @@
-"""Pure two-tool wire contract, immutable policies and fixed-position references."""
+"""Pure single-search wire contract, immutable policies and fixed-position references."""
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
@@ -18,13 +18,12 @@ from noodlekb.settings import Settings
 IDS = {key: str(UUID(int=i)) for i, key in enumerate(("file_id", "revision_id", "view_id"), 1)}
 
 
-def test_only_two_tools_and_removed_arguments_are_rejected():
+def test_only_search_and_removed_arguments_are_rejected():
     mcp, _ = create_mcp_app(FastAPI())
     tools = asyncio.run(mcp.list_tools())
     schemas = {tool.name: tool.inputSchema for tool in tools}
-    assert set(schemas) == {"search", "read_source"}
+    assert set(schemas) == {"search"}
     assert set(schemas["search"]["properties"]) == {"query", "prefix", "preset"}
-    assert set(schemas["read_source"]["properties"]) == {"source_ref", "location"}
     assert all(schema["additionalProperties"] is False for schema in schemas.values())
     with pytest.raises(ToolError, match="Extra inputs"):
         asyncio.run(mcp.call_tool("search", {"query": "x", "allow_query_cloud": True}))
@@ -103,3 +102,15 @@ def test_settings_replace_revalidates_existing_frozen_client_profiles(tmp_path):
     assert changed.mcp_client_profiles == settings.mcp_client_profiles
     with pytest.raises(TypeError):
         changed.mcp_client_profiles["other"] = changed.mcp_client_profiles["codex"]
+
+
+def test_evidence_permission_is_explicit_bool_and_survives_profile_reparse():
+    raw = {"reader": {"allowed_presets": ["fast"], "default_preset": "fast", "allow_evidence_cloud": True}}
+    parsed = parse_profiles(raw)
+    assert parsed["reader"].allow_evidence_cloud is True
+    assert parse_profiles(parsed) == parsed
+    assert parse_profiles({"reader": {"allowed_presets": ["fast"], "default_preset": "fast"}})["reader"].allow_evidence_cloud is False
+    for bad in (1, "true", None):
+        raw["reader"]["allow_evidence_cloud"] = bad
+        with pytest.raises(ValueError):
+            parse_profiles(raw)

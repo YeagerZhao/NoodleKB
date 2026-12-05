@@ -1,79 +1,119 @@
-"""MCP authorization uses trusted profiles; providers are local substitutes."""
+"""Single-search MCP policies and request-local grants; no real provider traffic."""
 from noodlekb.mcp_policy import parse_profiles
-from noodlekb.source_refs import make_source_ref, parse_source_ref
+from noodlekb.source_refs import parse_source_ref
 from test_hybrid_search import hybrid_service
 from test_read_access import OWNER, create_client, grant, rpc
 from test_search_api import structured
 from test_search_presets import prepared
+from test_rag_search import FakeSelection
 
 
-def profile(client, name="reader", default="fast"):
+def profile(client, name="reader", default="fast", evidence=True):
     client.app.state.mcp_profiles = parse_profiles({name: {
-        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": default}})
+        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": default,
+        "allow_evidence_cloud": evidence}})
 
 
-def test_mcp_cloud_profile_never_bypasses_global_policy_or_source_grants(hybrid_service):
+def call(client, headers, **kwargs):
+    return rpc(client, headers, "tools/call", {"name": "search", "arguments": {"query": "needle", **kwargs}}).json()["result"]
+
+
+def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_service):
     client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
+    service.answer_client = FakeSelection()
     a, b = create_client(client, "reader"), create_client(client, "other")
     profile(client)
     doc = next(iter(docs.values()))
     grant(client, "reader", doc)
-    for actor_headers in (OWNER, b):
-        result = rpc(client, actor_headers, "tools/call", {"name": "search", "arguments": {
-            "query": "needle", "preset": "fast"}}).json()["result"]
+    for headers in (OWNER, b):
+        result = call(client, headers, preset="fast")
         assert result.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(result)
     service.allow_query_cloud = False
-    denied = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "needle"}}).json()["result"]
+    denied = call(client, a)
     assert denied.get("isError") and "EMBEDDING_NOT_AUTHORIZED" in str(denied)
-    assert embeddings.calls == translations == reranks == []
+    assert embeddings.calls == translations == reranks == service.answer_client.calls == []
     service.allow_query_cloud = True
-    result = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "needle"}}).json()["result"]
+    result = call(client, a)
     assert not result.get("isError")
-    evidence, = structured(result)["evidence"]
-    assert set(evidence) == {"text", "source_name", "source_ref"}
+    evidence, = structured(result)["results"]
+    assert structured(result)["status"] == "matched"
+    assert set(evidence) == {"text", "supports", "source_path", "source_ref"}
     assert parse_source_ref(evidence["source_ref"])["file_id"] == doc["file_id"]
-    # The same locator conveys no grant to another client.
-    denied = rpc(client, b, "tools/call", {"name": "read_source", "arguments": {
-        "source_ref": evidence["source_ref"]}}).json()["result"]
-    assert denied.get("isError") and evidence["text"] not in str(denied)
-    assert service.answer_client.calls == []
+    other = call(client, b)
+    assert not other.get("isError") and structured(other) == {"status": "no_match", "results": []}
+    identity = parse_source_ref(evidence["source_ref"])
+    denied = client.get(f'/v1/files/{identity["file_id"]}/read', headers=b,
+        params={k: v for k, v in identity.items() if k != "file_id"})
+    assert denied.status_code == 404 and evidence["text"] not in denied.text
 
 
-def test_profile_revoked_before_send_makes_zero_embedding_calls(hybrid_service):
-    client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
+def test_profile_changes_apply_to_next_request_without_shared_hook_mutation(hybrid_service):
+    client, service, embeddings, docs, _, _ = prepared(hybrid_service)
+    service.answer_client = FakeSelection()
     a = create_client(client, "reader")
     for doc in docs.values():
         grant(client, "reader", doc)
     profile(client)
-    original_hook = service.embedding_before_send
-    def revoke(*args):
+    def change_profile(*args):
         client.app.state.mcp_profiles = parse_profiles({})
+    service.embedding_before_send = change_profile
+    first = call(client, a, preset="fast")
+    assert not first.get("isError") and structured(first)["status"] == "matched"
+    count = len(embeddings.calls)
+    second = call(client, a, preset="fast")
+    assert second.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(second)
+    assert len(embeddings.calls) == count and service.embedding_before_send is change_profile
+
+
+def test_revocation_after_scope_capture_affects_next_request(hybrid_service):
+    client, service, embeddings, docs, _, _ = prepared(hybrid_service)
+    service.answer_client = FakeSelection()
+    a = create_client(client, "reader")
+    doc = next(iter(docs.values()))
+    grant(client, "reader", doc)
+    profile(client)
+    def revoke(*args):
+        grant(client, "reader", doc, allowed=False)
     service.embedding_before_send = revoke
-    result = rpc(client, a, "tools/call", {"name": "search", "arguments": {
-        "query": "needle", "preset": "fast"}}).json()["result"]
-    assert result.get("isError") and "EMBEDDING_NOT_AUTHORIZED" in str(result)
-    assert embeddings.calls == translations == reranks == []
-    assert service.embedding_before_send is revoke
-    service.embedding_before_send = original_hook
+    first = call(client, a)
+    assert not first.get("isError") and structured(first)["results"]
+    count = len(embeddings.calls)
+    second = call(client, a)
+    assert not second.get("isError") and structured(second) == {"status": "no_match", "results": []}
+    assert len(embeddings.calls) == count and len(service.answer_client.calls) == 1
 
 
-def test_mcp_fixed_old_source_and_explicit_location_remain_authorized(hybrid_service):
+def test_evidence_body_egress_requires_explicit_client_and_global_permission(hybrid_service):
+    client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
+    service.answer_client = FakeSelection()
+    a = create_client(client, "reader")
+    grant(client, "reader", next(iter(docs.values())))
+    for configured, globally in ((False, True), (True, False)):
+        profile(client, evidence=configured)
+        service.allow_generation_cloud = globally
+        result = call(client, a)
+        assert result.get("isError")
+        assert embeddings.calls == translations == reranks == service.answer_client.calls == []
+    profile(client)
+    service.allow_generation_cloud = True
+    service.answer_before_send = lambda *_: False
+    result = call(client, a)
+    assert result.get("isError") and service.answer_client.calls == []
+
+
+def test_fixed_historical_reads_remain_http_only_and_respect_grants(hybrid_service):
     client, service, _, docs, _, _ = prepared(hybrid_service,
         documents={"old.md": "# Old\n\nold evidence.\n"})
     doc = docs["old.md"]
     a = create_client(client, "reader")
     grant(client, "reader", doc)
-    ref = make_source_ref(doc["file_id"], doc["revision_id"], doc["view_id"], {"line_start": 1, "line_end": 3})
     (service.knowledge_root / "old.md").write_text("# New\n\nnew evidence.\n", encoding="utf-8")
     newer = service.sync_markdown("old.md")
-    result = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {
-        "source_ref": ref, "location": {"line_start": 3, "line_end": 3}}}).json()["result"]
-    assert not result.get("isError")
-    body = structured(result)
-    assert body["text"].strip() == "old evidence."
-    assert parse_source_ref(body["source_ref"]) == {k: doc[k] for k in ("file_id", "revision_id", "view_id")} | {"line_start": 3, "line_end": 3}
-    new_ref = make_source_ref(newer["file_id"], newer["revision_id"], newer["view_id"], {"line_start": 1, "line_end": 3})
-    denied = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": new_ref}}).json()["result"]
-    assert denied.get("isError")
+    route = f'/v1/files/{doc["file_id"]}/read'
+    args = {"revision_id": doc["revision_id"], "view_id": doc["view_id"], "line_start": 3, "line_end": 3}
+    result = client.get(route, headers=a, params=args)
+    assert result.status_code == 200 and result.json()["text"].strip() == "old evidence."
+    denied = client.get(route, headers=a, params={"revision_id": newer["revision_id"], "view_id": newer["view_id"]})
+    assert denied.status_code == 404
     grant(client, "reader", doc, allowed=False)
-    assert rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}}).json()["result"].get("isError")
+    assert client.get(route, headers=a, params=args).status_code == 404

@@ -17,7 +17,7 @@ def _document(service, hit, actor, cache):
     return document
 
 
-def _markdown_neighbors(hit, document):
+def _markdown_anchor(hit, document):
     lines = markdown_lines(document["text"], keepends=True)
     loc = hit["locator"]
     rows = [h for h in document["headings"] if type(h.get("line_start")) is int
@@ -29,7 +29,7 @@ def _markdown_neighbors(hit, document):
     end = min(next((n-1 for n in headings if n > loc["line_start"]), len(lines)),
               current["line_end"] if current else len(lines))
     if loc["line_end"] > end:
-        return [], "cross_heading"
+        return lines, [], [], "cross_heading"
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
@@ -39,7 +39,14 @@ def _markdown_neighbors(hit, document):
              if any(lines[i].strip() and i+1 not in headings for i in range(a,b))]
     touched = [i for i,(a,b) in enumerate(units) if offsets[a] < high and low < offsets[b]]
     if not touched:
-        return [], "no_complete_anchor_unit"
+        return lines, units, [], "no_complete_anchor_unit"
+    return lines, units, touched, None
+
+
+def _markdown_neighbors(hit, document):
+    lines, units, touched, reason = _markdown_anchor(hit, document)
+    if reason:
+        return [], reason
     neighbors = []
     for side, index in (("before", touched[0]-1), ("after", touched[-1]+1)):
         if 0 <= index < len(units):
@@ -54,7 +61,7 @@ def _markdown_neighbors(hit, document):
     return neighbors, None
 
 
-def _pdf_neighbors(hit, document):
+def _pdf_anchor(hit, document):
     blocks, loc = document["blocks"], hit["locator"]
     headings = {h["block_id"] for h in document["headings"]}
     source_ids = [p["block_id"] for p in loc["parts"]] if "parts" in loc else [loc["block_id"]]
@@ -65,7 +72,15 @@ def _pdf_neighbors(hit, document):
     start = max((i for i in boundaries if i <= min(indices)), default=0)
     end = next((i for i in boundaries if i > min(indices)), len(blocks))
     if max(indices) >= end:
-        return [], "cross_heading"
+        return blocks, headings, indices, start, end, "cross_heading"
+    return blocks, headings, indices, start, end, None
+
+
+def _pdf_neighbors(hit, document):
+    loc = hit["locator"]
+    blocks, headings, indices, start, end, reason = _pdf_anchor(hit, document)
+    if reason:
+        return [], reason
     neighbors = []
     for side, index in (("before", min(indices)-1), ("after", max(indices)+1)):
         if start <= index < end:
@@ -82,3 +97,28 @@ def adjacent_candidates(service, hit, actor, cache, rank):
     records = [dict(hit, locator=locator, text=text, _role=side, _rank=rank)
                for side, locator, text in selected]
     return records, reason
+
+
+def passage_candidates(service, hit, actor, cache, rank):
+    """Recover touched complete units only; budgets are applied by the caller.
+
+    No parent chapter or neighboring material is guessed. Positions always refer
+    to the same saved view, so the extended text remains exactly readable.
+    """
+    document = _document(service, hit, actor, cache)
+    loc = hit["locator"]
+    if "page" in loc:
+        blocks, headings, indices, _, _, reason = _pdf_anchor(hit, document)
+        if reason:
+            return [], reason
+        selected = [({"page": loc["page"], "block_id": blocks[i]["block_id"]}, blocks[i]["text"])
+                    for i in indices if blocks[i]["block_id"] not in headings and blocks[i]["text"].strip()]
+    else:
+        lines, units, touched, reason = _markdown_anchor(hit, document)
+        if reason:
+            return [], reason
+        start, end = units[touched[0]][0], units[touched[-1]][1]
+        selected = [({"line_start": start+1, "line_end": end}, "".join(lines[start:end]))]
+    records = [dict(hit, locator=locator, text=text, _role="passage", _rank=rank)
+               for locator, text in selected if locator != loc or text != hit["text"]]
+    return records, None

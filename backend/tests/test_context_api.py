@@ -28,7 +28,8 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
             if expansion == "none":
                 mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions"}}).json()["result"]
                 assert not mcp.get("isError")
-                evidence = structured(mcp)["evidence"]
+                evidence = structured(mcp)["results"]
+                assert structured(mcp)["status"] == "retrieved"
                 assert [e["text"] for e in evidence] == [u["text"] for u in result["context"]["units"]]
                 for item in evidence:
                     identity = parse_source_ref(item["source_ref"])

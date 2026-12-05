@@ -40,19 +40,19 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         assert body["matches"] and body["matches"][0]["file_id"] == doc["file_id"]
         via_mcp = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔", "prefix": "courses"}}).json()["result"]
         assert not via_mcp.get("isError")
-        evidence, = structured(via_mcp)["evidence"]
-        assert set(evidence) == {"text", "source_name", "source_ref"}
+        evidence, = structured(via_mcp)["results"]
+        assert set(evidence) == {"text", "supports", "source_path", "source_ref"}
+        assert structured(via_mcp)["status"] == "retrieved" and evidence["supports"] == []
+        assert evidence["source_path"] == "courses/svm.md"
         identity = parse_source_ref(evidence["source_ref"])
         assert all(identity[key] == doc[key] for key in ("file_id", "revision_id", "view_id"))
-        fixed = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": evidence["source_ref"]}}).json()["result"]
-        assert not fixed.get("isError") and evidence["text"] in structured(fixed)["text"]
         hit = body["matches"][0]
         read_args = {key: value for key, value in hit["read_args"].items() if key != "file_id"}
         read = client.get(f'/v1/files/{hit["file_id"]}/read', headers=a, params=read_args).json()
         assert hit["text"] in read["text"] and read["view_id"] == hit["view_id"]
         assert client.get("/v1/search", headers=b, params={"query": "软间隔"}).json()["matches"] == []
         grant(client, "codex", doc, allowed=False)
-        assert structured(rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"])["evidence"] == []
+        assert structured(rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"])["results"] == []
 
 
 def test_search_request_limits_are_consistent(database, roots):

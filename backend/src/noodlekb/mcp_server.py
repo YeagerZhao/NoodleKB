@@ -17,7 +17,6 @@ from .errors import KnowledgeError
 
 
 def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
-    read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
     async def call_service(ctx: Context, method, **kwargs):
         request = ctx.request_context.request
@@ -36,35 +35,24 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         ctx: Context, query: str, prefix: str | None = None,
         preset: Literal["fast", "enhanced"] | None = None,
     ) -> dict:
-        """Search authorized knowledge and return a bounded source-cited evidence package.
+        """Find supporting source passages in the authorized library.
 
-        prefix is a library-relative directory or file. preset chooses fast or
-        enhanced; omission uses this client's configured default (local BM25
-        unless explicitly configured). Cloud permissions come from trusted client
-        configuration and local policies, never tool arguments. Evidence can be
-        insufficient; this tool does not answer, assess answerability or search
-        again. Each source_ref pins its source revision, parsed view and position.
+        prefix restricts a library-relative directory/file; preset selects fast
+        (raw vector plus evidence judgment) or enhanced (query planning,
+        bilingual BM25/vector fusion, rerank and evidence judgment).
+        Returns status and up to five results with text, supports, source_path,
+        source_ref. matched/partial/no_match describe support in this request's
+        evidence, never proof of global absence. Unconfigured clients use local
+        BM25: retrieved means semantic support was not assessed, supports is [].
+        Cloud permission is trusted configuration, never a tool argument.
         """
         from .mcp_knowledge import search_evidence
         return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))
 
-    async def read_source(ctx: Context, source_ref: str, location: dict | None = None) -> dict:
-        """Read a fixed source page or Markdown line range, without searching or generation.
-
-        source_ref comes from search. location optionally overrides its position
-        with {page: 8} for PDF or {line_start: 10, line_end: 30} for Markdown;
-        positions are one-based and line endpoints inclusive. Without location,
-        the ref must contain a default position; entire PDFs are never implicit.
-        The reference is not a permission token: current grants are rechecked.
-        """
-        from .mcp_knowledge import read_source as read_fixed
-        return await call_service(ctx, lambda *, actor: read_fixed(app, actor, source_ref, location))
-
     # The pinned SDK ignores extra arguments by default. Reject removed options
     # rather than silently treating an old/cloud-enabled call as a local search.
     tools = []
-    for fn, annotation in ((search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)),
-                           (read_source, read_only)):
+    for fn, annotation in ((search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)),):
         tool = Tool.from_function(fn, annotations=annotation)
         tool.fn_metadata.arg_model.model_config = tool.fn_metadata.arg_model.model_config | {"extra": "forbid"}
         tool.fn_metadata.arg_model.model_rebuild(force=True)
