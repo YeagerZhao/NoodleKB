@@ -6,6 +6,8 @@
 
 ### Planned
 
+- 规划共享有据问答：固定证据验证结构化合成A，冻结合成后单独验证Query拆分改写B，再接入MCP与内置Agent。内部目标返回逐事项答案、实际支持片段和固定来源，避免重复合成；外部MCP首版只提供检索证据，目标取消read_source注册，精准读取留内部。当前代码仍为search/read_source；单工具search及text/source_path/source_ref新证据结构待后续验收。本次只改文档，不调用真实模型，历史实验成绩不变。
+
 
 - Web阅读不再是G2门槛；G3从统一Web工作台的阅读/搜索/引用开始，再加入个人Agent、笔记和整理；G4补图谱及发布体验。G2第五轮工程验收已通过，后续Web仍未实施。
 
@@ -13,7 +15,7 @@
 
 ### Changed
 
-- 阶段一已将默认 MCP 收敛为 search(query,prefix?,preset?) 与 read_source(source_ref,location?)；search 复用证据组装，证据仅 text/source_name/source_ref，warnings 非空才出现。list_files 留 HTTP/Web，retrieve_context 合入 search，ask 撤 MCP 注册而保留 HTTP/SSE/内部评测；删除底层生成入口仍受迁移条件约束。可信 NOODLE_MCP_CLIENT_PROFILES 按客户端允许检索档位，未配置默认 local_bm25，与全局政策及资料授权共同约束外发。
+- 阶段一已将默认 MCP 收敛为 search(query,prefix?,preset?) 与 read_source(source_ref,location?)；search 复用证据组装，证据仅 text/source_name/source_ref，warnings 非空才出现。list_files 留 HTTP/Web，retrieve_context 合入 search，ask 撤 MCP 注册而保留 HTTP/SSE/内部评测；该轮保留的生成能力后续将复用为共享核心，旧入口清理由新服务迁移验收决定。可信 NOODLE_MCP_CLIENT_PROFILES 按客户端允许检索档位，未配置默认 local_bm25，与全局政策及资料授权共同约束外发。
 - 阶段一30项契约、56项相关 PostgreSQL 测试通过；真实 Codex app-server 0.173.0-alpha.4.1 恰好发现两个工具，完成搜索、固定引用回读及未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二结果见下条。
 
 - 阶段二交付可选的原 Top5 后分数筛选及审计，33项离线、2项新增 PostgreSQL 测试通过。仅复用旧真实题与缓存完成实验，fast150题、enhanced严格143题（排7道历史翻译回退）；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。本地 NOODLE_FAST_MIN_SCORE / NOODLE_ENHANCED_MIN_SCORE 空值关闭，分别比较余弦 score / rerank_score，不作为 MCP 参数。参考 token 减少不能抵消必要事实损失；证据非空不能说明已找齐，也不代表拒答能力达标。无新增真实问答、裁判或云调用，旧题曝光与未人审限制保留。

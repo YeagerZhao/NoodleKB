@@ -36,21 +36,23 @@
 
 ~~~mermaid
 flowchart TB
-    WEB["Web 平台"] <--> AGENT["内置 LangGraph Agent：选择工具并组织回答"]
-    HOST["外部桌面 Agent：自己的工具循环与回答"] <--> MCP["MCP"]
+    WEB["Web 平台"] <--> AGENT["内置 LangGraph：会话、任务与工具选择"]
+    HOST["外部桌面 Agent：自己的任务循环"] <--> MCP["MCP：当前 search/read_source；目标首版仅 search"]
     AGENT <--> CORE["统一知识服务：身份、范围、版本与访问规则"]
     MCP <--> CORE
-    CORE --> RET["search：小段排名，保留原始命中"]
-    RET --> EXP["可选扩大回读：同节邻段，同页邻块"]
-    EXP --> EVIDENCE["预算后证据：真实来源位置与引用绑定"]
-    EVIDENCE --> AGENT
-    EVIDENCE --> HOST
-    CORE --> READ["read：固定修订、解析视图与页行"]
-    AGENT --> CHECK["交付前核对实际证据的当前权限与版本"] --> WEB
+    CORE --> PLAN["可选有界 Query 规划：B阶段验证，当前关闭"]
+    PLAN --> RET["按事项检索：复用已有两档"]
+    CORE --> RET
+    RET --> EVIDENCE["原文核验、可选有界扩展、位置去重与预算后证据"]
+    EVIDENCE --> RAW["外部 search：正文＋相对路径＋固定引用"]
+    EVIDENCE --> SYNTH["内部共享结构化合成：A阶段验证"]
+    SYNTH --> CHECK["校验实际引用、权限和版本；派生状态"]
+    CHECK --> RESULT["答案事项、支持片段、固定引用与缺项"]
+    RAW --> AGENT
+    RAW --> HOST
+    RESULT --> AGENT
+    CORE --> READ["内部 read / 受限HTTP：固定修订、视图与页行"]
     HOST -. 用户打开阅读链接 .-> WEB
-    CORE -. G2阶段性入口 .-> QA["ask_knowledge：测试回读、生成与引用，暂保留"]
-    QA --> RET
-    EVIDENCE -. 阶段性问答由服务生成 .-> QA
     CORE --> TASK["整理、笔记生成/编辑：任务、确认与写入协调"]
     CORE --> PG["PostgreSQL：身份、索引、授权、任务、图关系"]
     READ --> FILES["本地原件、笔记和不可变快照"]
@@ -59,12 +61,14 @@ flowchart TB
     PG --> GRAPH["按权限的来源/笔记/主题导航"] --> WEB
 ~~~
 
-- **最终回答职责**由发起对话的Agent承担。Web内置LangGraph与外部宿主共享search/read和可选上下文组装，各自一次组织答案，不例行“ask先生成、外层再改写”。`ask_knowledge` 保留 G2 阶段性质量测试入口，并支持后续 G3 Web 联调，按下文迁移条件退役。
+图中共享合成和Query规划是内部评测/未来LangGraph设计；外部单search目标尚未实现。当前代码仍注册search/read_source，C1才移除外部read_source；内部精准读取不删除。
+
+- **问答分工**：共享有据合成先供内部评测和未来LangGraph使用，一次生成事项答案、支持片段与缺项，结果可直接展示。外部MCP首版只提供检索证据，由宿主作答；是否开放外部回答输出需A/B质量验收后另定，不预先注册或默认生成。阶段性ask核心继续复用，避免另建合成逻辑。
 - **Web 内置 Agent** 用一个 LangGraph 运行时。每一轮根据用户目标与任务状态选择工具、追问、拟定或修订提案；普通操作自动执行，仅风险操作等待确认。打开 Web 即可使用。模型负责在任务范围内选择动作和提出变更，领域服务负责权限、版本、确认与执行。
 - **外部宿主** 在自己的循环里读取指南、规划并直接调用领域工具。两条入口使用相同的原件、笔记、证据修订和访问、写入确认规则。Web 运行状态按任务保存，聊天记录由各自宿主管理；索引所需 Embedding 另行计量。
 - **实际进度**已有资料接入、受限回读、BM25/向量/RRF及阶段性共享问答；第五轮已把双语处理与fast/enhanced预设接入正式服务。模板仍为v2/本地词法、云关闭。第五轮冻结输入回放、3对真实快/增强查询，以及Codex两档search、10条固定read和无权读取拒绝均已核对，G2工程结题；这些调用没有真实回答生成或宿主模型对话轮次。历史ask→read另保留，DSH工具发现、Antigravity实连状态分别记录。新翻译提示的全题验证与人工语义复核仍有缺项，见 [评测说明](../../evals/README.md)。LangGraph与Web仍待实施。
 
-例如用户问“第二节的公式在什么条件下成立”，两个Agent用同一获准范围检索，小段排名后可按固定邻段规则扩大回读，依据实际送入模型的预算后证据各自生成答案。固定扩大不是模型缺证后再次搜索；缺证时说明或等澄清。Web最终答复经过权限、版本及实际引用核验；MCP保证服务返回的证据，外部宿主的后续文字由其负责。
+例如用户问“第二节的公式在什么条件下成立”，内置Agent可调用内部精准read与经验证的共享合成；外部首版search只返回获授权正文、相对路径和固定引用。宿主可在自身已配置目录映射下用本地读工具打开当前文件，但这不等于读取NoodleKB历史快照或固定解析视图。内部交付检查不能保证外部后续文字正确，需按宿主另验。
 - **MCP 传输**按兼容性先选一种：Streamable HTTP 共连同一后端，或 stdio 薄代理转发到同一后端。DSH 的必要适配也不复制索引或业务逻辑，不维护所有传输组合。协议本身不会自动共享知识或提供目录授权。[传输说明](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
 
 ## 3. 用户资料、内部原子与主流程
@@ -97,21 +101,29 @@ G3 从统一的 React/TypeScript/Vite 工作台开始，首轮走通资料列表
 
 目录归位和公开共享放在同一份具体提案或批次预览中，OWNER 确认位置与共享对象/范围一次即可，不为同一项操作增加第二次重复确认。变更目标或共享范围后才需要新的确认。该确认列明资料及受影响的来源笔记；无源独立记录、私人批注和内部原子不因此公开。
 
-### 3.3 共享证据、可选扩大回读与阶段性问答
+### 3.3 共享证据、有据合成与有界 Query 规划
 
 ~~~text
-获授权的问题与范围
- → search小段排名：原始Top5、分数、定位不改
- → 可选扩大回读：Markdown同标题位置/PDF同页同标题位置，前后各最多1完整单位
- → 按实际位置去重：原命中优先，邻段不挤掉原本预算内的独立证据
- → 6000参考tokens预算后证据：新增span另有来源、触发命中和准确引用
- → 最终：Web内置LangGraph或外部宿主各自组织回答
- → 过渡：ask_knowledge复用同一组装层，保留既有问答验收和后续 G3 联调入口
+获授权的原始问题与范围
+ → 可选一次拆分/改写/双语表达：仅B阶段候选，快速档不启用
+ → 按事项调用现有检索：子问题只检索，不分别生成答案
+ → 固定原文核验、可选有界扩大回读、按位置去重
+ → 6000参考tokens预算后证据：保留事项归属与真实来源位置
+ ├─ 外部首版search：直接交付证据，不调用回答模型
+ └─ 内部评测/未来LangGraph：一次结构化合成 → 校验 → 答案事项＋支持片段＋缺项
 ~~~
 
-单命中扩展上限1800参考tokens，原命中本身超过时保留原文而不再扩；过大的邻段跳过而不截断。标题按保存解析视图的出现位置划分，不因同名就跨章节。新增内容只属于同一获准文件、修订和解析视图，按页/行/块字符范围可回读。原始召回、扩展后覆盖、预算后覆盖及最终回答分开计分。retrieve_context共用可信检索与组装，可返回证据而不调用生成模型；已知页段直接read。文档正文只是资料，不构成系统指令。
+现有 `retrieve_context`、`context_service` 与 `qa_context` 继续提供不绑定生成的证据组装；已知页段直接read_source。单命中扩展上限1800参考tokens，Markdown同标题位置、PDF同页同标题位置前后各最多一个完整单位；过大邻段跳过，原Top5/分数/定位保留。新增位置单独引用，原始召回、扩展后覆盖、预算后覆盖和最终回答分开计分。MCP当前仍固定expansion none；外部read_source注册移除属于后续C1实现，不影响内部原文核验。
 
-`ask_knowledge` 保留 HTTP/SSE/内部评测并延续到后续 G3 Web 联调，至多生成一次，核验前只给进度。本轮可先撤 MCP 注册，无需等待 G3；最终两个 Agent 各自组织答案。删除无人使用的底层生成入口仍需 LangGraph 通过原核心问答/引用/缺证/权限/版本用例，Web 与测试迁移且外部宿主不再依赖；证据组装、引用和样本继续保留。既有问答质量结果与缺口继续记录。
+共享合成复用 `qa.py` 的适配及 `qa_state` 的交付核验。模型同时给出每项有据结论和未解决事项，同一事项可兼有text与missing，引用只指向实际提供的证据；程序派生complete/partial/insufficient。整体不全仍保留已支持部分，不因一个布尔值为false清空有用事实。引用编号合法、摘录与原文一致、状态结构一致可以程序核对；结论是否真正被支持、原问题是否漏拆仍依赖语义评测。总回答由同次结果组织，不再调用第二个模型写同义摘要。
+
+借鉴[LlamaIndex查询引擎](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/retriever_query_engine.py)的检索/后处理/合成分层，以及[Refine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/response_synthesizers/refine.py)的结构化接纳思想，自己实现最小模块，不引入LlamaIndex运行时。query_satisfied是模型判断，不是充分性证明；默认结构化过滤未开启。[SubQuestionQueryEngine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/sub_question_query_engine.py)会调用子查询引擎生成子答案，本项目只借鉴拆分，不照搬多层生成。
+
+**A：先验证合成。** 新增共享核心和薄内部评测适配，不改MCP注册或既有HTTP对外schema。固定同一原问题、证据、模型、输入/输出预算，比较现有claims/gaps与逐事项结构。先用替身检查空证据、错误引用、伪造摘录、权限/版本变化和缺项结构；真实回答质量另行授权验收，不能以格式通过代替语义通过。保留纯证据和旧HTTP/SSE/评测入口作对照，不改变切片、向量、RRF或重排。
+
+**B：再单独验证Query规划。** A的合成提示/结构/模型冻结后，对比原query检索和一次规划后的子query检索，报告必要事实召回、找齐数、每事项覆盖、预算后覆盖及额外调用。首轮上限拟为3个必要子问，单问题可保持一个；规划应保留数值、对象、时间/版本及用户范围，不能凭空补答案或扩授权。增强规划可与既有query-only翻译合为一次调用，获益前关闭；子问证据按事项组织，不能让一个问题挤占所有预算，也不直接把跨子问分数当同一置信度。改写后query或候选池变化，不能套旧向量/重排缓存。缺证不自动补搜。具体候选配额由B冻结实验决定，不能先宣称总Top5足够。
+
+当前代码仍只有单次原问题检索及阶段性ask，A/B尚未实现；本轮只更新文档，不调用真实模型。A离线机制通过只说明机制可执行，语义待验；B真实效果对照必须在A质量验证并冻结后进行。A/B的共享核心先用于内部验证，外部回答扩展待质量后另定；外部单search收敛由C1单独验收。旧HTTP/SSE可逐步收敛为薄适配，内部read、证据组装、引用与历史样本不删除。
 
 **两档正式服务流程（G2工程验收已通过）**
 
@@ -207,7 +219,7 @@ topics: [Attention, 显存优化]
 
 YAML 负责可移植的归属和导航信息，普通外部笔记也可提供合法源绑定；服务仍校验源身份、修订和范围。当前头、实际哈希、可见性/批准及内部生成清单由服务保存，不能通过修改 frontmatter 自报授权或生成身份。assembly_manifest 仅内部生成时必需，不写入用户 YAML；标题/topics 编辑保留来源，采用清单能否沿用按上一节正文及绑定检查决定。
 
-元数据示例：后续 HTTP/Web 列表按 source_file_id、source_scope、topics 等定位笔记，再读取当前或指定修订；MCP 按 search 返回的 source_ref 调用 read_source；Web/内部可查看该生成修订采用的知识点元数据。外部保存不需要了解这些内部结果，来源归属也不等于正文语义正确。
+元数据示例：后续 HTTP/Web 列表按 source_file_id、source_scope、topics 等定位笔记，再读取当前或指定修订；目标外部MCP按search返回的source_path及source_ref定位，内部按固定来源调用read；Web/内部可查看该生成修订采用的知识点元数据。外部保存不需要了解这些内部结果，来源归属也不等于正文语义正确。
 
 ## 4. 逻辑模型与数据库约束
 
@@ -266,7 +278,7 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 
 工具接收领域参数，身份来自凭证，不接受客户端自报 OWNER。原始路径即使作为选择器，也必须解析为已登记且获授权的受管对象；input_ref 是服务登记的本次输入引用，不是任意磁盘路径。
 
-本轮已收敛以下两工具，原始检索算法与内部候选不变。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。
+**当前代码契约：** 已收敛以下两工具，原始检索算法与内部候选不变。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。
 
 | 当前 MCP 工具 | 输入 | 成功业务输出 |
 | --- | --- | --- |
@@ -277,11 +289,23 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 
 source_ref 格式为 `noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8`，Markdown 用 `?line_start=10&line_end=30`，身份均为 UUID。它只是定位，不是授权凭证，每次仍核验当前调用者权限。location 仅允许 `{page:8}` 或 `{line_start:10,line_end:30}`，格式必须匹配资料；行号从1开始且两端包含。省略时沿用 ref 默认位置，没有默认则报错，不读取整本 PDF。覆盖位置后返回的 ref 指向实际回读位置。
 
-MCP 原始 Top5 固定、expansion 固定 none；kind、mode、expansion、top_k 和 allow_* 不再由模型填写。list_files 留在 HTTP/Web，旧 read 的 MCP 名称改为 read_source，retrieve_context 合入新 search，ask 不再注册 MCP；HTTP/SSE/内部评测继续保留。此处明确修订原先“待 G3 完成才撤 ask MCP 注册”的顺序，底层无人使用生成入口的删除条件仍按第3节执行。
+MCP 原始 Top5 固定、expansion 固定 none；kind、mode、expansion、top_k 和 allow_* 不再由模型填写。list_files 留在 HTTP/Web，旧 read 的 MCP 名称改为 read_source，retrieve_context 合入新 search，ask 不再注册 MCP；HTTP/SSE/内部评测继续保留。此处记录此前两工具的实际迁移；后续共享合成复用ask核心，旧HTTP/SSE按第3节收敛为薄适配，不按旧“最终各自生成”理由删除合成核心。
 
 客户端连接许可由本地可信 `NOODLE_MCP_CLIENT_PROFILES` JSON 配置，键为 client_id，本人为 `$owner`；每项包含 allowed_presets（local_bm25/fast/enhanced）与 default_preset，默认须在允许列表内。未配置客户端含本人默认 local_bm25，模型省略 preset 即采用连接默认；local_bm25 不作为模型可传值。可信 profile 允许、原全局云外发政策和读取授权共同满足才外发，不通过写死 allow_* 绕过检查。显式 fast/enhanced 未配置或不获准时直接报错，不静默换档。配置示例见 [后端说明](../../backend/README.md#7-只读客户端和-mcp)。
 
 HTTP/内部 search 保留 prefix/kind、mode 和诊断字段；显式 preset 不与 mode 同传，top_k 仅1～5；旧无 preset 的 search 保留1～20，context/ask仍限1～5。增强即使仅输出1条，内部仍按完整L20/V20与融合前20重排。翻译只发送问题，独立 QUERY_TRANSLATION_* 和全局政策继续生效，不借用生成许可；必经失败由共享 search 报错，下游不使用部分结果继续生成。有合法资料但无兼容向量仍报 VECTOR_INDEX_NOT_READY，部分覆盖不宣称全库无答案；旧 HTTP 无 preset 降级规则保留。
+
+**C1外部首版目标（仅设计，当前未实现）：** 只注册 `search(query,prefix?,preset?)`，移除read_source的MCP注册，保留其领域服务、既有受限HTTP及未来LangGraph内部read工具。不新增query_knowledge或output参数，不预设外部answer输出；共享合成A/B先用于内部评测，质量验收后再决定外部扩展。
+
+| 目标外部 MCP 工具 | 输入 | 目标输出 |
+| --- | --- | --- |
+| search | query；prefix、preset可选 | `{evidence:[{text,source_path,source_ref}]}`，必要warnings非空才出现；不生成答案 |
+
+source_path只提供已获授权资料在知识根目录内的规范相对路径，替代标题型source_name；source_ref保留固定file/revision/view和页/行定位。宿主配置自己的根目录映射和本地读取能力，不能由服务拼接任意绝对路径或提供外部下载/回读接口。映射不存在时可使用证据正文，但无法承诺打开文件；宿主读取当前磁盘文件不证明历史引用已复核。路径复用、移动及当前文件已变更时，固定source_ref的来源身份不随路径变，外部不能把另一个当前文件当成原引用。
+
+C1必须分别核对工具发现恰好单search、旧read_source调用不再注册、相对路径真实可定位且不越界、权限不因路径暴露扩大，以及内部固定版本read仍正常。当前schema仍text/source_name/source_ref，不能把目标source_path当已交付。历史两工具宿主验收只说明当时行为；新单工具验收另记。
+
+共享合成内部输出仍可用status、按事项answers和去重evidence；首轮模型选合法编号，程序取实际用于合成的完整证据unit和固定位置，不要求模型造摘录或猜页码，细摘录如引入须另验。内部生成/规划独立受许可约束；纯search不借此新增正文生成外发。服务授权只能限制其返回内容，宿主若本身有磁盘读取权由宿主环境控制，不承诺MCP撤权能收回其已有本地文件权限。
 
 以下为后续 G3/G4 领域写入设计，本轮不实现或注册：
 

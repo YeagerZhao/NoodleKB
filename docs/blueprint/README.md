@@ -12,7 +12,7 @@ NoodleKB 管理一个本地资料文件夹：已有资料可以直接接入和�
 | 资料整理 | 与索引独立；Inbox 可选，归位不会自动扩大共享 |
 | 阅读笔记 | 一份原文可有多篇章节笔记；内部知识点单元分别生成、校验，再组装 Markdown |
 | 检索档位 | 快速：原query纯向量Top5；增强：双语BM25＋双语合并向量、2:3 RRF k10前20、重排Top5；正式HTTP/MCP预设已接入 |
-| 资料问答 | 最终两个Agent各自回答；MCP仅search/read_source证据入口，ask保留HTTP/SSE/评测，缺证不自主补查 |
+| 资料问答 | 目标由共享核心返回逐事项有据回答与缺项，内部Agent可委托；外部MCP首版仅检索证据，目标只保留search，当前代码仍search/read_source，缺证不自主补查 |
 | 两个入口 | Web 内置 LangGraph Agent；外部宿主通过 MCP 调用服务并管理自己的对话 |
 | 操作规则 | 普通授权新建、规则内不覆盖整理自动执行；改人工笔记、扩大共享等风险操作等待确认 |
 | 权限 | 来源笔记跟随原文权限，首版不做独立分享；共享不代表公开到互联网 |
@@ -43,3 +43,8 @@ G2第五轮已接入正式BM25、双语查询和fast/enhanced预设，通过相�
 阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。 本轮已先完成 MCP，再完成旧缓存分数筛选实验。`search(query,prefix?,preset?)` 复用证据组装，`read_source(source_ref,location?)` 固定修订和页/行回读；输出仅正文、来源名、引用及非空 warnings。MCP 不再注册 list_files、retrieve_context 或 ask_knowledge；目录浏览留 HTTP/Web，问答 HTTP/SSE/评测保留，不等待 G3 才撤 MCP 注册。客户端可信档位配置与全局云政策、资料授权同时核验；未配置默认本地 BM25，显式未获准 fast/enhanced 报错。详情见 [架构工具契约](02-opensource-benchmark-and-architecture.md#5-mcp-领域工具与-web-协议) 和 [后端配置](../../backend/README.md#7-只读客户端和-mcp)。
 
 后置筛选只用 fast 余弦/enhanced 重排原 Top5，本轮候选均未获采纳，两档默认保持 off，不加早过滤。旧题已曝光、候选标注未人审及7道历史翻译回退不变，本轮零真实问答生成，不能用规则检查宣称可靠识别所有证据缺口。Web/G3 尚未开始。
+
+
+## 下一项有据问答计划（尚未实现）
+
+先固定证据验证结构化合成A，再冻结A验证Query拆分改写B，最后按实测结论接入C。内部共享合成用于后续LangGraph；外部MCP目标只保留search，精准read仅领域服务/HTTP及未来内部工具。外部证据目标text/source_path/source_ref供宿主定位，宿主自读当前文件不等同历史回读；当前工具与输出尚未迁移，外部answer扩展另行决定。复用现有问答核心，避免内外例行重复合成。A离线机制和后续真实质量分开验收，本轮不调用任何真实模型；B未获益时仍可保留单查询合成。范围、依赖及评测标准集中在[阶段路线](03-refactor-keep-drop-and-roadmap.md)和[评测说明](../../evals/README.md)。

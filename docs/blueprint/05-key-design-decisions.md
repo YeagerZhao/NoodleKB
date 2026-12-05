@@ -80,15 +80,17 @@
 
 **历史词法决定（2026-12-04）。** 当时选定 BM25（k1=1.2、b=0.75）作为后续词法排序和混合检索的候选路线。新语料的本地 Python 对照在开发与留出可答题上均提高了必要证据召回，人工标注复核待完成。旧 24 题属于不同资料和题集，保留当时未选用 BM25 的记录。第五轮已将 BM25 接为本地默认和增强候选，ts_rank_cd 留在历史离线对照；本次正式接入的复现、效率和宿主结果另记，不改旧实验结论。云向量、RRF 和重排仍按需显式启用。见 [匿名对照结果](../../evals/README.md)。
 
-## ADR-07：共享证据，回答由各自Agent组织
+## ADR-07：共享有据合成，保留纯证据能力
 
-**选择：** 最终由Web内置LangGraph和外部桌面Agent分别生成自己的回答，共享search、read、可选有界上下文组装、来源身份及访问规则。小段排名后才可扩大同节邻段，原始Top5与分数保留；新增原文位置单独可引用，预算后证据交给发起方。
+**选择（2026-12-05修订，尚未实施）：** 共享有据合成A/B先供内部评测和未来LangGraph使用，交付事项答案、支持片段、固定原文引用和缺项；同一事项可兼有支持与不足。内部read及受限HTTP保留精准修订/解析视图核验，未来LangGraph用内部read工具。外部MCP首版先只提供search证据，由宿主自行作答和按自身权限读文件；外部answer扩展需质量验收后另定，不预设默认回答。现有qa/context/qa_state核心继续复用，不因移除外部read而删除内部核验能力。
 
-**理由：** 避免内层先生成、外层例行重写的双次生成。检索、回读与回答各自可测，才能区分哪个环节带来收益。简单备选是只读原命中，不默认扩展；新策略先用同一Top5、同模型/提示/预算做配对验证。
+**理由：** 先让内部形成一致可评测的问答能力，外部首版仅检索减少与宿主本地读能力重叠；后续是否输出答案取决于独立质量结论。简单备选仍是当前search证据包，代码现状不因本决定而改变。新增合成有真实模型时延、费用及正文外发，必须明确选择和许可；LLM自报状态不等于程序证明语义正确。
 
-**过渡：** 本轮按已确认的新顺序先撤 ask_knowledge 的 MCP 注册，不等待 G3 完成；HTTP/SSE/内部评测继续承接既有 G2 验收及后续 Web 联调，仍最多一次生成。删除无人使用的底层生成入口仍需 LangGraph 通过原核心问答、引用、缺证、权限和版本用例，Web/测试完成迁移且外部宿主不再依赖。证据组装、绑定与评测样本不删除，既有质量缺口继续记录。
+**先A后B：** A只新增共享核心和薄内部评测适配，不改MCP注册或HTTP现有对外schema，固定原query与证据，对照现有作答和逐事项结构化合成，检验有据覆盖、缺证编造、部分处理、漏答/过度拒答、引用支持和成本。A语义通过并冻结模型/提示/结构后，B才以相同合成比较原query检索与有界拆分改写；子问只检索、不各自生成，首轮拟上限3，快档不规划，增强可把拆分/改写/双语表达合并一次。规划获益前关闭，不动切片/向量/RRF作同时调参，旧分数只用于完全相同输入。
 
-**边界：** 不新增证据不足后的自主补查；有界相邻回读是确定性规则，不由模型追加搜索。内置Agent交付前核对实际证据，撤权不能只删引用而保留正文。外部宿主负责自己最终文本；引用定位通过不等于语义支撑通过。
+**过渡与验证：** 当前MCP仍search/read_source，ask的HTTP/SSE/评测保留。本轮仅文档，暂不调用真实模型；离线替身证明结构、引用和权限机制，不证明语义效果，也不能替代A质量验证后直接宣称B有效。借[LlamaIndex查询/合成分层](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/retriever_query_engine.py)和[结构化Refine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/response_synthesizers/refine.py)思想自己实现，避免照搬逐批布尔丢弃部分事实及多层生成，不引入其运行时。
+
+**边界：** 不恢复缺证后的自主补查。原始问题/范围/数字/版本条件用于最终覆盖检查，规划不能编造答案或扩范围。内置与内部服务结果交付前重检实际引用，撤权不能只删引用保留正文；外部自行作答的最终表述须按宿主另验。位置合法不等于语义支持，旧题曝光和人工金标待验继续记录。
 
 ## ADR-08：一个 LangGraph 运行时承接 Web 问答、整理和笔记
 
@@ -98,7 +100,7 @@
 
 **边界：** Skill 只能来自受信位置；文档正文只是资料，不是新增系统规则。权限由服务检查，不承诺提示词本身能消除所有诱导。普通授权新建和规则整理自动执行，风险修改/扩大共享等待确认；版本、路径或目标冲突直接拒绝。任务保存本用户轮已用预算，重启不清零；新用户轮才开启新额度，不把未知在途用量记为0。
 
-**验证：** 一例按目录规则或目标占用反馈调整计划、一例歧义停止、一例普通新建自动执行、一例风险修改等待确认；已有证据综合后的最终引用核验、缺证后不追加调用及生成中撤权拒绝；重启保留本轮已用预算。纯 Python 对照写成小型教学示例即可，不维护第二套生产 runtime。
+**验证：** 一例按目录规则或目标占用反馈调整计划、一例歧义停止、一例普通新建自动执行、一例风险修改等待确认；委托共享合成或综合纯证据后的最终引用核验、缺证后不追加调用及生成中撤权拒绝；重启保留本轮已用预算。纯 Python 对照写成小型教学示例即可，不维护第二套生产 runtime。
 
 ## ADR-09：单协调服务、持久任务和小范围恢复
 
@@ -124,11 +126,17 @@
 
 ## ADR-11：MCP 主接口与统一领域执行
 
-**选择：** 本轮 MCP 仅注册 search(query,prefix?,preset?) 和 read_source(source_ref,location?)，先做适配再做缓存分数离线筛选。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。search 复用共享证据组装，成功返回 evidence 数组；read_source 回读固定来源，两者证据仅 text/source_name/source_ref，warnings 仅非空时出现。列表留 HTTP/Web，retrieve_context 合入 search；指南、文件整理、笔记生成/保存及业务回执留待 G3/G4，当前不注册。接入对象仍为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
+**当前实现：** MCP仅注册search(query,prefix?,preset?)和read_source(source_ref,location?)，此前已完成适配及缓存分数离线筛选。阶段一两工具适配已通过30项契约测试、56项相关 PostgreSQL 测试；真实 Codex app-server（0.173.0-alpha.4.1）恰好发现 search/read_source，完成搜索、固定引用回读和未授权拒绝共3次调用，模型对话轮次0、云调用0。阶段二33项离线测试与2项新增 PostgreSQL 测试通过，缓存实验已完成；本轮候选均未满足零新增事实损失门槛，两档默认保持 off。search 复用共享证据组装，成功返回 evidence 数组；read_source 回读固定来源，两者证据仅 text/source_name/source_ref，warnings 仅非空时出现。列表留 HTTP/Web，retrieve_context 合入 search；指南、文件整理、笔记生成/保存及业务回执留待 G3/G4，当前不注册。接入对象仍为 Codex、Antigravity、DeepSeek Harness。DSH 能力先核对，必要薄 HTTP Provider 仍调用同一领域服务。CLI 先提供必要管理能力，不建设另一套完整外部 API。
+
+**C1目标契约（后续实施）：** 外部MCP首版仅search(query,prefix?,preset?)；read_source不再注册MCP，但精准读取的领域逻辑、受限HTTP和未来LangGraph内部read工具保留。search目标证据仅text/source_path/source_ref；source_path为资料根相对路径，替代标题型source_name，source_ref仍固定原文修订、解析视图及页/行。当前代码和旧schema不变，C1再验工具发现、移除旧调用、路径可定位/不越界及内部历史回读。
+
+**路径与职责：** 外部宿主自行配置资料根映射并具备本地读取权；不返回任意绝对路径、不增加外部下载或回读入口。自己读取当前文件不等于服务精准回读历史快照，不能据此宣称旧版本已验证；路径变化或复用仍以固定身份区分。宿主没有根目录映射时仍能用正文证据，但不承诺能打开原件。服务权限不抵抗宿主本身已有的操作系统读盘权。
+
+**合成扩展边界：** A/B继续先内部验证共享合成，再冻结后独立验证Query规划；不再预设query_knowledge、output或外部默认answer。外部回答输出在质量通过后另定，不借此次C1收敛提前开放。内部生成仍需独立政策和资料授权，不能借读权/翻译许可外发正文。
 
 **理由：** 跨桌面宿主的工具描述与结构化调用更一致。协议不替代宿主规划，也不自动共享数据库、权限或聊天记忆。检查点归内部运行时，外部 `status` 只查询调用者获授权的业务结果。[MCP 架构](https://modelcontextprotocol.io/docs/learn/architecture)
 
-**参数与许可：** MCP 不让模型填写 kind/mode/expansion/top_k/allow_*；原始 Top5 固定、expansion none，两档算法不变。可信 NOODLE_MCP_CLIENT_PROFILES 按 client_id（本人 $owner）配置 allowed_presets 与 default_preset，未配默认 local_bm25。连接档位许可、全局外发政策和读取授权共同满足才外发；显式 fast/enhanced 未获准时报错，不静默降级。source_ref 绑定文件/修订/视图 UUID 及页码或行范围，不是授权凭证；read_source 省略 location 时必须有 ref 默认位置，无默认则报错，不取整本 PDF。模型输出不重复分数、位置或原始候选，诊断留内部/HTTP。
+**参数与许可：** MCP 不让模型填写 kind/mode/expansion/top_k/allow_*；原始 Top5 固定、expansion none，两档算法不变。可信 NOODLE_MCP_CLIENT_PROFILES 按 client_id（本人 $owner）配置 allowed_presets 与 default_preset，未配默认 local_bm25。连接档位许可、全局外发政策和读取授权共同满足才外发；显式 fast/enhanced 未获准时报错，不静默降级。source_ref绑定文件/修订/视图UUID及页码或行范围，不是授权凭证；当前read_source仍按旧规则处理location，C1只移除其MCP注册，内部不隐式读取整本PDF。模型输出不重复分数、位置或原始候选，诊断留内部/HTTP。
 
 **筛选边界：** 只在原 Top5 后比较 fast 余弦/enhanced rerank_score，本轮候选未满足零新增事实损失门槛，两档默认保持 off；不做早期 BM25/向量过滤。旧真实题与分数缓存只用于相同输入的开发/分组回放，旧题已曝光、候选未人审和7道历史翻译回退单列。本轮不新增真实问答生成或模型裁判，不把格式/事实规则检查解释为可靠检出所有缺证，Web/G3 尚未开始。
 
