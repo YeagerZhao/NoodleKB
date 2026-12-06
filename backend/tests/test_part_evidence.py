@@ -1,7 +1,7 @@
 """Route-local choices and code-owned question bindings, without providers or DB."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-from threading import Barrier, Event
+from threading import Barrier, Event, current_thread
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -119,7 +119,7 @@ def test_invalid_choices_are_errors(payload):
 def test_parallel_network_calls_overlap_and_hooks_remain_serialized():
     entered=Barrier(2)
     class Parallel(Choices):
-        _transport=None
+        parallel_safe=True
         def generate(self,messages,*,before_send):
             assert before_send() is not False
             entered.wait(timeout=2)
@@ -135,7 +135,7 @@ def test_parallel_network_calls_overlap_and_hooks_remain_serialized():
 def test_failed_route_waits_for_already_sent_sibling_and_never_returns_subset():
     second_started,first_failed,finish_second=Event(),Event(),Event()
     class Parallel(Choices):
-        _transport=None
+        parallel_safe=True
         def generate(self,messages,*,before_send):
             assert before_send() is not False
             question=json.loads(messages[-1]["content"])["current_question"]
@@ -180,3 +180,26 @@ def test_fast_path_keeps_original_single_call_and_string_supports(monkeypatch):
     result,_=rag_search.search_knowledge(service,"original Q",preset="fast",scope=scope,allow_evidence_cloud=True)
     assert embeddings==[["original Q"]] and len(answer.calls)==1
     assert set(result)=={"status","results"} and result["results"][0]["supports"]==["the original fact"]
+
+
+
+def test_unmarked_custom_selector_without_transport_runs_serially():
+    class UnknownSelector:
+        config = Choices.config
+        def __init__(self): self.active, self.peak_active, self.threads = 0, 0, []
+        def generate(self, messages, *, before_send):
+            assert before_send() is not False
+            self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+            self.threads.append(current_thread().name)
+            try:
+                evidence = json.loads(messages[-1]["content"])["evidence"]
+                return AnswerResult(choice([evidence[0]["id"]]), {}, .01, self.config.model)
+            finally:
+                self.active -= 1
+    provider = UnknownSelector()
+    result, audit = select_part_evidence(provider, "Q", {"units": [unit("E1")]},
+        [route("Q1", "E1"), route("Q2", "E1")], counter=len)
+    assert audit["execution_mode"] == "serial"
+    assert provider.peak_active == 1 and provider.threads == [current_thread().name] * 2
+    assert result["results"][0]["supports"] == [1, 2]

@@ -5,10 +5,9 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 
+from noodlekb.mcp_policy import parse_profiles
 from noodlekb.retrieval import _fragment_matches
-from noodlekb.source_refs import parse_source_ref
 from test_read_access import app_for, create_client, grant, rpc
-from test_search_api import structured
 from test_qa_api import setup
 
 
@@ -18,6 +17,9 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
         provider = service.answer_client
         service.answer_client = None
         service.allow_generation_cloud = False
+        service.allow_query_cloud = True
+        client.app.state.mcp_profiles = parse_profiles({"answer-reader": {
+            "allowed_presets": ["fast"], "default_preset": "fast", "allow_evidence_cloud": True}})
         for expansion in ("none", "adjacent"):
             arguments = {"query": "conditions", "expansion": expansion}
             expected = deepcopy(service.search("conditions", actor=client.app.state.access.authenticate(reader["Authorization"][7:])))
@@ -27,13 +29,9 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
             assert result["retrieval"] == expected
             if expansion == "none":
                 mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions"}}).json()["result"]
-                assert not mcp.get("isError")
-                evidence = structured(mcp)["results"]
-                assert structured(mcp)["status"] == "retrieved"
-                assert [e["text"] for e in evidence] == [u["text"] for u in result["context"]["units"]]
-                for item in evidence:
-                    identity = parse_source_ref(item["source_ref"])
-                    assert identity["revision_id"] == document["revision_id"] and identity["view_id"] == document["view_id"]
+                assert mcp.get("isError") is True
+                assert "EVIDENCE_NOT_AUTHORIZED" in json.dumps(mcp)
+                assert "The fixture requires" not in json.dumps(mcp)
             assert set(result["context"]) == {"units", "audit"}
             assert result["context"]["audit"]["expansion"] == expansion
             for unit in result["context"]["units"]:

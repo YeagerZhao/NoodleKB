@@ -34,6 +34,10 @@ class Scope:
 
 
 class Embeddings:
+    @property
+    def parallel_safe(self):
+        transport = getattr(self, "_transport", None)
+        return transport is None or getattr(transport, "parallel_safe", False) is True
     def __init__(self): self.calls=[]
     def embed(self, texts, *, purpose, before_send):
         if before_send() is False: raise EmbeddingError("embedding_not_authorized")
@@ -42,6 +46,9 @@ class Embeddings:
 
 
 class Ranker:
+    @property
+    def parallel_safe(self):
+        return self._transport is None or getattr(self._transport, "parallel_safe", False) is True
     def __init__(self, transport=None, barrier=None, release=None, fail=None):
         self._transport, self.barrier, self.release, self.fail = transport,barrier,release,fail
         self.calls, self.lock = [],Lock()
@@ -207,3 +214,60 @@ def test_unknown_embedding_transport_keeps_serial_work():
     _, _, stats = retrieve_parts(Scope(), parts(), embedding, Ranker(),
         service(embedding_hook=lambda *args:threads.append(current_thread().name)), len)
     assert stats["embedding_lexical_parallel"] is False and threads == [owner]
+
+
+@pytest.mark.parametrize("provider", ["embedding", "rerank", "answer"])
+@pytest.mark.parametrize("transport, expected", [
+    (None, True), (object(), False),
+    (SimpleNamespace(parallel_safe=False), False),
+    (SimpleNamespace(parallel_safe=True), True),
+])
+def test_builtin_clients_declare_readonly_transport_capability(provider, transport, expected):
+    from noodlekb.answers import AnswerClient, AnswerConfig
+    from noodlekb.embeddings import EmbeddingClient, EmbeddingConfig
+    from noodlekb.part_retrieval import _parallel_safe
+    from noodlekb.reranking import RerankClient, RerankConfig
+    if provider == "embedding":
+        client = EmbeddingClient(EmbeddingConfig("synthetic", "https://synthetic.invalid/v1"), transport=transport)
+    elif provider == "rerank":
+        client = RerankClient(RerankConfig("synthetic", "https://synthetic.invalid/rerank"), transport=transport)
+    else:
+        client = AnswerClient(AnswerConfig("synthetic", "https://synthetic.invalid/v1", model="fixture"), transport=transport)
+    try:
+        assert client.parallel_safe is expected
+        assert _parallel_safe(client) is expected
+        with pytest.raises(AttributeError):
+            client.parallel_safe = not expected
+    finally:
+        client.close()
+
+
+def test_unmarked_custom_ranker_without_transport_stays_on_caller():
+    class UnknownRanker:
+        def __init__(self):
+            self.delegate, self.active, self.peak_active = Ranker(), 0, 0
+        def rank(self, *args, **kwargs):
+            self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+            try:
+                return self.delegate.rank(*args, **kwargs)
+            finally:
+                self.active -= 1
+    ranker = UnknownRanker()
+    _, routes, stats = retrieve_parts(Scope(), parts(), Embeddings(), ranker, service(), len)
+    assert stats["execution_mode"] == "batched_serial_rerank"
+    assert ranker.peak_active == 1 and len(ranker.delegate.calls) == 2
+    assert all(name == current_thread().name for _, _, name in ranker.delegate.calls)
+    assert [r["part"]["question"] for r in routes] == ["q0", "q1"]
+
+
+def test_unmarked_custom_embedding_without_transport_stays_on_caller():
+    class UnknownEmbedding:
+        def __init__(self): self.delegate, self.threads = Embeddings(), []
+        def embed(self, *args, **kwargs):
+            self.threads.append(current_thread().name)
+            return self.delegate.embed(*args, **kwargs)
+    embedding = UnknownEmbedding()
+    _, _, stats = retrieve_parts(Scope(), parts(), embedding, Ranker(), service(), len)
+    assert stats["embedding_lexical_parallel"] is False
+    assert embedding.threads == [current_thread().name]

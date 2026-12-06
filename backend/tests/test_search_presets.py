@@ -222,20 +222,28 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     hit, = http.json()["matches"]
     args = {k: v for k, v in search_args.items() if k != "allow_cloud"} | {"allow_query_cloud": True}
     from test_rag_search import FakeSelection, FakePlanning
-    original_answers = service.answer_client
-    service.answer_client, service.planning_client = FakeSelection(), FakePlanning()
+    class PartSelection(FakeSelection):
+        def generate(self, messages, *, before_send):
+            evidence = json.loads(messages[-1]["content"])["evidence"]
+            self.payload = {"status": "matched", "selected_ids": [evidence[0]["id"]]}
+            return super().generate(messages, before_send=before_send)
+    original_answers, original_planning = service.answer_client, getattr(service, "planning_client", None)
+    service.answer_client, service.planning_client = PartSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
         "allowed_presets": ["fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
     result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")
-    item, = structured(result)["results"]
+    evidence = structured(result)
+    assert evidence["status"] == "matched" and evidence["questions"] == ["needle"]
+    item, = evidence["results"]
     assert set(item) == {"text", "supports", "source_path", "source_ref"}
+    assert item["supports"] == [1] and type(item["supports"][0]) is int
     identity = parse_source_ref(item["source_ref"])
     assert all(identity[k] == hit[k] for k in ("file_id", "revision_id", "view_id"))
     assert item["text"] in service.read_revision(**identity)["text"]
     assert len(service.answer_client.calls) == len(service.planning_client.calls) == 1
-    service.answer_client = original_answers
+    service.answer_client, service.planning_client = original_answers, original_planning
     for name in ("retrieve_context", "ask_knowledge"):
         call_args = args | ({"allow_generation_cloud": True} if name == "ask_knowledge" else {})
         response = client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=call_args)

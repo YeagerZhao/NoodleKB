@@ -84,6 +84,11 @@ class EmbeddingClient:
         self._transport = transport
         self._http_client = ProviderHTTPClient(transport=transport)
 
+    @property
+    def parallel_safe(self):
+        """Default HTTP pool is safe; injected transports must explicitly opt in."""
+        return self._transport is None or getattr(self._transport, "parallel_safe", False) is True
+
     def close(self):
         self._http_client.close()
 

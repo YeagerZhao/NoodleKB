@@ -72,6 +72,11 @@ class AnswerClient:
         self._owns_http_client = http_client is None
         self._transport = self._http_client.transport
 
+    @property
+    def parallel_safe(self):
+        """Default HTTP pool is safe; injected transports must explicitly opt in."""
+        return self._transport is None or getattr(self._transport, "parallel_safe", False) is True
+
     def close(self):
         if self._owns_http_client:
             self._http_client.close()

@@ -29,10 +29,8 @@ def _round_robin(routes):
 
 
 def _parallel_safe(client):
-    # Default provider pools own a thread-safe HTTPX client. Injected transports
-    # must explicitly permit concurrent work before we schedule network workers.
-    transport = getattr(client, "_transport", None)
-    return transport is None or getattr(transport, "parallel_safe", False) is True
+    # A custom client must declare its own capability, not resemble a provider.
+    return getattr(client, "parallel_safe", False) is True
 
 
 def retrieve_parts(scope, parts, embedding, reranker, service, counter):
