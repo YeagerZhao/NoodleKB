@@ -173,9 +173,13 @@ def test_revocation_during_translation_blocks_subsequent_embedding(hybrid_servic
     def revoke(request):
         grant(client, "translation-race", doc, allowed=False)
         return transport.handle_request(request)
-    service.translation_client._transport = httpx.MockTransport(revoke)
-    with pytest.raises(KnowledgeError, check=lambda e: e.code == "EMBEDDING_NOT_AUTHORIZED"):
-        enhanced(service, actor=Actor("translation-race"))
+    original = service.translation_client
+    service.translation_client = TranslationClient(original.config, transport=httpx.MockTransport(revoke))
+    try:
+        with pytest.raises(KnowledgeError, check=lambda e: e.code == "EMBEDDING_NOT_AUTHORIZED"):
+            enhanced(service, actor=Actor("translation-race"))
+    finally:
+        original.close()
     assert len(translations) == 1 and embeddings.calls == reranks == []
 
 

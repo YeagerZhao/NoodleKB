@@ -1,11 +1,13 @@
 """Two-send HTTP boundary; permission and one timeout budget apply to both sends."""
 from collections.abc import Callable
 from concurrent.futures import CancelledError
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import math
 import re
 import ssl
+from threading import Condition
 from time import monotonic, sleep, time
 
 import httpx
@@ -141,15 +143,71 @@ def _retry_delay(response):
     return delay if delay <= 1.0 else None
 
 
+class ProviderHTTPClient:
+    """One lazily created HTTPX pool, owned by a service-scoped provider client.
+
+    A lease covers the entire bounded call, including its retry. Closing prevents
+    new leases and waits for in-flight calls before closing the pool once.
+    """
+    def __init__(self, *, transport=None):
+        self.transport = transport
+        self._condition = Condition()
+        self._client = None
+        self._active = 0
+        self._closed = False
+
+    @contextmanager
+    def lease(self, timeout):
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("provider client is closed")
+            if self._client is None:
+                # Preserve system certificates/proxies and never follow redirects.
+                self._client = httpx.Client(transport=self.transport, timeout=timeout,
+                    follow_redirects=False, trust_env=True, verify=True)
+            client = self._client
+            self._active += 1
+        try:
+            yield client
+        finally:
+            with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+    def close(self):
+        with self._condition:
+            self._closed = True
+            while self._active:
+                self._condition.wait()
+            if self._client is not None:
+                try:
+                    self._client.close()
+                finally:
+                    self._client = None
+
+
 def post_json(url, *, headers, json, timeout_seconds, before_send: Callable,
-              provider_id, model, transport=None, permission_errors=()):
+              provider_id, model, transport=None, http_client=None, permission_errors=()):
     """At most two sends, a <=1s wait, fresh permission before every actual send.
 
     httpx timeouts are phase limits; each phase receives only the remaining
     overall budget. No second send starts after the shared deadline.
     """
     started = monotonic()
+    pool = http_client if http_client is not None else ProviderHTTPClient(transport=transport)
+    with ExitStack() as stack:
+        if http_client is None:
+            # Direct callers own a temporary pool; retries still share it.
+            stack.callback(pool.close)
+        return _post_json(url, headers=headers, json=json, timeout_seconds=timeout_seconds,
+            before_send=before_send, provider_id=provider_id, model=model,
+            permission_errors=permission_errors, pool=pool, stack=stack, started=started)
+
+
+def _post_json(url, *, headers, json, timeout_seconds, before_send, provider_id, model,
+               permission_errors, pool, stack, started):
     deadline = started + timeout_seconds
+    client = None
     attempts = 0
     last = None
     for _ in range(2):
@@ -168,14 +226,14 @@ def post_json(url, *, headers, json, timeout_seconds, before_send: Callable,
             raise last or ProviderFailure("timeout", provider_id=provider_id, model=model, attempts=attempts)
         response = None
         try:
-            # Verify TLS and retain the user's system certificates/proxy setup.
-            with httpx.Client(transport=transport, timeout=remaining, follow_redirects=False,
-                              trust_env=True, verify=True) as client:
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise httpx.TimeoutException("request budget exhausted")
-                attempts += 1
-                response = client.post(url, headers=headers, json=json, timeout=remaining)
+            if client is None:
+                client = stack.enter_context(pool.lease(remaining))
+            # Lazy initialization is part of the same timeout budget.
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise httpx.TimeoutException("request budget exhausted")
+            attempts += 1
+            response = client.post(url, headers=headers, json=json, timeout=remaining)
         except CancelledError:
             raise
         except Exception as error:

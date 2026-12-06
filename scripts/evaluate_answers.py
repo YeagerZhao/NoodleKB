@@ -242,7 +242,8 @@ def run(args):
         print(json.dumps({"evaluation_complete": True, "human_review": "pending", "summary": result["summary"]}))
         return result
     finally:
-        service.stop()
+        close = getattr(service, "close", None)
+        (close if callable(close) else service.stop)()
 
 
 def main():

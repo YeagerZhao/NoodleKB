@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .provider_http import ProviderFailure, post_json, response_failure
+from .provider_http import ProviderFailure, ProviderHTTPClient, post_json, response_failure
 
 
 class RerankError(RuntimeError):
@@ -56,6 +56,10 @@ class RerankResult:
 class RerankClient:
     def __init__(self, config, *, transport=None):
         self.config, self._transport = config, transport
+        self._http_client = ProviderHTTPClient(transport=transport)
+
+    def close(self):
+        self._http_client.close()
 
     def rank(self, query, documents, *, before_send, token_counter=None):
         if (not isinstance(query, str) or not query.strip() or len(query) > 512
@@ -74,7 +78,7 @@ class RerankClient:
                 json={"model": config.model, "input": {"query": query, "documents": documents},
                       "parameters": {"top_n": len(documents), "return_documents": False}},
                 timeout_seconds=30.0, before_send=before_send, provider_id="dashscope",
-                model=config.model, transport=self._transport, permission_errors=(RerankError,))
+                model=config.model, http_client=self._http_client, permission_errors=(RerankError,))
         except ProviderFailure as failure:
             raise RerankError("rerank_" + failure.code_suffix, failure) from None
         response = sent.response

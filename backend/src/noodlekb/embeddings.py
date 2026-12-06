@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .provider_http import ProviderFailure, post_json, response_failure
+from .provider_http import ProviderFailure, ProviderHTTPClient, post_json, response_failure
 
 
 class EmbeddingError(RuntimeError):
@@ -82,6 +82,10 @@ class EmbeddingClient:
     def __init__(self, config: EmbeddingConfig, *, transport: httpx.BaseTransport | None = None):
         self.config = config
         self._transport = transport
+        self._http_client = ProviderHTTPClient(transport=transport)
+
+    def close(self):
+        self._http_client.close()
 
     def embed(
         self, texts: Sequence[str], *, before_send: Callable[[], object],
@@ -110,7 +114,7 @@ class EmbeddingClient:
                 json={"model": config.model, "input": batch,
                       "dimensions": config.dimensions, "encoding_format": "float"},
                 timeout_seconds=30.0, before_send=before_send, provider_id=config.provider_id,
-                model=config.model, transport=self._transport)
+                model=config.model, http_client=self._http_client)
         except ProviderFailure as failure:
             raise EmbeddingError("embedding_" + failure.code_suffix, failure) from None
         response = sent.response

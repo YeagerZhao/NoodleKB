@@ -33,8 +33,8 @@ else:
 
 class BudgetedEmbeddingClient(EmbeddingClient):
     """Experiment-only accounting, persisted even after a failed live request."""
-    def __init__(self, config, budget_path):
-        super().__init__(config)
+    def __init__(self, config, budget_path, *, transport=None):
+        super().__init__(config, transport=transport)
         self.budget_path = budget_path
 
     def embed(self, *args, **kwargs):
@@ -317,7 +317,10 @@ def run(args):
         print(json.dumps({"mode":args.mode,"split":args.split,"summary":output["summary"]},ensure_ascii=False))
         return output
     finally:
-        service.stop();engine.dispose()
+        try:
+            service.close()
+        finally:
+            engine.dispose()
 
 
 def main():

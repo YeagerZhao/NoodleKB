@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .provider_http import ProviderFailure, post_json, response_failure
+from .provider_http import ProviderFailure, ProviderHTTPClient, post_json, response_failure
 
 
 class AnswerError(RuntimeError):
@@ -63,9 +63,18 @@ class AnswerResult:
 
 
 class AnswerClient:
-    def __init__(self, config: AnswerConfig, *, transport: httpx.BaseTransport | None = None):
+    def __init__(self, config: AnswerConfig, *, transport: httpx.BaseTransport | None = None,
+                 http_client: ProviderHTTPClient | None = None):
+        if transport is not None and http_client is not None:
+            raise AnswerError("answer_invalid_configuration")
         self.config = config
-        self._transport = transport
+        self._http_client = http_client if http_client is not None else ProviderHTTPClient(transport=transport)
+        self._owns_http_client = http_client is None
+        self._transport = self._http_client.transport
+
+    def close(self):
+        if self._owns_http_client:
+            self._http_client.close()
 
     def generate(self, messages: list[dict], *, before_send: Callable[[], object]) -> AnswerResult:
         if (not isinstance(messages, list) or not messages or len(messages) > 4
@@ -84,7 +93,7 @@ class AnswerClient:
             sent = post_json(config.base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": "Bearer " + config.api_key}, json=body,
                 timeout_seconds=config.timeout_seconds, before_send=before_send,
-                provider_id=config.provider_id, model=config.model, transport=self._transport)
+                provider_id=config.provider_id, model=config.model, http_client=self._http_client)
         except ProviderFailure as failure:
             raise AnswerError("answer_" + failure.code_suffix, failure) from None
         response = sent.response

@@ -113,19 +113,23 @@ def test_summary_keeps_multi_evidence_and_no_answer_denominators_separate():
     assert report["no_answer_candidates"] == [{"id": "n", "returned_count": 5}]
 
 
-def test_failed_live_call_still_records_wait_and_unknown_usage(tmp_path):
+def test_failed_live_call_still_records_wait_and_unknown_usage(tmp_path, monkeypatch):
     import json
     import httpx
     from noodlekb.embeddings import EmbeddingConfig, EmbeddingError
     module = runner()
     path = tmp_path / "budget.json"
     path.write_text(json.dumps({"request_count": 1, "elapsed_seconds": 0, "prompt_tokens": 29}), encoding="utf-8")
-    client = module.BudgetedEmbeddingClient(EmbeddingConfig("synthetic-key", "https://example.test/v1"), path)
     def timeout(request):
         raise httpx.ReadTimeout("not a public provider message", request=request)
-    client._transport = httpx.MockTransport(timeout)
-    with pytest.raises(EmbeddingError, match="embedding_timeout"):
-        client.embed(["public synthetic input"], before_send=lambda: True)
+    monkeypatch.setattr("noodlekb.provider_http.sleep", lambda _: None)
+    client = module.BudgetedEmbeddingClient(EmbeddingConfig("synthetic-key", "https://example.test/v1"), path,
+                                           transport=httpx.MockTransport(timeout))
+    try:
+        with pytest.raises(EmbeddingError, match="embedding_timeout"):
+            client.embed(["public synthetic input"], before_send=lambda: True)
+    finally:
+        client.close()
     state = json.loads(path.read_text(encoding="utf-8"))
     assert state["elapsed_seconds"] >= 0 and state["usage_complete"] is False
     assert state["request_count"] == 1 and state["prompt_tokens"] == 29
@@ -159,7 +163,7 @@ def test_failed_lexical_build_keeps_error_artifact(tmp_path, monkeypatch):
     dataset = {"status": "frozen", "runtime_file": "runtime.json", "runtime_sha256": hashlib.sha256(raw).hexdigest(),
                "question_files": {"dev": "dev.json"}, "question_sha256": {"dev": hashlib.sha256(questions).hexdigest()}}
     path = tmp_path / "dataset.json";path.write_text(json.dumps(dataset), encoding="utf-8")
-    fake = SimpleNamespace(start=lambda: None, stop=lambda: None,
+    fake = SimpleNamespace(start=lambda: None, stop=lambda: None, close=lambda: None,
                            index_documents=lambda: {"errors": [{"code": "SYNTHETIC_FAILURE"}], "skipped_count": 0})
     monkeypatch.setattr(module, "checked_test_database", lambda _: SimpleNamespace(url="unused", connect_args=lambda _: {}))
     monkeypatch.setattr(module, "create_engine", lambda *a, **kw: SimpleNamespace(dispose=lambda: None))

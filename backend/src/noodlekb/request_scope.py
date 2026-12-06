@@ -109,8 +109,10 @@ class RequestScope:
                 rows = _rows(session, conditions)
                 marks["rows_seconds"] = perf_counter() - stage
                 stage = perf_counter()
-                corpus = (_prepare_corpus(session, (service.engine, actor, prefix, None, profile_hash), rows)
+                corpus_marks = {}
+                corpus = (_prepare_corpus(session, (service.engine, actor, prefix, None, profile_hash), rows, corpus_marks)
                           if need_lexical else None)
+                marks["corpus"] = corpus_marks
                 marks["corpus_prepare_seconds"] = perf_counter() - stage
                 stage = perf_counter()
                 meta_rows = session.execute(_joined_query(
@@ -136,7 +138,7 @@ class RequestScope:
                 stage = perf_counter()
                 # Copy ORM-independent data before the transaction closes.
                 rows = tuple(dict(row) for row in rows)
-                frequencies = deepcopy(corpus.term_frequencies) if corpus is not None else {}
+                frequencies = corpus.term_frequencies if corpus is not None else {}
                 marks["capture_copy_seconds"] = perf_counter() - stage
                 stage = perf_counter()
                 captured = cls(service, actor, prefix, rows, frequencies, vectors, metadata, profile_hash, vector_profile)

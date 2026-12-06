@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .provider_http import ProviderFailure, post_json, response_failure
+from .provider_http import ProviderFailure, ProviderHTTPClient, post_json, response_failure
 
 
 
@@ -101,6 +101,14 @@ class TranslationClient:
     def __init__(self, config: TranslationConfig, *, transport: httpx.BaseTransport | None = None):
         self.config = config
         self._transport = transport
+        self._http_client = ProviderHTTPClient(transport=transport)
+
+    def close(self):
+        self._http_client.close()
+
+    def borrow_http_client(self) -> ProviderHTTPClient:
+        """Borrow this pool for the same configured service; this client keeps ownership."""
+        return self._http_client
 
     def translate(self, query: str, *, before_send: Callable[[], object]) -> TranslationResult:
         """One query-only request with at most one transient retry; no repair or truncation.
@@ -129,7 +137,7 @@ class TranslationClient:
             sent = post_json(config.base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": "Bearer " + config.api_key}, json=body,
                 timeout_seconds=config.timeout_seconds, before_send=before_send,
-                provider_id=config.provider_id, model=config.model, transport=self._transport)
+                provider_id=config.provider_id, model=config.model, http_client=self._http_client)
         except ProviderFailure as failure:
             raise TranslationError("translation_" + failure.code_suffix, failure) from None
         try:

@@ -74,6 +74,7 @@ class FileService:
         self.enhanced_min_score = parse_threshold(enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE")
         self._guard = None
         self._write_lock = threading.Lock()
+        self.warmup_timing = {}
 
     def start(self):
         """数据库会话锁在服务存活期间保持；不自动建表，不接管其他实例。"""
@@ -85,6 +86,8 @@ class FileService:
             self.data_root.mkdir(parents=True, exist_ok=True)
             (self.data_root / "snapshots").mkdir(exist_ok=True)
             connection.commit()
+            from .runtime_resources import warm_local_runtime
+            self.warmup_timing = warm_local_runtime(self)
         except Exception:
             # 会话锁不随事务回滚释放；启动失败时关闭真正的数据库会话。
             connection.invalidate()
@@ -111,6 +114,15 @@ class FileService:
                     raise
                 finally:
                     connection.close()
+
+    def close(self):
+        """Terminal cleanup; stop() alone still permits restarting the DB guard."""
+        from .runtime_resources import close_provider_clients
+        try:
+            self.stop()
+        finally:
+            close_provider_clients(self.embedding_client, self.answer_client, self.rerank_client,
+                                   self.translation_client, getattr(self, "planning_client", None))
 
     def _require_running(self):
         if self._guard is None or self._guard.closed or self._guard.invalidated:

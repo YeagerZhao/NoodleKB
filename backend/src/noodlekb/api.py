@@ -133,7 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     logging.getLogger(__name__).warning("PDF worker is still closing a bounded provider request")
             finally:
                 try:
-                    service.stop()
+                    service.close()
                 finally:
                     engine.dispose()
 

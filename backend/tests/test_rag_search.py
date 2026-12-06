@@ -135,13 +135,17 @@ def test_non_string_status_is_a_domain_error(status):
 
 def test_default_planner_uses_query_only_provider_and_bounded_plan_output():
     from types import SimpleNamespace
-    from noodlekb.query_translation import TranslationConfig
+    from noodlekb.query_translation import TranslationConfig, TranslationClient
     from noodlekb.rag_search import planner_client
     cfg = TranslationConfig("query-key", "https://query.invalid/v1", "query-model")
-    client = planner_client(SimpleNamespace(translation_client=SimpleNamespace(config=cfg)))
+    translation = TranslationClient(cfg)
+    client = planner_client(SimpleNamespace(translation_client=translation))
     assert client.config.api_key == cfg.api_key and client.config.base_url == cfg.base_url
     assert client.config.model == cfg.model
     assert client.config.max_output_tokens == 1200 and client.config.input_token_limit == 16000
+    assert client._http_client is translation.borrow_http_client()
+    client.close()  # A temporary planner must not close its owning translation pool.
+    translation.close()
 
 
 def test_empty_scope_total_includes_cleanup_without_cloud_calls(monkeypatch):

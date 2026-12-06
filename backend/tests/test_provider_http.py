@@ -1,8 +1,9 @@
 """No network, database or real waiting: the send boundary is tested directly."""
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import format_datetime
 import ssl
+from threading import Barrier, Event
 
 import httpx
 import pytest
@@ -276,3 +277,160 @@ def test_openai_explicit_insufficient_quota_is_not_retried_or_called_billing(clo
     assert caught.value.attempts == len(calls) == 1 and clock.waits == []
     public = provider_http.public_error_message(AnswerError("answer_provider_http_error", caught.value), "证据判断")
     assert "额度限制" in public and "余额" not in public and SECRET not in public
+
+
+class ClosingTransport(httpx.MockTransport):
+    def __init__(self, handler):
+        super().__init__(handler)
+        self.close_count = 0
+
+    def close(self):
+        self.close_count += 1
+        super().close()
+
+
+@pytest.fixture
+def created_http_clients(monkeypatch):
+    actual_client = httpx.Client
+    created = []
+    def create(**kwargs):
+        client = actual_client(**kwargs)
+        created.append(client)
+        return client
+    monkeypatch.setattr(httpx, "Client", create)
+    return created
+
+
+@pytest.mark.parametrize("client_type,config,invoke,payload", list(clients()))
+def test_provider_owns_one_pool_across_calls_and_retry_until_explicit_close(
+        clock, created_http_clients, client_type, config, invoke, payload):
+    calls, permissions = [], []
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(503 if len(calls) == 1 else 200, json=payload)
+    transport = ClosingTransport(handle)
+    client = client_type(config, transport=transport)
+    assert created_http_clients == []  # No pool or TLS setup before authorization.
+    assert invoke(client, lambda: permissions.append(True)).usage == "unknown"
+    assert invoke(client, lambda: permissions.append(True)).usage == {"total_tokens": 9}
+    assert len(calls) == len(permissions) == 3
+    assert len(created_http_clients) == 1 and transport.close_count == 0
+    assert not created_http_clients[0].is_closed
+    client.close()
+    client.close()
+    assert created_http_clients[0].is_closed and transport.close_count == 1
+    with pytest.raises((EmbeddingError, AnswerError, RerankError, TranslationError)) as caught:
+        invoke(client, lambda: True)
+    assert caught.value.failure.attempts == 0 and len(calls) == 3
+    assert len(created_http_clients) == 1
+
+
+def test_direct_post_retries_on_one_pool_and_closes_it_once(clock, created_http_clients):
+    calls = []
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(503 if len(calls) == 1 else 200)
+    transport = ClosingTransport(handle)
+    sent = provider_http.post_json(URL, headers={}, json={}, timeout_seconds=5,
+        before_send=lambda: True, provider_id="fixture", model="fixture", transport=transport)
+    assert sent.attempts == 2 and len(created_http_clients) == 1
+    assert created_http_clients[0].is_closed and transport.close_count == 1
+
+
+def test_denied_request_and_close_before_first_send_do_not_initialize_pool(clock, created_http_clients):
+    client = AnswerClient(AnswerConfig(SECRET, URL, model="fixture"),
+        transport=ClosingTransport(lambda request: pytest.fail("must not send")))
+    with pytest.raises(AnswerError) as denied:
+        client.generate([{"role": "user", "content": "public"}], before_send=lambda: False)
+    assert denied.value.failure.category == "not_authorized" and created_http_clients == []
+    client.close()
+    with pytest.raises(AnswerError) as closed:
+        client.generate([{"role": "user", "content": "public"}], before_send=lambda: True)
+    assert closed.value.failure.attempts == 0 and created_http_clients == []
+
+
+@pytest.mark.parametrize("initialization_seconds,expected_attempts", [(2., 1), (6., 0)])
+def test_lazy_client_setup_uses_remaining_budget(clock, monkeypatch, initialization_seconds, expected_attempts):
+    actual_client, calls = httpx.Client, []
+    def create(**kwargs):
+        clock.now += initialization_seconds
+        return actual_client(**kwargs)
+    monkeypatch.setattr(httpx, "Client", create)
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200)
+    if expected_attempts:
+        assert send(handle).attempts == 1
+        assert calls[0].extensions["timeout"]["read"] == 3.
+    else:
+        with pytest.raises(provider_http.ProviderFailure) as caught:
+            send(handle)
+        assert caught.value.category == "timeout" and caught.value.attempts == 0
+        assert calls == [] and clock.waits == []
+
+
+def test_headers_are_per_request_and_never_become_shared_client_identity(clock, created_http_clients):
+    requests = []
+    pool = provider_http.ProviderHTTPClient(transport=httpx.MockTransport(
+        lambda request: requests.append(request) or httpx.Response(200)))
+    try:
+        for headers in ({"Authorization": "Bearer first", "X-First": "one"},
+                        {"Authorization": "Bearer second"}):
+            provider_http.post_json(URL, headers=headers, json={}, timeout_seconds=5,
+                before_send=lambda: True, provider_id="fixture", model="fixture", http_client=pool)
+        assert len(created_http_clients) == 1
+        assert requests[0].headers["Authorization"] == "Bearer first"
+        assert requests[1].headers["Authorization"] == "Bearer second" and "X-First" not in requests[1].headers
+        assert "Authorization" not in created_http_clients[0].headers
+    finally:
+        pool.close()
+
+
+def test_planner_borrows_translation_pool_without_owning_its_close(clock, created_http_clients):
+    calls = []
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": '{"translated_query":"公开"}'}, "finish_reason": "stop"}]})
+    transport = ClosingTransport(handle)
+    translation = TranslationClient(TranslationConfig(SECRET, URL, model="fixture"), transport=transport)
+    planner = AnswerClient(AnswerConfig(SECRET, URL, model="fixture"),
+        http_client=translation.borrow_http_client())
+    try:
+        planner.generate([{"role": "user", "content": "public"}], before_send=lambda: True)
+        planner.close()
+        translation.translate("public", before_send=lambda: True)
+        assert len(calls) == 2 and len(created_http_clients) == 1 and transport.close_count == 0
+        assert planner._transport is transport  # Keep the existing custom-transport safety check.
+    finally:
+        translation.close()
+    planner.close()
+    assert created_http_clients[0].is_closed and transport.close_count == 1
+
+
+def test_parallel_first_calls_share_pool_and_close_waits_for_inflight_calls(created_http_clients):
+    in_flight, release, closing = Barrier(4), Event(), Event()
+    def handle(request):
+        in_flight.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return httpx.Response(200, json={"output": {"results": [{"index": 0, "relevance_score": .9}]}})
+    transport = ClosingTransport(handle)
+    client = RerankClient(RerankConfig(SECRET, URL), transport=transport)
+    def close():
+        closing.set()
+        client.close()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        pending = [executor.submit(client.rank, "public", ["public"], before_send=lambda: True)
+                   for _ in range(3)]
+        try:
+            in_flight.wait(timeout=5)
+            shutdown = executor.submit(close)
+            assert closing.wait(timeout=5)
+            assert not shutdown.done() and transport.close_count == 0
+        finally:
+            release.set()
+        assert all(future.result(timeout=5).order == [0] for future in pending)
+        shutdown.result(timeout=5)
+    assert len(created_http_clients) == 1 and transport.close_count == 1
+    client.close()
+    assert transport.close_count == 1

@@ -142,9 +142,13 @@ def test_policy_or_nonselected_pool_revocation_during_provider_is_fatal(hybrid_s
             name = next(name for name in docs if ("MARKER_"+name.removeprefix("public-").removesuffix(".md")) in first)
             grant(client, "rerank-reader", docs[name], allowed=False)
         return original.handle_request(request)
-    service.rerank_client._transport = httpx.MockTransport(changed)
-    with pytest.raises(KnowledgeError, check=lambda e: e.code in {"RERANK_CONFIGURATION_CHANGED", "RERANK_EVIDENCE_CHANGED"}):
-        service.search("needle", actor=Actor("rerank-reader"), mode="hybrid", allow_cloud=True, allow_rerank_cloud=True)
+    original_client = service.rerank_client
+    service.rerank_client = RerankClient(original_client.config, transport=httpx.MockTransport(changed))
+    try:
+        with pytest.raises(KnowledgeError, check=lambda e: e.code in {"RERANK_CONFIGURATION_CHANGED", "RERANK_EVIDENCE_CHANGED"}):
+            service.search("needle", actor=Actor("rerank-reader"), mode="hybrid", allow_cloud=True, allow_rerank_cloud=True)
+    finally:
+        original_client.close()
     assert len(calls) == 1
 
 

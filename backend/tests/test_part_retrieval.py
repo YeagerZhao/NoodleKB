@@ -146,3 +146,64 @@ def test_single_part_and_empty_pools_do_not_start_threads():
     matches,routes,stats=retrieve_parts(Scope(empty=True),parts(),Embeddings(),ranker,service(),len)
     assert matches==[] and not ranker.calls
     assert stats["rerank_work_seconds"]==0 and all(not r["matches"] for r in routes)
+
+
+def test_embedding_wait_overlaps_lexical_but_database_stays_on_caller():
+    encoding, lexical = Event(), Event()
+    owner = current_thread().name
+    checks = []
+    class WaitingEmbeddings(Embeddings):
+        def embed(self, texts, *, purpose, before_send):
+            assert current_thread().name != owner
+            assert before_send() is not False
+            self.calls.append((list(texts), purpose))
+            encoding.set()
+            assert lexical.wait(timeout=3), "lexical must run while embedding is waiting"
+            return EmbeddingResult([[float(i+1),1.0] for i in range(len(texts))], {"total_tokens":19}, .01, "fake")
+    class ConcurrentScope(Scope):
+        def lexical(self, *args, **kwargs):
+            assert encoding.is_set() and current_thread().name == owner
+            lexical.set()
+            return super().lexical(*args, **kwargs)
+    embedding, scope = WaitingEmbeddings(), ConcurrentScope()
+    matches, routes, stats = retrieve_parts(scope, parts(), embedding, Ranker(),
+        service(embedding_hook=lambda *args: checks.append(args)), len)
+    assert stats["embedding_lexical_parallel"] is True
+    assert len(embedding.calls) == len(checks) == 1
+    assert all(name == owner for name in scope.database_threads)
+    assert stats["retrieval_wall_seconds"] >= stats["embedding_lexical_wall_seconds"] >= 0
+    assert stats["lexical_seconds"] == pytest.approx(sum(r["timing"]["lexical_seconds"] for r in routes))
+    assert [m["chunk_id"] for m in matches] == ["a", "b"]
+
+
+def test_lexical_failure_joins_embedding_and_preserves_original_error():
+    local_failed, worker_finished = Event(), Event()
+    checks = []
+    class RetryBoundaryEmbeddings(Embeddings):
+        def embed(self, texts, *, purpose, before_send):
+            try:
+                assert before_send() is not False
+                self.calls.append((list(texts),purpose))
+                assert local_failed.wait(timeout=3)
+                raise EmbeddingError("embedding_provider_http_error")
+            finally:
+                worker_finished.set()
+    class BrokenScope(Scope):
+        def lexical(self, *args, **kwargs):
+            local_failed.set()
+            raise KnowledgeError("LEXICAL_UNAVAILABLE", "Synthetic local failure", 503)
+    embedding, ranker = RetryBoundaryEmbeddings(), Ranker()
+    with pytest.raises(KnowledgeError, check=lambda e:e.code == "LEXICAL_UNAVAILABLE"):
+        retrieve_parts(BrokenScope(), parts(), embedding, ranker,
+                       service(embedding_hook=lambda *args:checks.append(args)), len)
+    assert worker_finished.is_set() and len(checks) == len(embedding.calls) == 1
+    assert ranker.calls == []
+
+
+def test_unknown_embedding_transport_keeps_serial_work():
+    embedding = Embeddings()
+    embedding._transport = object()
+    owner, threads = current_thread().name, []
+    _, _, stats = retrieve_parts(Scope(), parts(), embedding, Ranker(),
+        service(embedding_hook=lambda *args:threads.append(current_thread().name)), len)
+    assert stats["embedding_lexical_parallel"] is False and threads == [owner]

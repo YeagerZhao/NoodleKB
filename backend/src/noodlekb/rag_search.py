@@ -22,8 +22,11 @@ def planner_client(service):
     if translation is None:
         raise KnowledgeError("PLAN_NOT_CONFIGURED", "增强档尚未配置查询规划服务。", 503)
     cfg = translation.config
+    borrow = getattr(translation, "borrow_http_client", None)
+    if borrow is None:
+        raise KnowledgeError("PLAN_NOT_CONFIGURED", "规划服务需要共享连接，或显式配置规划客户端。", 503)
     return AnswerClient(AnswerConfig(cfg.api_key, cfg.base_url, model=cfg.model,
-        provider_id=cfg.provider_id))
+        provider_id=cfg.provider_id), http_client=borrow())
 
 
 def _permission(hook, *args):
@@ -39,7 +42,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
     """
     started = perf_counter()
     timing = {key: 0.0 for key in ("scope_seconds", "planning_seconds", "embedding_seconds", "vector_seconds",
-              "lexical_seconds", "fusion_seconds", "rerank_seconds", "context_seconds", "selection_seconds")}
+              "lexical_seconds", "fusion_seconds", "rerank_seconds", "retrieval_seconds", "context_seconds", "selection_seconds")}
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
         raise KnowledgeError("INVALID_QUERY", "查询须为1至512个字符的非空文本。", 422)
@@ -113,8 +116,9 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             matches, routes, retrieval_stats = retrieve_parts(scope, parts, embedding, reranker, service, counter)
             audit["routes"] = routes
             audit["retrieval_detail"] = retrieval_stats
-            for key in ("embedding_seconds", "vector_seconds", "lexical_seconds", "fusion_seconds", "rerank_seconds"):
-                timing[key] = retrieval_stats[key]
+            # Enhanced work overlaps: only the group wall belongs in the serial
+            # top-level total. Per-operation work remains in retrieval_detail.
+            timing["retrieval_seconds"] = retrieval_stats["retrieval_wall_seconds"]
         audit["matches"] = matches
         reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
         budget = min(6000, answer.config.input_token_limit - reserved)

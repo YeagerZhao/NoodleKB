@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from contextlib import contextmanager
+from time import perf_counter
 from dataclasses import dataclass
 
 from sqlalchemy import Text, bindparam, cast, func, literal, select, text
@@ -87,17 +88,25 @@ def _index_mismatch():
     return KnowledgeError("INDEX_EVIDENCE_MISMATCH", "检索证据与固定原文不一致。", 409)
 
 
-def _prepare_corpus(session, scope, rows):
+def _prepare_corpus(session, scope, rows, timing=None):
     global _cached_corpus
+    marks = timing if timing is not None else {}
+    stage = perf_counter()
     fingerprint = _fingerprint(rows)
+    marks["fingerprint_seconds"] = perf_counter()-stage
     cached = _cached_corpus
     if cached is not None and cached.scope == scope and cached.fingerprint == fingerprint:
+        marks.update(cache_hit=True, tokenization_seconds=0.0, term_stream_seconds=0.0)
         return cached
+    marks["cache_hit"] = False
+    stage = perf_counter()
     documents = [
         {"chunk_id": row["chunk_id"], "stored_vector": row["stored_vector"],
          "input": " ".join(lexical_tokens("\n".join([row["title"], *row["section_path"], row["text"]])))}
         for row in rows
     ]
+    marks["tokenization_seconds"] = perf_counter()-stage
+    stage = perf_counter()
     frequencies = {}
     for stream in session.execute(_TERM_STREAM, {"documents": documents}):
         if not stream.exact_vector:
@@ -108,6 +117,7 @@ def _prepare_corpus(session, scope, rows):
             raise _index_mismatch() from None
     if set(frequencies) != {row["chunk_id"] for row in rows}:
         raise _index_mismatch()
+    marks["term_stream_seconds"] = perf_counter()-stage
     prepared = _PreparedCorpus(scope, fingerprint, frequencies)
     _cached_corpus = prepared
     return prepared
