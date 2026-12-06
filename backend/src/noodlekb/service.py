@@ -286,8 +286,13 @@ class FileService:
     def sync_markdown(self, relative_path: str, *, folder_scan: bool = False) -> dict:
         with self._write_lock:
             self._require_running()
+            from .notes import require_unmanaged_note_path
+            require_unmanaged_note_path(self, path_key(Path(relative_path).as_posix()))
             with self._observe_input(relative_path, ".md", MAX_MARKDOWN_BYTES, folder_scan=folder_scan) as observed:
                 data, identity, source, displayed, key = observed
+                # Manual ingestion can resolve an alias inside the library.
+                # Guard the actual canonical path as well as the request key.
+                require_unmanaged_note_path(self, key)
                 if b"\0" in data:
                     raise KnowledgeError("INVALID_MARKDOWN_CONTENT", "Markdown 包含无法保存的空字符。", 422)
                 content = self._decode(data)

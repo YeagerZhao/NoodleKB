@@ -23,6 +23,8 @@ from .parsing.mineru import MinerUParser
 from .service import FileService
 from .settings import Settings
 from .qa_api import install_qa_routes
+from .note_api import install_note_routes
+from .notes import NoteService
 
 
 class SyncMarkdownRequest(BaseModel):
@@ -123,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             # 迁移需要事先执行；应用只启动服务，不悄悄创建数据库表。
             service.start()
+            app.state.notes = NoteService(service)
             if worker is not None:
                 worker.start()
             async with mcp.session_manager.run():
@@ -271,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     install_qa_routes(private, app, require_actor)
     app.include_router(private)
+    install_note_routes(app, require_actor, require_owner)
     mcp, mcp_app = create_mcp_app(app)
     app.mount("/mcp", mcp_app)
     return app

@@ -125,7 +125,7 @@ uv run --locked --env-file ../.env pytest
 
 ## 7. 只读客户端和 MCP
 
-MCP使用Streamable HTTP共连同一后端，地址为 `http://127.0.0.1:8765/mcp/`；身份来自Bearer凭证，不由模型填写。先由本人同步/解析并显式建索引，当前迁移为0006_chunk_embeddings。
+MCP使用Streamable HTTP共连同一后端，地址为 `http://127.0.0.1:8765/mcp/`；身份来自Bearer凭证，不由模型填写。先由本人同步/解析并显式建索引，当前迁移为0007_note_storage；它新增独立笔记三表，不重建原件或向量索引。
 
 | 本人管理接口 | 请求 |
 | --- | --- |
@@ -208,7 +208,7 @@ Embedding、回答（含规划、证据判断和旧ask）、重排、旧查询�
 
 HTTP 收到命中后，将 read_args 传给 HTTP 读取接口即可核对来源；MCP交付固定source_ref，外部宿主用自己的文件工具打开当前原件；内部/HTTP保留历史回读。指定修订和视图不能省略成当前版本。位置规则见下方“固定引用的位置规则”。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
 
-当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；词法索引由 `0005_lexical_search` 引入，第三轮的当前迁移为 `0006_chunk_embeddings`。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
+当前只检索已摄入的SOURCE，不承诺尚未实现的NOTE元数据过滤或生成回答。用锁文件安装并执行 `alembic upgrade head` 后再启动；词法索引由 `0005_lexical_search` 引入，向量由 `0006_chunk_embeddings` 引入，当前 `0007_note_storage` 另加笔记保存表。开发库升级前保留备份，本轮已做实际还原验证，不能删除数据卷代替迁移。
 
 [公开诊断集](../evals/fixtures/g2-lexical/README.md)、[逐题结果](../evals/results/g2-lexical-v1.json)和 [评测脚本](../scripts/evaluate_lexical.py)用于复现基线。脚本仅接受本地测试库，并隔离临时schema；测试URL与本人凭证不入仓。完整RAG及重排实验安排见 [评测与验证范围](../evals/README.md)。
 
@@ -408,3 +408,45 @@ fast不准备不用的BM25词频。enhanced完成许可检查后，由网络work
 该轮性能对照当时保持模型、提示、双语单位向量合并、L20/V20、2:3 RRF k10、rerank5和原文1800/6000参考token预算不变，不增加工具或查询缓存，只调整执行顺序、连接复用和本地准备。其后的独立预算修改已取消固定全局6000裁剪，不能把旧耗时当作新策略对照。
 
 各轮性能对照的真实耗时、冻结证据回放和费用见[评测说明](../evals/README.md)，新增优化不沿用旧轮数字。网络波动、批处理服务端差异、首次分词准备单列，不能以缓存回放时间冒充真实提速，也不能把性能优化宣称为召回策略升级。
+
+## 来源笔记保存（G3-A）
+
+本步接收已经写好的Markdown，负责可靠保存，不调用模型生成。原文保持只读；一份原文可以对应多篇笔记，笔记也有自己的历史。保存元数据在PG，当前正文在资料根的notes目录，旧正文复用G1内部快照。尚不支持笔记索引、Atom、YAML导出或Web。
+
+升级前备份并核对可恢复性，再运行上文的 `alembic upgrade head` 并重启服务加载代码；不要删库或删除数据卷。本步验收没有自动重启用户常驻服务。
+
+| 接口 | 权限与含义 |
+| --- | --- |
+| POST /v1/notes | 本人创建；201返回operation_id、note_id、revision_id、version、relative_path及COMPLETED |
+| PUT /v1/notes/{note_id} | 本人提交完整正文和base_revision_id；旧版本不能覆盖新版本 |
+| GET /v1/notes/{note_id}?revision_id=... | 按原文的实际修订及解析视图授权读取；省略版本读取当前，指定版本读取历史 |
+| GET /v1/note-operations/{operation_id} | 本人查看状态、错误码及保存回执，不含正文 |
+| POST /v1/note-operations/{operation_id}/recover | 本人继续未完成保存；已完成则返回原回执 |
+| POST /v1/note-operations/{operation_id}/cancel | 本人取消尚未写入候选且仍可确认原状态的操作；已写候选不能假装取消成功 |
+
+以下是请求结构示意，来源ID要用已同步原文的实际回执替换；使用本人Bearer凭证，不能把凭证写进文档或Git：
+
+~~~json
+{
+  "idempotency_key": "create-chapter-01",
+  "relative_path": "notes/chapter-01.md",
+  "title": "第一章笔记",
+  "markdown": "# 第一章笔记\n这里是已经准备好的正文。\n",
+  "source_file_id": "<原文file_id>",
+  "source_revision_id": "<原文revision_id>",
+  "source_view_id": "<原文view_id>",
+  "source_scope": {"line_start": 1, "line_end": 10}
+}
+~~~
+
+PDF来源用 `{"page_start":1,"page_end":3}`，Markdown用上面的行段；均从1开始、包含两端，且必须落在实际固定修订/视图内。绑定正确不等于正文内容已经过语义审核。
+
+编辑沿用同一note_id、relative_path及source_file_id，提交全量正文、**新**幂等键和读取时的base_revision_id。source_revision_id、source_view_id及范围可明确更新，旧笔记修订保留旧绑定。同键同请求重放原回执；同键改正文返回IDEMPOTENCY_CONFLICT。普通旧base返回NOTE_VERSION_CONFLICT，外部编辑/替换返回NOTE_EXTERNAL_CHANGE，目标已存在返回TARGET_EXISTS。不要为绕过冲突直接换key反复提交，应先读取并处理变更。
+
+GET返回身份、当前或指定revision_id、version、title、markdown、来源三元组、source_scope及content_sha256。非本人只可读其获授权原文修订/视图所派生的笔记，不能因知道note_id而读到其他版本。默认读取发现未完成保存或外部改动时明确报错，指定历史修订仍从快照读取。
+
+**首版平台范围：** Windows后端使用同一独占文件句柄核对身份和正文、写入及fsync，并持有至数据库提交完成，避免检查后被编辑器替换。目标被占用时返回NOTE_FILE_BUSY。其他平台可以创建和读取，编辑已有文件及需要重新打开文件的恢复明确返回NOTE_EDIT_UNSUPPORTED；没有验证通用跨平台编辑，不自动降级成覆盖。
+
+操作依次为PREPARED（已保存候选与意图）→ FILE_APPLIED（文件写好）→ COMPLETED（版本发布）；冲突保留CONFLICT。恢复核对的是同一个文件对象及其字节，不能只因哈希相同认领外部文件。缺失的已拥有目标、半写或外部修改保留现场，不自动删除或回滚。已写候选优先recover；cancel仅在新建目标仍不存在且未认领，或编辑目标仍为原对象原字节时成立。
+
+已发布笔记和未解决操作的具体目标不会被目录同步/单文件接入重新登记为原件；notes目录里未登记的普通Markdown仍可同步。当前不新增MCP工具，原有NoodleKB_Search不变。后续生成工作流和Web会复用本服务；模型发起的风险改写在接入时再绑定具体候选确认。
