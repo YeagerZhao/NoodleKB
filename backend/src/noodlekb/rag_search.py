@@ -6,13 +6,16 @@ from .answers import AnswerClient, AnswerConfig
 from .context_service import context_counter
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
+from .evidence_selection import select_matches
 from .provider_http import public_error_message
-from .qa_context import build_context
+from .qa_context import assemble_units, build_context
 from .query_planning import plan_query
 from .part_retrieval import _round_robin, retrieve_parts
 from .part_evidence import select_part_evidence
 from .request_scope import RequestScope
-from .semantic_evidence import messages_for, select_evidence
+from .semantic_evidence import evidence_result
+
+MCP_FAST_MIN_SCORE = 0.60
 
 
 def planner_client(service):
@@ -34,6 +37,15 @@ def _permission(hook, *args):
     return lambda: hook(*args) if hook is not None else True
 
 
+def _wire_result(preset, questions, selected):
+    """Question IDs denote result routes, never a guarantee of complete answers."""
+    results = [{"text": item["text"], "question_ids": list(item["supports"]),
+                "source_path": item["source_path"], "source_ref": item["source_ref"]}
+               for item in selected]
+    return {"preset": preset, "status": "matched" if results else "no_match",
+            "questions": list(questions), "results": results}
+
+
 def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                      allow_evidence_cloud=False, scope=None, planning=True, expansion="passage"):
     """Return (minimal wire result, private diagnostic trace). Provider retries are bounded; no search-loop retry.
@@ -52,13 +64,13 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
     embedding, answer, reranker = service.embedding_client, service.answer_client, service.rerank_client
     if not service.allow_query_cloud:
         raise KnowledgeError("EMBEDDING_NOT_AUTHORIZED", "尚未允许查询向量外发。", 403)
-    if not allow_evidence_cloud or not service.allow_generation_cloud:
+    if preset == "enhanced" and (not allow_evidence_cloud or not service.allow_generation_cloud):
         raise KnowledgeError("EVIDENCE_NOT_AUTHORIZED", "尚未允许本客户端发送正文进行证据判断。", 403)
     if embedding is None:
         raise KnowledgeError("EMBEDDING_NOT_CONFIGURED", "尚未配置查询向量服务。", 503)
-    if answer is None:
-        raise KnowledgeError("EVIDENCE_NOT_CONFIGURED", "尚未配置证据判断服务。", 503)
     if preset == "enhanced":
+        if answer is None:
+            raise KnowledgeError("EVIDENCE_NOT_CONFIGURED", "尚未配置证据判断服务。", 503)
         if not service.allow_translation_cloud or not service.allow_rerank_cloud:
             raise KnowledgeError("ENHANCED_NOT_AUTHORIZED", "尚未允许查询规划及正文重排外发。", 403)
         if reranker is None:
@@ -79,7 +91,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         if not scope.eligible_files:
             timing["other_seconds"] = max(0.0, perf_counter()-started-sum(timing.values()))
             audit["total_seconds"] = perf_counter() - started
-            return {"status": "no_match", "results": []}, audit
+            return _wire_result(preset, [query], []), audit
         if preset == "fast":
             stage_started = perf_counter()
             texts = [query]
@@ -122,6 +134,19 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             timing["retrieval_seconds"] = retrieval_stats["retrieval_wall_seconds"]
         audit["matches"] = matches
         stage_started = perf_counter()
+        if preset == "fast":
+            configured = getattr(service, "fast_min_score", None)
+            threshold = MCP_FAST_MIN_SCORE if configured is None else configured
+            # Reuse score validation, retaining the historical HTTP >= rule.
+            admitted, selection = select_matches(matches, preset="fast", threshold=threshold)
+            assemble_units(scope, matches, actor)  # A low score cannot hide broken evidence.
+            matches = [hit for hit in admitted if hit["score"] > threshold]
+            kept = {hit["chunk_id"] for hit in matches}
+            audit["score_filter"] = selection | {"comparison": ">",
+                "kept_chunk_ids": [hit["chunk_id"] for hit in matches],
+                "dropped_chunk_ids": [hit["chunk_id"] for hit in audit["matches"] if hit["chunk_id"] not in kept],
+                "threshold_source": "mcp_default" if configured is None else "configured",
+                "embedding_profile_hash": getattr(scope, "embedding_profile_hash", None)}
         context = build_context(scope, matches, actor, counter, budget=None, expansion=expansion)
         for unit in context["units"]:
             citation = unit["citation"]
@@ -134,11 +159,12 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             raise KnowledgeError("EVIDENCE_BUDGET_TOO_SMALL", "候选超过本次上下文预算，未作无匹配判断。", 422)
         stage_started = perf_counter()
         if preset == "fast":
-            result, selection = select_evidence(answer, query, context, counter=counter,
-                before_send=_permission(service.answer_before_send, messages_for(query, context["units"])))
+            result = _wire_result(preset, [query], [evidence_result(unit, [1]) for unit in context["units"]])
+            selection = {"usage": "not_requested", "method": "vector_threshold"}
         else:
-            result, selection = select_part_evidence(answer, query, context, routes, counter=counter,
-                                                    before_send=service.answer_before_send)
+            selected, selection = select_part_evidence(answer, query, context, routes, counter=counter,
+                                                      before_send=service.answer_before_send)
+            result = _wire_result(preset, [part["question"] for part in parts], selected["results"])
         audit["selection"] = selection
         timing["selection_seconds"] = perf_counter() - stage_started
         audit["total_seconds"] = perf_counter()-started

@@ -9,8 +9,8 @@ NoodleKB管理一个本地资料文件夹：帮助整理文件、阅读并生成
 | 格式与整理 | MVP只处理Markdown/PDF；整理与索引独立，Inbox可选 |
 | 阅读笔记 | 一原文多篇章节笔记，原子单元内部保存，人工正文受保护 |
 | MCP | 外部仅search(query,prefix?,preset?)，内部规划/检索/组织/筛选证据，调用方组织答案 |
-| 两档 | fast原query向量5＋后置选择；enhanced≤3子问双语L20/V20、2:3/k10 RRF20、rerank5，按子问并行筛选后由代码合并 |
-| 输出 | fast保留文字supports；enhanced有支持时另有questions，supports为1起始问题编号；无支持空数组 |
+| 两档 | fast原query向量5、严格余弦>阈值（默认0.60），无生成LLM；enhanced≤3子问双语L20/V20、RRF20、rerank5、逐问筛选 |
+| 输出 | 统一preset/status/questions/results；片段含question_ids、真实正文和出处；空结果也保留问题，matched只表示结果非空 |
 | 上下文 | 单命中扩展1800参考token；取消全局6000裁剪，各次模型消息加输出预留在发送前检查预算，超限报错 |
 | 默认与许可 | 产品仅fast/enhanced、默认fast；未配置客户端正文外发许可仍为false，条件不足时报错 |
 | 权限 | MCP入口冻结请求范围，撤权/更新从新请求生效；HTTP及写入保护保留 |

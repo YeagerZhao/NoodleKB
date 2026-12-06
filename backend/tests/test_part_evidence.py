@@ -157,30 +157,15 @@ def test_failed_route_waits_for_already_sent_sibling_and_never_returns_subset():
             future.result(timeout=2)
 
 
-def test_fast_path_keeps_original_single_call_and_string_supports(monkeypatch):
-    from noodlekb import rag_search
-    source=unit("E1")
-    hit={"chunk_id":"E1","section_path":[]}
-    identity=tuple(source["citation"][k] for k in ("file_id","revision_id","view_id"))
-    scope=SimpleNamespace(eligible_files=1,indexed_files=1,index_profile_hash="fixed",timing={},
-        vector=lambda vector,limit:[hit],source_metadata={identity:{"relative_path":"source.md"}})
-    class Original(Choices):
-        def generate(self,messages,*,before_send):
-            assert before_send() is not False;self.calls.append(messages)
-            return AnswerResult({"status":"matched","selections":[{"id":"E1","supports":["the original fact"]}]},{},.01,self.config.model)
-    answer=Original({});embeddings=[]
-    def embed(texts,**kwargs):
-        embeddings.append(texts);assert kwargs["before_send"]() is not False
-        return SimpleNamespace(vectors=[[1.0]],usage={})
-    service=SimpleNamespace(_require_running=lambda:None,embedding_client=SimpleNamespace(embed=embed),
-        answer_client=answer,rerank_client=None,allow_query_cloud=True,allow_generation_cloud=True,
-        answer_token_counter=len,index_profile=SimpleNamespace(tokenizer=None),embedding_before_send=None,answer_before_send=None)
-    monkeypatch.setattr(rag_search,"build_context",lambda *a,**k:{"units":[source]})
-    monkeypatch.setattr(rag_search,"select_part_evidence",lambda *a,**k:pytest.fail("fast must not select per part"))
-    result,_=rag_search.search_knowledge(service,"original Q",preset="fast",scope=scope,allow_evidence_cloud=True)
-    assert embeddings==[["original Q"]] and len(answer.calls)==1
-    assert set(result)=={"status","results"} and result["results"][0]["supports"]==["the original fact"]
-
+def test_fast_path_keeps_raw_query_without_any_generative_call():
+    from noodlekb.rag_search import search_knowledge
+    from test_rag_search import fast_fixture
+    service, scope, embeddings = fast_fixture([.9])
+    service.answer_client = Choices({})
+    result, audit = search_knowledge(service, "original Q", scope=scope)
+    assert embeddings == [(["original Q"],"query")] and service.answer_client.calls == []
+    assert result["questions"] == ["original Q"] and result["results"][0]["question_ids"] == [1]
+    assert audit["selection"]["usage"] == "not_requested"
 
 
 def test_unmarked_custom_selector_without_transport_runs_serially():

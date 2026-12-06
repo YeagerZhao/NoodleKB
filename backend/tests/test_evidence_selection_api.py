@@ -1,4 +1,6 @@
 """Two preset selection paths on isolated PostgreSQL with in-memory providers."""
+import json
+
 import pytest
 
 from noodlekb.mcp_policy import parse_profiles
@@ -9,7 +11,7 @@ from test_search_presets import prepared
 
 
 @pytest.mark.parametrize("preset", ["fast", "enhanced"])
-def test_http_score_filter_and_mcp_semantic_selection_are_independent(hybrid_service, preset):
+def test_http_legacy_threshold_and_mcp_preset_specific_filtering(hybrid_service, preset):
     client, service, _, _, _, _ = prepared(hybrid_service)
     args = {"query": "needle", "preset": preset, "allow_cloud": True, "allow_rerank_cloud": True}
     baseline = client.get("/v1/search", headers=OWNER, params=args).json()
@@ -26,12 +28,23 @@ def test_http_score_filter_and_mcp_semantic_selection_are_independent(hybrid_ser
     assert body["context"]["units"] == []
     assert body["context"]["audit"]["selection"]["dropped_chunk_ids"] == ids
     from test_rag_search import FakeSelection, FakePlanning
-    service.answer_client, service.planning_client = FakeSelection(), FakePlanning()
+    class PartSelection(FakeSelection):
+        def generate(self, messages, *, before_send):
+            evidence = json.loads(messages[-1]["content"])["evidence"]
+            self.payload = {"status": "matched", "selected_ids": [evidence[0]["id"]]}
+            return super().generate(messages, before_send=before_send)
+    service.answer_client, service.planning_client = PartSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
         "allowed_presets": [preset], "default_preset": preset, "allow_evidence_cloud": True}})
     result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {"query": "needle"}}).json()["result"]
     assert not result.get("isError")
     payload = structured(result)
-    assert payload["status"] == "matched" and len(payload["results"]) == 1
-    assert set(payload) == {"status", "results"}
-    assert len(service.answer_client.calls) == 1
+    assert set(payload) == {"preset", "status", "questions", "results"}
+    assert payload["preset"] == preset and payload["questions"] == ["needle"]
+    if preset == "fast":
+        assert payload["status"] == "no_match" and payload["results"] == []
+        assert service.answer_client.calls == service.planning_client.calls == []
+    else:
+        assert payload["status"] == "matched" and len(payload["results"]) == 1
+        assert payload["results"][0]["question_ids"] == [1]
+        assert len(service.answer_client.calls) == 1

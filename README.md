@@ -22,20 +22,20 @@
 
 外部只提供 `search(query, prefix?, preset?)`。query是问题，prefix可缩小到某个资料目录，preset仅可选fast或enhanced；省略时采用可信客户端配置的默认档位，未配置客户端默认fast。
 
-- **快速档**：原问题向量Top5 → 有界原文补齐与重叠合并 → 一次模型判断证据支持什么。
+- **快速档**：原问题向量Top5 → 严格保留余弦分数大于阈值的命中（默认0.60，可不足5条）→ 有界原文补齐与重叠合并 → 直接返回；不调用生成式LLM，仍需Embedding API。
 - **增强档**：复用一次规划和逐问双语检索、RRF及重排；有界补齐原文后，按各子问自己的命中分配片段，最多三路并行筛选。模型只选证据编号，代码绑定问题编号并合并相同原文；最终最多15段，不额外生成答案。
 
 结果示意：
 
 ~~~json
-{"status":"partial","results":[{"text":"实际原文片段","supports":["问题中已获支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
+{"preset":"enhanced","status":"matched","questions":["第一个子问","第二个子问"],"results":[{"text":"实际原文片段","question_ids":[1,2],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
 ~~~
 
-增强档有支持时另返回 `questions`（按顺序从1编号），每段 `supports` 是它支持的问题编号，如 `[1,2]`；快速档保持上面的文字说明格式。片段只有在相应子问筛选通过后才关联该题号，题号由代码写入。Q1、Q2可以各自命中并选中同一片段，最后合并为一份原文及 `supports: [1,2]`；不会将仅由Q1命中的候选直接交给Q2。
+两档统一返回preset、status、questions和results；fast的questions只有原问题，question_ids由代码填[1]；enhanced保留规划子问，按从1开始的题号标明结果关联。Q1、Q2各自命中并选中同一原文时，代码去重合并为question_ids:[1,2]，不把仅由Q1命中的片段自动交给Q2。最终不返回supports或内部selected_ids。
 
 已取消固定全局6,000参考token裁剪，保留单命中1,800参考token的补齐边界。发送前按每次实际消息（含提示、问题和正文）加输出预留检查配置预算，超限明确报错，不截掉其他子问的证据或返回无匹配。计数是参考值，不是提供方精确计费。
 
-没有支持时是 `{"status":"no_match","results":[]}`，不追加missing、coverage、候选分数或一份内层答案。matched表示模型判断所问事项已覆盖，partial表示部分支持；它们不是程序证明。外部Agent根据证据组织最终回答，不重复生成一份服务端答案。没有匹配不能证明整个知识库绝对无答案。
+没有结果时仍保留preset和questions，status为no_match、results为空；尚未规划时questions只有原问题。有结果统一matched，只表示本档位有返回片段，不保证完整可答。fast是分数粗筛，enhanced经过语义筛选；外部Agent结合原文组织回答，不能把no_match当作全库绝对无答案。
 
 授权向量在PostgreSQL内保留本请求临时快照，排名只发送查询向量；请求结束清理临时表和连接，网络等待期间没有活动数据库事务。快速档跳过不用的词法语料准备。
 
@@ -43,7 +43,7 @@
 
 入口冻结本次获授权资料和版本，后续召回与回读都使用这份范围；撤权及更新对新请求生效。既有HTTP读取/问答仍保留实时复查，不改变后台写入的权限、版本和发布保护。source_path供宿主用自己的根目录映射打开当前文件，source_ref保留历史身份；读当前文件不等于读历史快照。
 
-两档都会发送正文给证据判断模型，需可信客户端 `allow_evidence_cloud=true` 及全局生成许可；未配置客户端的该许可仍为false，缺少许可或服务配置会报错，不自动开启云。增强规划复用查询翻译配置。旧local_bm25配置须人工改为fast/enhanced，不自动授予外发权；HTTP词法模式仅保留为底层诊断与评测入口。云失败不退回词法或未重排候选；有界重试与错误说明见[后端说明](backend/README.md#7-只读客户端和-mcp)。
+fast只需要查询Embedding许可及可用向量索引，不需要正文判断许可或回答模型。enhanced仍需可信客户端allow_evidence_cloud=true、全局生成许可、规划和重排各自配置及许可；未配置客户端的正文许可仍为false，不自动开启云。旧local_bm25配置须人工迁移，HTTP词法仅保留为底层诊断与评测；云失败仍明确报错。
 
 ## 实测状态
 

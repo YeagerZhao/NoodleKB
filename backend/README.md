@@ -139,13 +139,13 @@ MCP使用Streamable HTTP共连同一后端，地址为 `http://127.0.0.1:8765/mc
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | fast维持原格式；enhanced有支持时增加questions，supports为1起的问题编号 |
+| search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | 统一preset/status/questions/results；片段含text、question_ids、source_path、source_ref |
 
 ~~~json
-{"status":"partial","results":[{"text":"真实原文","supports":["支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
+{"preset":"fast","status":"matched","questions":["原问题"],"results":[{"text":"真实原文","question_ids":[1],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
 ~~~
 
-无支持返回 `{"status":"no_match","results":[]}`。matched表示模型判断完整支持，partial表示部分；不附加missing/coverage、分数、原始候选或内层答案。模型仅选内部候选编号，程序取真实原文与引用。空结果不证明全库无答案，存储、提供方、权限或格式错误走工具错误，不伪装缺证。
+无结果仍返回preset/questions、status=no_match及空results；未执行规划时questions=[原问]。非空统一matched，不表示已完整支持答案。fast是向量分数粗筛，enhanced保留语义筛选；外部Agent结合原文判断。最终不返回supports、内部selected_ids、missing、分数或答案；存储、提供方、权限及格式错误不伪装缺证。
 
 read_source不再注册MCP；列表留HTTP/Web，精准固定版本读取留内部/受限HTTP和未来LangGraph。source_path是资料根相对路径，宿主自行配置根映射并读取当前文件。source_ref仍为noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown用line_start/line_end；它不是凭证，也不保证宿主自己读到历史版本。
 
@@ -163,20 +163,22 @@ NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast"],"default_
 NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast","enhanced"],"default_preset":"fast","allow_evidence_cloud":true}}
 ~~~
 
-allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false。未知客户端含本人默认fast，但不获得正文外发许可；缺少许可或服务配置时明确报错。含local_bm25的旧profile会被拒绝，须人工改为fast/enhanced，并分别核对外发许可，不自动授云。显式未获准档位也报错，不静默换档；成功状态仅matched/partial/no_match，不再有retrieved。配置变更重启生效。
+allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false，仅enhanced需要该许可。未知客户端默认fast，仍需全局查询Embedding许可和配置，不因此取得正文外发许可。含local_bm25的旧profile需人工迁移，显式未获准档位不静默换档；MCP状态仅matched/no_match，配置变更重启生效。
 
-fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true；fast一次判断，enhanced按子问至多3路并行判断；fast另外需查询Embedding许可。enhanced的一次规划使用QUERY_TRANSLATION配置及NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD，另需向量及重排政策。各许可独立，模型不传allow_*，读权不自动等于外发权。
+fast只需查询Embedding许可与兼容向量索引，不需要ANSWER或正文生成许可。enhanced仍需allow_evidence_cloud=true、ANSWER服务及全局生成政策，一次规划用QUERY_TRANSLATION配置与许可，另外需查询Embedding和重排政策；各许可独立，模型不传allow_*，读权不等于任意云外发权。
 
 ### 两档在MCP内部怎样执行
 
 增强档结果示意（问题编号从1开始，模型不分配题号）：
 
 ~~~json
-{"status":"partial","questions":["第一个子问","第二个子问"],"results":[{"text":"真实原文","supports":[1,2],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
+{"preset":"enhanced","status":"matched","questions":["第一个子问","第二个子问"],"results":[{"text":"真实原文","question_ids":[1,2],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
 ~~~
 
-- fast：原query编码一次，向量Top5→有界原文补齐/合并→一次证据LLM，最终0～5段。
+- fast：原query编码一次，向量Top5→核固定来源→严格score大于可信fast_min_score（未设置时MCP默认0.60）→有界补齐/合并→返回0～5段；不补足5条、不调用生成LLM。questions只有原问题，question_ids由代码填[1]。
 - enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；有界组织原文，不设固定全局6000裁剪→按本路命中分配→至多3路并行筛选ID→代码绑定问题编号和去重，最终最多15段；不机械截5而丢掉已选互补证据。
+
+MCP fast的默认0.60按 `score = 1 - cosine_distance` 比较，严格大于，恰等于也剔除。`NOODLE_FAST_MIN_SCORE`可由可信配置覆盖；留空时MCP采用0.60，兼容HTTP仍保留空=off和>=的历史规则，不修改旧评测阈值。原始Top5固定来源错误会明确报错，不因低分被隐去。该初值仅有v4/1024、900/135旧真实语料的权衡证据，换Embedding或资料需重新校准。增强每路LLM的内部partial等判断留audit，wire只按结果有无二值化，题号由代码从supports映为question_ids。
 
 原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中扩展1800参考token，不设固定全局总量裁剪；各次实际筛选消息在发送前检查配置预算。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
 
@@ -343,7 +345,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 ## 不生成答案的共享证据入口
 
-HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答模型或生成许可；MCP单search复用原文组装算法；fast一次语义选择，enhanced按子问并行选择；HTTP此入口不调用该模型。例：
+HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答模型或生成许可；MCP复用原文组装，fast无生成LLM、enhanced按子问并行选择。HTTP入口保持原契约，不因为MCP变更自动调用规划/筛选。例：
 
 ~~~json
 {"query":"示例中的适用条件","mode":"lexical","expansion":"adjacent"}
@@ -369,9 +371,9 @@ NOODLE_FAST_MIN_SCORE=
 NOODLE_ENHANCED_MIN_SCORE=
 ~~~
 
-空值表示 off。`NOODLE_FAST_MIN_SCORE` 比较 fast 原始 Top5 的余弦 `score`，`NOODLE_ENHANCED_MIN_SCORE` 比较 enhanced 原始 Top5 的 `rerank_score`，二者不可共用标尺。配置数值后按 `score >= threshold` 保留原有顺序，不保底留下 Top1；筛选发生在证据合并和预算裁剪之前，本地 BM25 不套用这两个下限。它们不增加 `min_score` 或 `answerability` 等 MCP 参数/结果字段；这些旧阈值不进入MCP参数；新MCP语义证据契约见第7节。修改配置需重启服务。
+兼容HTTP的空值仍表示off：NOODLE_FAST_MIN_SCORE比较原始Top5余弦score，NOODLE_ENHANCED_MIN_SCORE比较最终rerank_score，按>=保序且无Top1兜底。新MCP fast复用可信配置值，但为空时采用0.60初值，比较符严格>；增强MCP仍只做语义筛选，不套用此旧重排阈值。MCP模型不能传min_score或allow_*，新契约见第7节，修改配置需重启服务。
 
-本轮 fast 回放150题，enhanced 严格子集143题（排除7道历史翻译回退）。最低候选阈值分别造成2题丢4个必要事实、1题丢1个必要事实，虽然减少参考 token，仍不满足采纳门槛。保持 off 时，两档14道候选原件缺证题均返回非空证据；fast 另有27道、enhanced 20道可答题未找齐必要事实但仍非空。因此不能把非空证据视为答案完整，也不能用单分数阈值证明可靠识别 partial 或正确拒答。原始/预算后覆盖、候选阈值和分母见 [评测说明](../evals/README.md)。
+历史阈值比较轮fast回放150题，enhanced严格子集143题（排除7道翻译回退），最低候选阈值分别造成2题丢4事实、1题丢1事实，当时不满足无损采纳门槛而关闭。当前用户选择fast无生成LLM后，重新用原保存分数严格>0.60复算并采用保守初值；不是推翻旧实验或声称它可靠拒答。新旧事实覆盖与缺证清空结果见评测说明。enhanced阈值保持off。
 
 旧真实资料题已曝光，问答对仅作开发与分组回放；人工语义标注未完成，增强缓存另有7道历史翻译回退。只有 query、完整有序候选池、输入正文/模板及模型指纹一致才复用分数。无对应缓存的新题记待验，本轮不新增向量、重排、真实问答生成或模型裁判调用。离线事实覆盖和格式检查不能证明能可靠识别所有缺证，也不代替最终回答的引用支撑评测。Web/G3 尚未开始。
 

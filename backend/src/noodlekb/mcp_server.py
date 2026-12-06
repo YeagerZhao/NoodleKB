@@ -35,18 +35,21 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         ctx: Context, query: str, prefix: str | None = None,
         preset: Literal["fast", "enhanced"] | None = None,
     ) -> dict:
-        """Find supporting source passages in the authorized library.
+        """Find source passages in the authorized library.
 
         prefix restricts a library-relative directory/file; preset selects fast
-        (raw vector plus evidence judgment) or enhanced (query planning,
-        bilingual BM25/vector fusion, rerank and per-question evidence selection).
-        Fast keeps up to five results with text support descriptions. Enhanced
-        returns questions when supported, with one-based question numbers in
-        supports; source-position deduplication keeps at most fifteen results.
-        Results contain text, supports, source_path and source_ref. matched/partial/no_match describe support in this request's
-        evidence, never proof of global absence. The default preset is fast;
-        missing cloud configuration or permission is an error, never a fallback.
-        Cloud permission is trusted configuration, never a tool argument.
+        (raw query vector Top5, strictly above the configured cosine threshold,
+        without generative LLM calls) or enhanced (query planning, bilingual
+        BM25/vector fusion, rerank and per-question evidence selection).
+        Both return preset, status, questions and results. Each result contains
+        text, one-based question_ids, source_path and source_ref. Fast uses the
+        original question; enhanced retains its planned questions even when empty.
+        matched only means this preset returned results; it does not establish a
+        complete answer. no_match means no returned result, never global absence.
+        Missing required cloud configuration or permission is an error, never a
+        fallback. Fast requires query-embedding permission; enhanced additionally
+        requires planning, rerank and evidence-body permission. Cloud permissions
+        and score thresholds are trusted configuration, never tool arguments.
         """
         from .mcp_knowledge import search_evidence
         return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))

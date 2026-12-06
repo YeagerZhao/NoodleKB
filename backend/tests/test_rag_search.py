@@ -164,7 +164,7 @@ def test_empty_scope_total_includes_cleanup_without_cloud_calls(monkeypatch):
     service.embedding_client = service.answer_client = object()
     service.allow_query_cloud = service.allow_generation_cloud = True
     result, audit = rag_search.search_knowledge(service, "absent?", preset="fast", allow_evidence_cloud=True)
-    assert result == {"status": "no_match", "results": []}
+    assert result == {"preset": "fast", "status": "no_match", "questions": ["absent?"], "results": []}
     assert audit["total_seconds"] == audit["timing"]["cleanup_seconds"] == 2.0
 
 
@@ -174,3 +174,93 @@ def test_removed_local_preset_is_rejected_before_scope_or_cloud_work():
     service = SimpleNamespace(_require_running=lambda: None)
     with pytest.raises(KnowledgeError, check=lambda e: e.code == "INVALID_SEARCH_PRESET"):
         search_knowledge(service, "synthetic", preset="local_bm25")
+
+
+
+def fast_fixture(scores):
+    """Fixed source reader and vector results; no network or database."""
+    from types import SimpleNamespace
+    from test_neighbor_context import SourceService
+    identity = {k: str(UUID(int=i)) for i,k in enumerate(("file_id", "revision_id", "view_id"), 1)}
+    scope = SourceService("".join(f"# Section {i}\n\nEvidence {i}.\n\n" for i in range(len(scores))))
+    hits = [scope.hit(f"c{i}", 3+4*i, 3+4*i) | identity | {"score": score, "section_path": [f"Section {i}"]}
+            for i,score in enumerate(scores)]
+    original_read = scope.read_revision
+    scope.read_revision = lambda **args: original_read(**args) | identity
+    scope.eligible_files = scope.indexed_files = 1
+    scope.index_profile_hash, scope.embedding_profile_hash, scope.timing = "fixed", "vectors-fixed", {}
+    scope.source_metadata = {tuple(identity.values()): {"relative_path": "source.md"}}
+    scope.vector = lambda vector, limit: hits[:limit]
+    calls = []
+    def embed(texts, *, purpose, before_send):
+        assert before_send() is not False
+        calls.append((texts, purpose))
+        return SimpleNamespace(vectors=[[1.0]], usage={})
+    service = SimpleNamespace(_require_running=lambda: None,
+        embedding_client=SimpleNamespace(embed=embed), answer_client=None, rerank_client=None,
+        planning_client=None, allow_query_cloud=True, allow_generation_cloud=False,
+        answer_token_counter=len, index_profile=SimpleNamespace(tokenizer=None),
+        embedding_before_send=None, fast_min_score=None)
+    return service, scope, calls
+
+
+@pytest.mark.parametrize("scores, expected", [
+    ([.9,.8,.61,.60,.59],3), ([.6,.59],0), ([.7],1), ([.99,.98,.97,.96,.95,.94],5),
+])
+def test_fast_strict_score_top5_without_generation_or_body_permission(scores, expected):
+    from noodlekb.rag_search import search_knowledge
+    service, scope, calls = fast_fixture(scores)
+    result, audit = search_knowledge(service, "original question", scope=scope)
+    assert result["preset"] == "fast" and result["questions"] == ["original question"]
+    assert result["status"] == ("matched" if expected else "no_match")
+    assert len(result["results"]) == expected and calls == [(["original question"],"query")]
+    assert audit["score_filter"]["threshold"] == .60 and audit["score_filter"]["comparison"] == ">"
+    assert audit["selection"]["usage"] == "not_requested"
+    for row in result["results"]:
+        assert set(row) == {"text","question_ids","source_path","source_ref"}
+        assert row["question_ids"] == [1] and row["source_path"] == "source.md"
+        assert parse_source_ref(row["source_ref"])["file_id"] == str(UUID(int=1))
+
+
+def test_fast_explicit_threshold_overrides_mcp_default_only():
+    from noodlekb.rag_search import search_knowledge
+    service, scope, _ = fast_fixture([.9,.8,.7])
+    service.fast_min_score = .8
+    result, audit = search_knowledge(service,"q",scope=scope)
+    assert len(result["results"]) == 1 and audit["score_filter"]["threshold"] == .8
+
+
+def test_fast_low_score_cannot_hide_corrupt_fixed_source():
+    from noodlekb.rag_search import search_knowledge
+    service, scope, _ = fast_fixture([.1])
+    def broken(**kwargs): raise KnowledgeError("EVIDENCE_UNAVAILABLE", "Synthetic missing source",503)
+    scope.read_revision = broken
+    with pytest.raises(KnowledgeError, check=lambda e:e.code == "EVIDENCE_UNAVAILABLE"):
+        search_knowledge(service,"q",scope=scope)
+
+
+@pytest.mark.parametrize("statuses, expected_ids", [
+    (("matched","matched"),[1,2]), (("matched","no_match"),[1]), (("no_match","no_match"),[]),
+])
+def test_enhanced_wire_keeps_questions_and_shared_source_but_internal_partial(monkeypatch,statuses,expected_ids):
+    from noodlekb import rag_search
+    from test_part_evidence import Choices, choice
+    service, scope, _ = fast_fixture([.9])
+    hit = scope.vector([1.0],5)[0]
+    parts = [{"question":q,"zh":q,"en":q} for q in ("Q1","Q2")]
+    routes = [{"part":p,"matches":[hit]} for p in parts]
+    service.allow_generation_cloud = service.allow_translation_cloud = service.allow_rerank_cloud = True
+    service.planning_client = service.rerank_client = object()
+    service.translation_before_send = service.answer_before_send = None
+    service.answer_client = Choices({p["question"]:choice([] if status=="no_match" else ["E1"], status)
+                                    for p,status in zip(parts,statuses)})
+    monkeypatch.setattr(rag_search,"plan_query",lambda *args,**kwargs:(parts,{}))
+    monkeypatch.setattr(rag_search,"retrieve_parts",lambda *args:( [hit],routes,{"retrieval_wall_seconds":0.0}))
+    result,audit = rag_search.search_knowledge(service,"Q1 and Q2",preset="enhanced",scope=scope,allow_evidence_cloud=True)
+    assert result["preset"] == "enhanced" and result["questions"] == ["Q1","Q2"]
+    assert result["status"] == ("matched" if expected_ids else "no_match")
+    assert len(result["results"]) == bool(expected_ids)
+    if expected_ids:
+        assert result["results"][0]["question_ids"] == expected_ids
+        assert "supports" not in result["results"][0]
+    assert [p["status"] for p in audit["selection"]["parts"]] == list(statuses)

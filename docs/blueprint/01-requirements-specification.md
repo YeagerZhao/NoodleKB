@@ -174,18 +174,18 @@ MCP 首版不单独暴露 list_note_units；笔记列表和元数据过滤留 HT
 
 MCP证据服务先固定调用者本次可访问的资料、修订、解析视图与目录范围；召回在该范围内完成。默认只纳入当前有效已索引原件，NOTE/元数据过滤随笔记实现再交付，不以未来能力充当当前验收。
 
-- **fast**：原query向量Top5；不翻译、不做BM25/RRF/重排。原文组织后用一次LLM选择真正支持问题的证据。
+- **fast**：原query向量Top5，严格保留余弦score大于可信阈值的命中（MCP默认0.60，可不足5），固定来源核对、有界原文组织后直接交付。不翻译、不做BM25/RRF/重排、不调用生成式LLM；仍使用Embedding模型。
 - **enhanced**：一次LLM必要时拆为最多3个子问并给出双语表达；每子问BM25 L20和双语单位化合并向量V20，经词法:向量2:3、k10 RRF取20，再重排取5。有界组织原文，不再统一裁到6000参考token，每路只筛本路命中关联的片段，最多3路并行。模型返回状态和证据编号，代码写入题号、去重合并，最终最多15段，保留各路必要的互补证据。
 
 产品只有以上两档，默认fast；BM25仍是增强内部能力。旧HTTP的mode=lexical仅保留为底层诊断和评测入口，不提供第三产品档位或retrieved状态。
 
 统一原文组织补齐命中所在的Markdown结构段或PDF解析块，保持同一固定修订/视图；Markdown不跨标题、PDF不跨物理页。合并真实位置重叠，单命中扩展1800参考token，不设固定全局总量裁剪；每次实际模型消息加输出预留检查配置预算，超限发送前明确报错，不能按无支持处理。原始独立命中优先，过大单元有界处理。不是读取整本书，也不保证完整章节。原始召回、补齐后的覆盖、预算后覆盖和最终选中证据分别记录。
 
-fast结果保持status/results及文字supports；enhanced有支持时另返回questions，每项text、supports、source_path、source_ref中的supports改为从1开始的问题编号。模型可判断多段共同支持一个事项，不能要求单段回答完整问题；程序按所选编号返回真实输入正文，不让模型重写路径或页码。matched表示模型判断覆盖所问事项，partial表示只支持部分，no_match返回空results；不返回missing、coverage、排名分数或额外答案；enhanced的supports仅引用固定questions编号，模型不生成或分配题号。无候选可直接空返，有候选但均不支持时由后置模型空返。存储、提供方和格式失败是错误，不伪装成缺证。
+两档统一返回preset、status、questions、results，每段为text、question_ids、source_path、source_ref。fast的questions只有原问，question_ids由代码填[1]；enhanced保留拆分子问，每路筛选后由程序绑定题号并去重合并。无结果仍保留preset/questions，status=no_match、results=[]；有结果统一matched，不能据此断言完整可答。不返回supports、内部selected_ids、missing、coverage、分数或额外答案。增强内部仍记录部分/完整/无支持供评测，不因简化wire而删掉判断。存储、提供方和格式失败是错误，不伪装缺证。
 
 MCP请求入口冻结一次权限与来源范围，撤权及更新从新请求生效；进行中的请求沿初始范围完成。不在重排前、返回前重复做实时授权。既有HTTP/internal问答保留原实时复查语义，后台写入仍按当前权限与版本提交。source_path是资料根相对路径，source_ref固定身份与页/行；宿主用自己文件工具打开的是当前文件，不能冒称已核对历史快照。
 
-允许检索不等于允许向正文LLM外发：fast/enhanced需可信客户端allow_evidence_cloud=true及全局生成政策；增强规划复用查询翻译服务及其许可，查询向量和重排仍各自授权。切片模板保留v2，云许可默认关闭；默认fast不等于已取得外发许可。云失败报错，不自动改走词法或未重排候选。既有分数阈值实验未获选，默认off，不增加早期分数过滤。
+允许检索不等于允许向正文LLM外发：fast只需查询Embedding许可和兼容向量，不需正文生成许可；enhanced仍需可信客户端allow_evidence_cloud=true及全局生成政策，规划复用查询翻译许可，重排独立授权。云许可默认关闭。fast默认严格>0.60仅作粗筛；旧136可答题Recall83.46%→81.99%、全事实109→107，14缺证仅清空1；不能将其当语义拒答器。enhanced不加分数阈值，云失败不降级。
 
 本轮按单次交付先验证离线机制，再固定命中比较片段补齐、固定上下文比较语义筛选，最后冻结筛选方法对比原query与规划。新问题由Agent从真实资料构建参考事实及位置，不伪造文档、不声称人工金标；质量、成本和失败逐项记录。只有完整输入指纹一致才复用向量/重排缓存。历史结果与本轮成绩分开，实测见[评测说明](../../evals/README.md)。
 
@@ -219,7 +219,7 @@ graph_nodes/graph_edges 等普通 PostgreSQL 关联表是可重建投影，知�
 
 MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness。当前仅search(query,prefix?,preset?)，不再注册read_source；内部/HTTP精准回读继续保留。历史两工具宿主测试不算新单工具验收，真实接入范围见[评测说明](../../evals/README.md)。
 
-search的fast输出保持status/results和文字supports；enhanced有支持时增加questions、supports为问题编号；无支持仍仅空results。引用形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown使用line_start/line_end；引用不是凭证。模型不传kind、mode、expansion、top_k或allow_*。
+search两档统一返回preset/status/questions/results；status仅matched/no_match，每项text/question_ids/source_path/source_ref。fast仅原问，增强保留拆分子问，无结果也保留questions。引用形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown使用line_start/line_end；引用不是凭证。模型不传kind、mode、expansion、top_k、分数阈值或allow_*。
 
 可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset以及可选allow_evidence_cloud（默认false）；本人用$owner。未配置默认fast但allow_evidence_cloud仍为false，缺少许可或配置时报错。含local_bm25的旧配置明确拒绝，提示人工升级为fast/enhanced，不能默认授予云许可。全局云政策、客户端许可和本次源范围同时满足才外发。
 

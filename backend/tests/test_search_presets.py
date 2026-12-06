@@ -235,10 +235,10 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")
     evidence = structured(result)
-    assert evidence["status"] == "matched" and evidence["questions"] == ["needle"]
+    assert evidence["preset"] == "enhanced" and evidence["status"] == "matched" and evidence["questions"] == ["needle"]
     item, = evidence["results"]
-    assert set(item) == {"text", "supports", "source_path", "source_ref"}
-    assert item["supports"] == [1] and type(item["supports"][0]) is int
+    assert set(item) == {"text", "question_ids", "source_path", "source_ref"}
+    assert item["question_ids"] == [1] and type(item["question_ids"][0]) is int
     identity = parse_source_ref(item["source_ref"])
     assert all(identity[k] == hit[k] for k in ("file_id", "revision_id", "view_id"))
     assert item["text"] in service.read_revision(**identity)["text"]

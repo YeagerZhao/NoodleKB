@@ -24,12 +24,10 @@ def structured(result):
 
 
 class FastSelection(FakeSelection):
-    """Protocol fixture: choose a real supplied ID without judging semantics."""
+    """A sentinel: fast must never call a generative provider."""
     def generate(self, messages, *, before_send):
-        evidence = json.loads(messages[-1]["content"])["evidence"]
-        self.payload = {"status": "matched", "selections": [
-            {"id": evidence[0]["id"], "supports": ["fixture condition"]}]}
-        return super().generate(messages, before_send=before_send)
+        self.calls.append(messages)
+        raise AssertionError("fast must not call a generative provider")
 
 
 def configure_fast_mcp(client, *client_ids):
@@ -39,9 +37,9 @@ def configure_fast_mcp(client, *client_ids):
     indexed = service.index_embeddings(allow_cloud=True)
     assert indexed["errors"] == [] and indexed["indexed_count"] == 1
     service.answer_client = selector = FastSelection()
-    service.allow_generation_cloud = True
+    service.allow_generation_cloud = False
     client.app.state.mcp_profiles = parse_profiles({name: {
-        "allowed_presets": ["fast"], "default_preset": "fast", "allow_evidence_cloud": True}
+        "allowed_presets": ["fast"], "default_preset": "fast", "allow_evidence_cloud": False}
         for name in client_ids})
     embeddings.calls.clear()
     return embeddings, selector
@@ -69,9 +67,9 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         via_mcp = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔", "prefix": "courses"}}).json()["result"]
         assert not via_mcp.get("isError")
         evidence, = structured(via_mcp)["results"]
-        assert set(evidence) == {"text", "supports", "source_path", "source_ref"}
-        assert structured(via_mcp)["status"] == "matched" and evidence["supports"] == ["fixture condition"]
-        assert len(embeddings.calls) == len(selector.calls) == 1
+        assert set(evidence) == {"text", "question_ids", "source_path", "source_ref"}
+        assert structured(via_mcp)["status"] == "matched" and evidence["question_ids"] == [1]
+        assert len(embeddings.calls) == 1 and selector.calls == []
         assert evidence["source_path"] == "courses/svm.md"
         identity = parse_source_ref(evidence["source_ref"])
         assert all(identity[key] == doc[key] for key in ("file_id", "revision_id", "view_id"))
@@ -81,11 +79,11 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         assert hit["text"] in read["text"] and read["view_id"] == hit["view_id"]
         assert client.get("/v1/search", headers=b, params={"query": "软间隔"}).json()["matches"] == []
         denied = rpc(client, b, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"]
-        assert not denied.get("isError") and structured(denied) == {"status": "no_match", "results": []}
+        assert not denied.get("isError") and structured(denied) == {"preset": "fast", "status": "no_match", "questions": ["软间隔"], "results": []}
         grant(client, "codex", doc, allowed=False)
         revoked = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"]
-        assert not revoked.get("isError") and structured(revoked) == {"status": "no_match", "results": []}
-        assert len(embeddings.calls) == len(selector.calls) == 1
+        assert not revoked.get("isError") and structured(revoked) == {"preset": "fast", "status": "no_match", "questions": ["软间隔"], "results": []}
+        assert len(embeddings.calls) == 1 and selector.calls == []
 
 
 def test_search_request_limits_are_consistent(database, roots):

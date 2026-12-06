@@ -19,7 +19,7 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
         service.allow_generation_cloud = False
         service.allow_query_cloud = True
         client.app.state.mcp_profiles = parse_profiles({"answer-reader": {
-            "allowed_presets": ["fast"], "default_preset": "fast", "allow_evidence_cloud": True}})
+            "allowed_presets": ["fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
         for expansion in ("none", "adjacent"):
             arguments = {"query": "conditions", "expansion": expansion}
             expected = deepcopy(service.search("conditions", actor=client.app.state.access.authenticate(reader["Authorization"][7:])))
@@ -28,7 +28,7 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
             result = http.json()
             assert result["retrieval"] == expected
             if expansion == "none":
-                mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions"}}).json()["result"]
+                mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions", "preset": "enhanced"}}).json()["result"]
                 assert mcp.get("isError") is True
                 assert "EVIDENCE_NOT_AUTHORIZED" in json.dumps(mcp)
                 assert "The fixture requires" not in json.dumps(mcp)

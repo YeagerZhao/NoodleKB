@@ -51,7 +51,7 @@ flowchart TB
     HOST -. "用户打开阅读界面" .-> WEB
 ~~~
 
-fast维持一次全局证据判断；enhanced复用一次Query规划，再对每个子问自己的候选并行判断，最多3路。模型只返回证据编号，代码绑定题号和去重；只返回原文，不生成完整答案。外部Agent和未来内置LangGraph根据同一证据组织回答，避免内层生成答案后外层再例行重写。内部精准read保留供已知位置与历史阅读，不注册为外部通用文件读取工具。Web与LangGraph仍待G3，不把本轮后端当成完整Agent产品。
+fast不调用生成LLM，只对原query向量Top5严格按余弦阈值粗筛，补齐原文后交付；enhanced复用一次Query规划，对每个子问自己的候选并行判断，最多3路。模型只选证据编号，代码绑定题号、固定来源去重并返回统一JSON，不生成完整答案。内外Agent各自组织回复，精准read保留内部，Web与LangGraph仍待G3。
 
 性能执行保留相同召回公式：入口在PG内建立仅本请求可用的向量临时快照，提交后不持活动事务等待模型，结束finally清理；后续排名只传查询向量。fast跳过词法准备；enhanced许可检查后由网络worker合批向量化≤6条表达，主线程同时逐问BM25，随后主线程查V20/RRF20，再做既有最多3路重排并按子问序合并。失败先等待worker结束再释放scope。需要数据库TEMP权限，每请求占一个连接，不改正式索引或授予范围。
 
@@ -95,23 +95,25 @@ G3先完成笔记保存与安全写回，再实现可独立运行的笔记生成
 
 ~~~mermaid
 flowchart TD
-    A["search：query、可选prefix/preset"] --> S["入口冻结本次授权资料与版本"]
+    A["search：query、可选prefix/preset"] --> S["入口冻结授权资料、修订和视图"]
     S --> P{"档位"}
-    P -->|fast| F["原query编码：向量Top5"]
-    P -->|enhanced| Q["一次规划LLM：最多3个必要子问及中英表达"]
-    Q --> L["每子问双语BM25 L20"]
-    Q --> V["每子问中英分别编码、单位化合并：V20"]
-    L --> R["2:3 RRF，k10，取20"]
+    P -->|fast| F["原query Embedding → 精确余弦Top5"]
+    F --> T["核固定来源；严格score > 阈值，默认0.60"]
+    T --> FC["有界补齐命中结构段、合并重叠；0～5段"]
+    P -->|enhanced| Q["一次规划LLM：最多3个子问及中英表达"]
+    Q --> L["各子问双语BM25 L20"]
+    Q --> V["中英合批编码、分别单位化合并 → 各子问V20"]
+    L --> R["2:3 RRF、k10 → 各子问20"]
     V --> R
-    R --> RR["每子问Rerank取5"]
-    RR --> U["按子问轮转汇合、身份去重：最多15"]
-    F --> C["有界补齐命中结构段、合并重叠、预算后原文"]
-    U --> C
-    C --> J["fast：原一次判断；enhanced：按本路命中分派，最多3路筛选ID"]
-    J --> O["代码合并：fast保持原格式；enhanced questions＋题号supports，最多15段"]
+    R --> RR["最多3路并行重排，各取5"]
+    RR --> U["轮转汇合去重 → 有界补齐、合并原文"]
+    U --> J["按本路命中分派，最多3路LLM筛选ID"]
+    J --> EC["代码绑定子问题号、按固定来源去重；最多15段"]
+    FC --> O["统一preset/status/questions/results，片段关联question_ids"]
+    EC --> O
 ~~~
 
-产品仅fast/enhanced，未配置客户端默认fast，但allow_evidence_cloud仍为false；条件不足时返回许可或配置错误，不自动开启云。fast也有一次后置正文模型调用，不能沿用旧纯向量延迟宣称新全链路速度。BM25保留在增强内部，HTTP mode=lexical仅作底层诊断/评测入口，不作为第三产品档位。
+产品仅fast/enhanced，默认fast。fast只需查询Embedding许可和兼容向量，不能称完全离线；不需回答模型或正文外发许可。enhanced仍需正文判断、规划和重排各自配置/许可，条件不足报错不降级。BM25保留增强内部及HTTP诊断/评测，不形成第三档。
 
 **入口范围。** 一个短数据库快照事务捕获获授权chunk、文件/修订/视图、词项、兼容向量和相对路径，模型调用前关闭事务。之后只对捕获记录做BM25与精确余弦，内部精准读取只允许捕获三元组。撤权/资料更新对下次请求生效，不为重排与交付增加实时鉴权阶段；HTTP旧路径保持原live语义。
 
@@ -119,9 +121,9 @@ flowchart TD
 
 **计数口径。** 原6000计的是含内部引用定位的渲染文本，既不是实际API消息长度，也不是模型硬窗口；现已取消该固定总限，上下文策略更新为v3。每次发送按真实消息内容、128参考token余量和输出预留检查配置预算；超限在发送前报错，不自动截片、不返回no_match。计数器不是提供方精确tokenizer。Q1/Q2保持各自检索和筛选，同一片段可被两路独立命中并在筛选后合并题号，不新增跨路共享池。
 
-**证据判断。** 模型同时阅读预算内候选，允许多个片段共同支持一个事项；不要求每片独自回答全题。fast返回编号与文字supports；enhanced各子问只返回状态和本路证据编号，由程序绑定题号并合并，程序映射真实输入正文和固定引用，不让模型重新抄写原文、路径和页码，不另设二次审查模型。matched/partial/no_match是对本次候选的语义判断，不是已证明全库是否有答案。格式错误、存储损坏、必要提供方失败按工具错误处理，不伪装空结果。
+**证据判断。** fast没有后置LLM，只用严格余弦阈值粗筛；enhanced每路模型共同阅读本路候选，返回status/selected_ids，允许多段互补。程序映射真实正文/出处并绑定子问题号，模型不抄写原文或分配题号。内部matched/partial/no_match留审计；wire状态只表示是否有返回片段，不证明全库可答。服务或存储故障明确报错，不伪装空结果。
 
-**返回范围。** fast维持status/results和文字supports；enhanced有支持时增加questions，supports为从1开始的固定问题编号；无支持仍直接no_match和空results。不返回coverage、missing、分数、审计轨迹或长答案。source_path帮助宿主定位当前文件；历史身份仍由source_ref确定。原始候选、阶段指纹、预算及费用留内部评测；增强档的题号归属是正式结果的一部分。
+**返回范围。** 两档统一preset、status、questions、results；每段text、question_ids、source_path、source_ref。fast仅原问题，代码填[1]表示候选关联；enhanced保留全部子问及真正筛选通过的题号，同片合并[1,2]。空结果也保留preset/questions，未规划时questions=[原问]。status仅matched/no_match；不返回supports、内部选择ID、missing、coverage、分数或长答案。当前文件用source_path打开，历史身份由source_ref固定。
 
 **采用依据。** 借鉴[LlamaIndex查询分层](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/retriever_query_engine.py)及[结构化Refine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/response_synthesizers/refine.py)允许材料不足的思路，但不引入其运行时或逐批布尔丢弃逻辑。输出借鉴[Dify空结果数组](https://docs.dify.ai/en/self-host/use-dify/knowledge/external-knowledge-api)的简洁形式，自行补充状态和支持事项。原文补齐、证据筛选和规划分别做对照；结果见[评测说明](../../evals/README.md)，不凭LLM自报状态证明有效。
 

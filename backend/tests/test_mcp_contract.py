@@ -86,7 +86,7 @@ def test_removed_local_profile_fails_with_actionable_upgrade(allowed, default):
         parse_profiles({"reader": {"allowed_presets": allowed, "default_preset": default}})
 
 
-def test_default_fast_adapter_rejects_missing_permission_without_model_or_database_calls():
+def test_default_fast_adapter_rejects_missing_embedding_permission_without_outbound_calls():
     from noodlekb.mcp_knowledge import search_evidence
     from noodlekb.embeddings import EmbeddingClient, EmbeddingConfig
     from noodlekb.answers import AnswerClient, AnswerConfig
@@ -96,13 +96,13 @@ def test_default_fast_adapter_rejects_missing_permission_without_model_or_databa
         requests.append(request)
         raise AssertionError("unconfigured client must never send data")
     transport = httpx.MockTransport(send)
-    service = SimpleNamespace(_require_running=lambda: None, allow_query_cloud=True,
+    service = SimpleNamespace(_require_running=lambda: None, allow_query_cloud=False,
         allow_generation_cloud=True,
         embedding_client=EmbeddingClient(EmbeddingConfig("synthetic", "https://fixture.invalid/v1"), transport=transport),
         answer_client=AnswerClient(AnswerConfig("synthetic", "https://fixture.invalid/v1", model="fixture"), transport=transport),
         rerank_client=None)
     app = SimpleNamespace(state=SimpleNamespace(service=service, mcp_profiles=parse_profiles({})))
-    with pytest.raises(KnowledgeError, check=lambda e: e.code == "EVIDENCE_NOT_AUTHORIZED"):
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "EMBEDDING_NOT_AUTHORIZED"):
         search_evidence(app, Actor("unknown"), "synthetic query")
     assert requests == []
 
