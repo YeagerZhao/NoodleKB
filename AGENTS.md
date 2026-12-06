@@ -18,10 +18,10 @@
 - G1 资料身份/修订/解析/同步和 G2 BM25、向量、RRF、重排及兼容 HTTP 问答已交付。Web、内置 LangGraph、笔记生成和图谱仍待 G3/G4，不把后端可用写成完整 MVP。
 - MCP 当前契约仅 search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
 - MCP fast保留status/results与文字supports；enhanced有支持时另有questions，supports为从1起的问题编号；无支持仍status=no_match/results=[]。模型只选本子问证据ID，程序绑题号并从真实输入映射原文与引用，不输出coverage、missing、分数或额外答案。
-- fast：原 query 向量 Top5，原文组织后一次证据选择 LLM。enhanced：一次规划最多3个子问及双语表达；每子问 BM25 L20＋两语单位化合并向量 V20，经2:3 RRF k10前20重排取5，轮转合并去重最多15；沿用全局原文预算并按本路origin分配unit，最多3路并行筛选ID，代码绑题号去重、最多15段；保留原问作约束。fast仍一次全局选择、最多5段。不缺证补搜、不额外生成答案。
+- fast：原 query 向量 Top5，原文组织后一次证据选择 LLM。enhanced：一次规划最多3个子问及双语表达；每子问 BM25 L20＋两语单位化合并向量 V20，经2:3 RRF k10前20重排取5，轮转合并去重最多15；有界补齐后按本路origin分配unit，最多3路并行筛选ID，代码绑题号去重、最多15段；保留原问作约束。fast仍一次全局选择、最多5段。不缺证补搜、不额外生成答案。
 - 性能执行：授权向量留PG临时快照，不整库JSON往返；模型前提交，finally清理并归还连接。fast不准备词法；enhanced完成许可检查后，网络worker合批编码≤6文本，主线程同时逐问BM25，向量返回后主线程查V20/RRF，再按既有最多3路重排并行并按子问序归位。不做候选就绪即送重排，未知并发安全的注入transport串行；失败停止后等待worker结束，再释放scope。顶层仅计retrieval_seconds墙钟时间，细项work及embedding_lexical_wall_seconds留detail，不重复相加。冻结回放检查证据不变，真实调用另记性能与模型波动。
 - 运行资源：FileService.start仅以公开短句预热本地jieba和reference counter，记录warmup_timing，不扫OWNER语料、不发云保温。保留BM25单槽缓存和请求私有词频拷贝，不增加LRU/query cache。四provider复用lazy HTTPX池，标准planner借TranslationClient池；stop只释放可重启DB guard，close终态回收全部provider（含注入planning_client）。API及拥有云provider的评测入口用close。
-- 原文补齐在同一固定修订/视图内：Markdown同标题区间的命中结构段，PDF同物理页的命中解析块；单命中1800、整次6000参考token，原始独立命中优先。过长结构单元有界处理，不宣称完整章节。
+- 原文补齐在同一固定修订/视图内：Markdown同标题区间的命中结构段，PDF同物理页的命中解析块；单命中扩展1800参考token，不再设固定全局6000裁剪；每次实际消息加输出预留在发送前检查配置预算，超限报错而非缺证。原始独立命中优先。过长结构单元有界处理，不宣称完整章节。
 - MCP 请求入口一次冻结获授权 chunk、修订、视图及路径；各检索与内部读取复用该快照。撤权与资料更新从新请求生效，已开始请求沿初始范围完成。不得用 OWNER 全库检索后过滤。既有 HTTP live 检查语义不变，后台写入仍在提交前检查当前权限与版本。
 - 产品仅 fast/enhanced，默认 fast；未配置客户端的 allow_evidence_cloud 仍为 false，全局外发政策保留，缺少许可或服务配置须报错。拒绝含 local_bm25 的 profile，提示人工升级且不代授云许可；不再输出 status=retrieved。两档需可信 profile 的 allow_evidence_cloud=true，以及 NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true；规划复用查询翻译服务及其许可。查询向量、规划、重排、证据判断独立授权，模型不传 allow_*。
 - 切片模板保持 v2、云许可关闭；BM25保留在增强内部和旧HTTP诊断/评测模式，不形成第三产品档位。禁止云失败自动降级到词法或未重排池。提供方临时网络、超时、限流及502/503/504最多重试一次，原timeout预算限制第二次发送启动且过期结果不交付；HTTPX阶段超时不保证硬墙钟中断或固定总等待。每次发送重验外发许可与预算；重试后成功整次usage记unknown，首次未知费用不记0。鉴权、参数及坏响应不重试，错误按阶段、安全原因和次数报告，仅明确计费码或402提示计费阻断。历史分数阈值未获选，两档保持 off。

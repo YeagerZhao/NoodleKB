@@ -176,9 +176,9 @@ fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWE
 ~~~
 
 - fast：原query编码一次，向量Top5→有界原文补齐/合并→一次证据LLM，最终0～5段。
-- enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；按6000参考token总预算组织原文→按本路命中分配→至多3路并行筛选ID→代码绑定问题编号和去重，最终最多15段；不机械截5而丢掉已选互补证据。
+- enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；有界组织原文，不设固定全局6000裁剪→按本路命中分配→至多3路并行筛选ID→代码绑定问题编号和去重，最终最多15段；不机械截5而丢掉已选互补证据。
 
-原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中1800、总6000参考token。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
+原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中扩展1800参考token，不设固定全局总量裁剪；各次实际筛选消息在发送前检查配置预算。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
 
 入口一次捕获获准chunk、版本、路径和兼容向量，整个请求复用；撤权/资料更新从新请求生效，在途请求沿初始范围完成。HTTP旧search/context/ask保留实时复查和旧输出，不会因MCP迁移自动调用规划/证据模型；后台写入仍在发布前核对当前权限与版本。
 
@@ -334,7 +334,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 先配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`（HTTPS 的 OpenAI 兼容根地址，服务追加 `/chat/completions`）、`ANSWER_MODEL`。`ANSWER_PROVIDER_ID=deepseek` 会显式关闭 thinking；其他服务不额外发送该字段。`NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 默认 false，须本机政策与本次 `allow_generation_cloud` 同时许可，才会把问题及实际上下文发送给回答服务。查询向量化另由 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD` 和本次 `allow_query_cloud` 管理；只允许生成不会自动允许向量外发。问答请求另可显式传 `allow_rerank_cloud=true`，在旧 hybrid 模式或 enhanced 预设及 `NOODLE_RERANK_ALLOW_CLOUD=true` 下启用上述重排；其实际状态保留在 `retrieval.rerank`。
 
-`ANSWER_INPUT_TOKEN_LIMIT=16000` 是配置的模型总窗口参考预算，包含提示和输出预留；`ANSWER_MAX_OUTPUT_TOKENS=1200`、`ANSWER_TIMEOUT_SECONDS=45` 可按实际服务设置。上下文另限6000参考tokens，含标题与固定引用标签。结构模式复用已固定的本地参考 tokenizer，v2默认用保守UTF-8字节计数；它们都不是云模型的精确token计费。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
+`ANSWER_INPUT_TOKEN_LIMIT=16000` 是配置的模型总窗口参考预算，包含提示和输出预留；`ANSWER_MAX_OUTPUT_TOKENS=1200`、`ANSWER_TIMEOUT_SECONDS=45` 可按实际服务设置。不再按内部引用渲染文本另限6000参考tokens。MCP先保留有界补齐后的原文，再逐次计入实际系统提示、问题、证据JSON、128参考token余量和输出预留；超出配置预算则发送前报 `EVIDENCE_INPUT_TOO_LONG`，不静默丢片或伪装缺证。增强档每个子问单独检查，检查完成后才并行发送。兼容HTTP问答仍按其模型剩余预算组织上下文。结构模式复用已固定的本地参考 tokenizer，v2默认用保守UTF-8字节计数；它们都不是云模型的精确token计费。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
 
 上下文只合并真实页块/行字符位置重叠，超预算按排名从末尾舍弃完整单元，返回 `context.included_chunk_ids`、`dropped_chunk_ids` 和预算前后参考计数。模型返回带引用编号的 `claims` 和 `evidence_gaps`；服务生成 `answer` 与完整 `citations`，引用固定文件/修订/视图/页行和必要字符范围。运行时验证身份与授权，语义是否真正支持结论仍须评测或人工核对。
 
@@ -349,13 +349,13 @@ HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答�
 {"query":"示例中的适用条件","mode":"lexical","expansion":"adjacent"}
 ~~~
 
-它返回原始 `retrieval` 与预算后的 `context.units/audit`。`expansion` 仅允许 `none`（默认）或 `adjacent`：Markdown同一保存标题区间、PDF同一物理页及标题位置，前后各至多一个完整段/块。单命中扩展1800参考tokens，整次6000；原命中优先，邻段不能挤掉原本预算内的独立证据，过长邻段整体跳过。原Top5、分数及定位不改；新增内容用真实span引用，`origin_chunk_ids`标出触发命中，不伪造邻段chunk身份。没有邻段或新增内容已被命中覆盖时，扩展可没有实际增量。
+它返回原始 `retrieval` 与预算后的 `context.units/audit`。`expansion` 仅允许 `none`（默认）或 `adjacent`：Markdown同一保存标题区间、PDF同一物理页及标题位置，前后各至多一个完整段/块。单命中扩展1800参考tokens，不设固定整次上限；可信内部调用方仍可传非负整数预算。原命中优先，邻段不能挤掉原本预算内的独立证据，过长邻段整体跳过。原Top5、分数及定位不改；新增内容用真实span引用，`origin_chunk_ids`标出触发命中，不伪造邻段chunk身份。没有邻段或新增内容已被命中覆盖时，扩展可没有实际增量。
 
 向量/重排仍分别要求已有本机及本次请求许可；这个入口不会隐式调用生成。组装前、后及发生读取错误时复查当前权限、修订和索引状态，包括实际已发送的完整重排池。上下文返回不替外部宿主保证其之后的改写。
 
 `ask_knowledge` 的 HTTP/SSE 现也接受相同 `expansion`，仍最多生成一次，默认不扩展。该入口保留既有G2问答验收和后续必要联调；后续复用其生成适配和校验，建设内外Agent共用的有据合成核心。当前ask未注册MCP，HTTP/SSE/评测保留；新核心及调用方通过验收后才适配或清理旧入口，不重复建设第二套长期生成路径。
 
-评测 `evaluate_answers.py --expansion none|adjacent` 使用v2冻结契约，记录上下文schema、策略hash、1800/6000上限及计数器；历史v1冻结只配合历史代码复现，当前运行明确拒绝，不能把旧none成绩当新adjacent结果。三层实际证据仅在内部trace取得；正式工具不返回预算前扩展全文。效果与尚未实测项见 [评测说明](../evals/README.md)。
+评测 `evaluate_answers.py --expansion none|adjacent` 继续使用既有冻结文件协议，记录上下文schema、策略hash、单命中1800边界、可空的总预算及计数器。当前上下文策略为 `fixed-source-context-v3`，固定全局上限为空；旧6000/v2上下文策略只能配合历史代码复现，当前冻结校验会拒绝混用，不能把旧none成绩当新adjacent结果。三层实际证据仅在内部trace取得；正式工具不返回预算前扩展全文。效果与尚未实测项见 [评测说明](../evals/README.md)。
 
 
 ## 历史分数筛选实验的边界
@@ -401,6 +401,6 @@ Embedding、回答、重排和查询翻译四个provider按需创建HTTPX客户�
 
 fast不准备不用的BM25词频。enhanced完成许可检查后，由网络worker一次编码≤3个子问的≤6条中英表达，主线程同时逐问计算BM25 L20；向量返回后，主线程再查PG向量V20及RRF前20。之后沿用最多3路并行重排、每问取5及按子问顺序汇合；本轮未做候选一就绪便送重排。注入的自定义transport须显式声明parallel_safe=True并正确管理生命周期，否则串行；任一阶段失败即停止后续处理，等待已启动worker结束后再释放scope。
 
-模型、提示、双语单位向量合并、L20/V20、2:3 RRF k10、rerank5和原文1800/6000参考token预算均不变，不增加工具或查询缓存。这次只调整执行顺序、连接复用和本地准备，不改变召回策略。
+该轮性能对照当时保持模型、提示、双语单位向量合并、L20/V20、2:3 RRF k10、rerank5和原文1800/6000参考token预算不变，不增加工具或查询缓存，只调整执行顺序、连接复用和本地准备。其后的独立预算修改已取消固定全局6000裁剪，不能把旧耗时当作新策略对照。
 
 各轮性能对照的真实耗时、冻结证据回放和费用见[评测说明](../evals/README.md)，新增优化不沿用旧轮数字。网络波动、批处理服务端差异、首次分词准备单列，不能以缓存回放时间冒充真实提速，也不能把性能优化宣称为召回策略升级。

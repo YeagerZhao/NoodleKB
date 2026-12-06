@@ -205,7 +205,7 @@ def evaluate_question(service, question, aliases, scope=None, *, mode="vector",
     tokenizer = getattr(service.index_profile, "tokenizer", None)
     counter = getattr(service, "answer_token_counter", None) or (tokenizer.count if tokenizer else reference_count)
     budget = result["context"]["budget_reference_tokens"]
-    if type(budget) is not int or not 0 <= budget <= MAX_CONTEXT_REFERENCE_TOKENS:
+    if budget is not None and (type(budget) is not int or budget < 0):
         raise ValueError("Answer context budget is invalid")
     rebuilt = build_context(service, matches, actor, counter, budget, expansion=expansion,
                             counter_identity=context_policy["counter_identity"])

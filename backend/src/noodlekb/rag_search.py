@@ -7,12 +7,12 @@ from .context_service import context_counter
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
 from .provider_http import public_error_message
-from .qa_context import build_context, count_tokens
+from .qa_context import build_context
 from .query_planning import plan_query
 from .part_retrieval import _round_robin, retrieve_parts
-from .part_evidence import SYSTEM_PROMPT as PART_SYSTEM_PROMPT, select_part_evidence
+from .part_evidence import select_part_evidence
 from .request_scope import RequestScope
-from .semantic_evidence import SYSTEM_PROMPT, messages_for, select_evidence
+from .semantic_evidence import messages_for, select_evidence
 
 
 def planner_client(service):
@@ -121,13 +121,8 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             # top-level total. Per-operation work remains in retrieval_detail.
             timing["retrieval_seconds"] = retrieval_stats["retrieval_wall_seconds"]
         audit["matches"] = matches
-        selection_prompt = SYSTEM_PROMPT if preset == "fast" else PART_SYSTEM_PROMPT
-        reserved = count_tokens(counter, selection_prompt) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
-        budget = min(6000, answer.config.input_token_limit - reserved)
-        if budget < 0:
-            raise KnowledgeError("EVIDENCE_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
         stage_started = perf_counter()
-        context = build_context(scope, matches, actor, counter, budget=budget, expansion=expansion)
+        context = build_context(scope, matches, actor, counter, budget=None, expansion=expansion)
         for unit in context["units"]:
             citation = unit["citation"]
             metadata = scope.source_metadata[tuple(citation[k] for k in ("file_id", "revision_id", "view_id"))]

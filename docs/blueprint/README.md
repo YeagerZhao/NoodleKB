@@ -11,6 +11,7 @@ NoodleKB管理一个本地资料文件夹：帮助整理文件、阅读并生成
 | MCP | 外部仅search(query,prefix?,preset?)，内部规划/检索/组织/筛选证据，调用方组织答案 |
 | 两档 | fast原query向量5＋后置选择；enhanced≤3子问双语L20/V20、2:3/k10 RRF20、rerank5，按子问并行筛选后由代码合并 |
 | 输出 | fast保留文字supports；enhanced有支持时另有questions，supports为1起始问题编号；无支持空数组 |
+| 上下文 | 单命中扩展1800参考token；取消全局6000裁剪，各次模型消息加输出预留在发送前检查预算，超限报错 |
 | 默认与许可 | 产品仅fast/enhanced、默认fast；未配置客户端正文外发许可仍为false，条件不足时报错 |
 | 权限 | MCP入口冻结请求范围，撤权/更新从新请求生效；HTTP及写入保护保留 |
 | 两个入口 | Web内置LangGraph、外部桌面宿主各自管理会话，共享证据与领域服务 |

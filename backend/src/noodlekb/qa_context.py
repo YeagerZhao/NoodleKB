@@ -6,9 +6,9 @@ from .errors import KnowledgeError
 from .markdown import markdown_lines
 from .retrieval import _fragment_matches, _read_args
 
-CONTEXT_SCHEMA_VERSION = "fixed-source-context-v2"
+CONTEXT_SCHEMA_VERSION = "fixed-source-context-v3"
 MAX_HIT_REFERENCE_TOKENS = 1800
-MAX_CONTEXT_REFERENCE_TOKENS = 6000
+MAX_CONTEXT_REFERENCE_TOKENS = None  # No fixed global cap; callers may supply a model-derived budget.
 
 
 def counter_identity_for(counter):
@@ -197,13 +197,13 @@ def assemble_context_before_budget(service, matches, actor, counter, *, expansio
             "records": records, "skipped": skipped}
 
 
-def build_context(service, matches, actor, counter, budget=6000, *, expansion="none", counter_identity=None, trace=None):
-    if type(budget) is not int or not 0 <= budget <= MAX_CONTEXT_REFERENCE_TOKENS:
-        raise KnowledgeError("INVALID_CONTEXT_BUDGET", "上下文预算须为0至6000。", 422)
+def build_context(service, matches, actor, counter, budget=None, *, expansion="none", counter_identity=None, trace=None):
+    if budget is not None and (type(budget) is not int or budget < 0):
+        raise KnowledgeError("INVALID_CONTEXT_BUDGET", "上下文预算须为空或非负整数。", 422)
     stages = assemble_context_before_budget(service, matches, actor, counter, expansion=expansion)
     original, expanded = stages["original_units"], stages["expanded_units"]
     included, dropped, skipped = list(original), [], list(stages["skipped"])
-    while included and _size(counter, included) > budget:
+    while budget is not None and included and _size(counter, included) > budget:
         removed = included.pop()
         dropped[0:0] = removed["chunk_ids"]
     kept = {c for u in included for c in u["chunk_ids"]}
@@ -212,7 +212,7 @@ def build_context(service, matches, actor, counter, budget=6000, *, expansion="n
         reason = "original_dropped" if neighbor["chunk_id"] not in kept else None
         if reason is None:
             trial = assemble_units(service, [*records, neighbor], actor)
-            reason = "total_budget" if _size(counter, trial) > budget else None
+            reason = "total_budget" if budget is not None and _size(counter, trial) > budget else None
         if reason:
             skipped.append({"origin_chunk_id": neighbor["chunk_id"], "side": neighbor["_role"], "reason": reason})
         else:

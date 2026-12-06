@@ -78,7 +78,7 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
     config, profile = client.config, client.config.profile_hash
     user_prefix = "Question: " + query + "\nEvidence JSON records:\n"
     reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, user_prefix) + 128 + config.max_output_tokens
-    budget = min(6000, config.input_token_limit - reserved)
+    budget = config.input_token_limit - reserved
     if budget < 0:
         raise KnowledgeError("ANSWER_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
     notify("reading")

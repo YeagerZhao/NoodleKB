@@ -14,7 +14,7 @@ def context_counter(service):
     return service.answer_token_counter or (tokenizer.count if tokenizer is not None else reference_count)
 
 
-def assemble_context(service, search_result, actor, prefix, kind, counter, *, budget=6000, expansion="none", counter_identity=None):
+def assemble_context(service, search_result, actor, prefix, kind, counter, *, budget=None, expansion="none", counter_identity=None):
     """Only an in-process trusted search result belongs here, never client JSON."""
     verify_current(service, search_result["matches"], actor, prefix, kind, search_result)
     preset = search_result.get("actual_preset")
