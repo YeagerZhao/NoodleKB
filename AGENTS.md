@@ -16,8 +16,8 @@
 - G3按笔记保存基础 → 笔记生成工作流 → Web工作台 → LangGraph个人Agent → 自主整理推进。先通过OWNER受限接口或最小开发脚本验工作流，再接前端；不把固定生成流程当作Agent自主能力，不提前扩充MCP工具。
 
 - G1 资料身份/修订/解析/同步和 G2 BM25、向量、RRF、重排及兼容 HTTP 问答已交付。Web、内置 LangGraph、笔记生成和图谱仍待 G3/G4，不把后端可用写成完整 MVP。
-- MCP 当前契约仅 search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
-- MCP两档统一preset/status/questions/results；status仅matched（有返回片段）或no_match，不能当作完整可答。fast的questions=[原问]、question_ids=[1]，无生成LLM；enhanced返回规划子问，程序绑定从1开始的question_ids，固定来源去重合并。空结果也保留preset/questions，不输出supports、内部selected_ids、missing、分数或内层答案。
+- MCP 当前契约仅 NoodleKB_Search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
+- MCP两档统一preset/status/questions/results字段；fast仅matched（分数粗筛有结果）/no_results；enhanced保留matched（模型判断本次问题均有支持）/partial（部分支持）/no_results。不把格式统一扩大为状态二值化，语义状态仍是模型判断而非证明。fast原问关联[1]，增强保留子问与程序绑定/去重的question_ids。空结果保留preset/questions，不输出supports、内部selected_ids、missing、分数或答案。
 - fast：原query向量Top5，先核固定来源、严格score>可信fast_min_score（未设置时MCP默认0.60），有界补齐后直接返回0～5段，不补足、不调用生成LLM。enhanced保持一次规划≤3子问及双语、每问BM25 L20＋合并向量V20、2:3/k10 RRF20、重排5、最多3路语义筛选；内部partial等状态保留，最终题号关联/去重最多15段。不缺证补搜。
 - 性能执行：授权向量留PG临时快照，不整库JSON往返；模型前提交，finally清理并归还连接。fast不准备词法；enhanced完成许可检查后，网络worker合批编码≤6文本，主线程同时逐问BM25，向量返回后主线程查V20/RRF，再按既有最多3路重排并行并按子问序归位。不做候选就绪即送重排，未知并发安全的注入transport串行；失败停止后等待worker结束，再释放scope。顶层仅计retrieval_seconds墙钟时间，细项work及embedding_lexical_wall_seconds留detail，不重复相加。冻结回放检查证据不变，真实调用另记性能与模型波动。
 - 运行资源：FileService.start仅以公开短句预热本地jieba和reference counter，记录warmup_timing，不扫OWNER语料、不发云保温。保留BM25单槽缓存和请求私有词频拷贝，不增加LRU/query cache。四provider复用lazy HTTPX池，标准planner借TranslationClient池；stop只释放可重启DB guard，close终态回收全部provider（含注入planning_client）。API及拥有云provider的评测入口用close。

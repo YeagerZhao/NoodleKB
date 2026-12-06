@@ -27,7 +27,7 @@ NoodleKB 管理用户指定的本地资料目录，帮助用户按规则整理�
 | --- | --- | --- |
 | FR-01 | 资料接入 | 受管目录扫描、Markdown/PDF 解析、不可变修订、可回读定位、显式状态和手动同步 |
 | FR-02 | 自主整理 | 受信 Skill、规则匹配及任务范围内必要内容读取、目录/命名计划、自动执行与受保护变更预览 |
-| FR-03 | 检索证据与有据问答 | MCP单search在内部规划Query、检索和筛选证据，返回支持事项及固定来源；外部Agent与未来内置LangGraph各自组织最终回答，内部/HTTP保留精准读取 |
+| FR-03 | 检索证据与有据问答 | MCP单工具NoodleKB_Search在内部规划Query、检索和筛选证据，返回支持事项及固定来源；外部Agent与未来内置LangGraph各自组织最终回答，内部/HTTP保留精准读取 |
 | FR-04 | 原子生成与多篇阅读笔记 | 一份原文对应多篇章节 Markdown；内部按单知识点生成原子单元，再按阅读结构组装，保留人工编辑 |
 | FR-05 | Web 工作台与内置 Agent | 文件与任务列表、原文—笔记对照、笔记编辑、引用跳转和轻量导航图。Web 内置 Agent 按任务调用共享知识查询服务，可直接展示有据答案或按需综合纯证据，支持多轮精读、文件归档和局部改笔记，可追加约束；普通操作自动执行，风险操作展示差异或影响后等待确认 |
 | FR-06 | 外部桌面 Agent 接入 | Codex、Antigravity、DeepSeek Harness 各自规划，通过 MCP 或必要的薄适配调用同一知识服务 |
@@ -65,7 +65,7 @@ Knowledge/
 
 00_inbox/ 是可选投递缓冲，不是强制入口或检索门禁。用户随手投递后可稍后批量整理；已知位置的资料直接放入登记目录即可扫描。
 
-Inbox 默认 PRIVATE，仅 OWNER 的 Web 视图可见和检索；外部MCP search默认不能取得该池证据，HTTP列表和读取同样需要明确授权。OWNER 的“全部资料”包含已解析索引成功的 Inbox 原件并标明待整理，不必等归档才能使用；外部“全部”始终只指其获授权资料。
+Inbox 默认 PRIVATE，仅 OWNER 的 Web 视图可见和检索；外部MCP NoodleKB_Search默认不能取得该池证据，HTTP列表和读取同样需要明确授权。OWNER 的“全部资料”包含已解析索引成功的 Inbox 原件并标明待整理，不必等归档才能使用；外部“全部”始终只指其获授权资料。
 
 确认移入公开分区并公开指定文件后，外部客户端才按授权访问。分类、改名或路径移动不自动降密；提案可以一次明确确认位置和共享范围，无需重复审批。来源绑定笔记跟随原文权限；扩大原文共享时，确认页一并说明受影响的来源笔记。无源独立记录和私人批注不随之公开。待审生成候选不是正式资料，不进入普通检索。
 
@@ -181,7 +181,7 @@ MCP证据服务先固定调用者本次可访问的资料、修订、解析视�
 
 统一原文组织补齐命中所在的Markdown结构段或PDF解析块，保持同一固定修订/视图；Markdown不跨标题、PDF不跨物理页。合并真实位置重叠，单命中扩展1800参考token，不设固定全局总量裁剪；每次实际模型消息加输出预留检查配置预算，超限发送前明确报错，不能按无支持处理。原始独立命中优先，过大单元有界处理。不是读取整本书，也不保证完整章节。原始召回、补齐后的覆盖、预算后覆盖和最终选中证据分别记录。
 
-两档统一返回preset、status、questions、results，每段为text、question_ids、source_path、source_ref。fast的questions只有原问，question_ids由代码填[1]；enhanced保留拆分子问，每路筛选后由程序绑定题号并去重合并。无结果仍保留preset/questions，status=no_match、results=[]；有结果统一matched，不能据此断言完整可答。不返回supports、内部selected_ids、missing、coverage、分数或额外答案。增强内部仍记录部分/完整/无支持供评测，不因简化wire而删掉判断。存储、提供方和格式失败是错误，不伪装缺证。
+两档统一返回preset、status、questions、results，每段text、question_ids、source_path、source_ref。fast仅matched/no_results，matched表示向量分数粗筛有结果；enhanced保留matched/partial/no_results，表示模型判断全部支持/部分支持/未选中片段。原始子问与代码绑定的题号全部保留，同片合并[1,2]；空结果也返回preset/questions。内部no_match只在出口映成no_results，不改模型协议。状态不是正确性证明；服务故障不伪装缺证，不输出supports、内部selected_ids、missing或长答案。
 
 MCP请求入口冻结一次权限与来源范围，撤权及更新从新请求生效；进行中的请求沿初始范围完成。不在重排前、返回前重复做实时授权。既有HTTP/internal问答保留原实时复查语义，后台写入仍按当前权限与版本提交。source_path是资料根相对路径，source_ref固定身份与页/行；宿主用自己文件工具打开的是当前文件，不能冒称已核对历史快照。
 
@@ -217,9 +217,9 @@ graph_nodes/graph_edges 等普通 PostgreSQL 关联表是可重建投影，知�
 
 ## 9. MCP、权限与写入
 
-MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness。当前仅search(query,prefix?,preset?)，不再注册read_source；内部/HTTP精准回读继续保留。历史两工具宿主测试不算新单工具验收，真实接入范围见[评测说明](../../evals/README.md)。
+MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness。当前仅NoodleKB_Search(query,prefix?,preset?)，不再注册read_source；内部/HTTP精准回读继续保留。历史两工具宿主测试不算新单工具验收，真实接入范围见[评测说明](../../evals/README.md)。
 
-search两档统一返回preset/status/questions/results；status仅matched/no_match，每项text/question_ids/source_path/source_ref。fast仅原问，增强保留拆分子问，无结果也保留questions。引用形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown使用line_start/line_end；引用不是凭证。模型不传kind、mode、expansion、top_k、分数阈值或allow_*。
+NoodleKB_Search两档统一preset/status/questions/results字段；fast两状态matched/no_results，enhanced三状态matched/partial/no_results；每项text/question_ids/source_path/source_ref。fast仅原问，增强保留拆分子问，无结果也保留questions。source_ref固定原文身份及页/行，引用不是凭证。模型不传kind、mode、expansion、top_k、分数阈值或allow_*。
 
 可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset以及可选allow_evidence_cloud（默认false）；本人用$owner。未配置默认fast但allow_evidence_cloud仍为false，缺少许可或配置时报错。含local_bm25的旧配置明确拒绝，提示人工升级为fast/enhanced，不能默认授予云许可。全局云政策、客户端许可和本次源范围同时满足才外发。
 

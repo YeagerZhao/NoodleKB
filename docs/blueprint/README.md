@@ -8,9 +8,9 @@ NoodleKB管理一个本地资料文件夹：帮助整理文件、阅读并生成
 | --- | --- |
 | 格式与整理 | MVP只处理Markdown/PDF；整理与索引独立，Inbox可选 |
 | 阅读笔记 | 一原文多篇章节笔记，原子单元内部保存，人工正文受保护 |
-| MCP | 外部仅search(query,prefix?,preset?)，内部规划/检索/组织/筛选证据，调用方组织答案 |
+| MCP | 外部仅NoodleKB_Search(query,prefix?,preset?)，内部规划/检索/组织/筛选证据，调用方组织答案 |
 | 两档 | fast原query向量5、严格余弦>阈值（默认0.60），无生成LLM；enhanced≤3子问双语L20/V20、RRF20、rerank5、逐问筛选 |
-| 输出 | 统一preset/status/questions/results；片段含question_ids、真实正文和出处；空结果也保留问题，matched只表示结果非空 |
+| 输出 | 统一preset/status/questions/results；fast为matched/no_results，增强保留matched/partial/no_results；片段关联question_ids，空结果也保留问题 |
 | 上下文 | 单命中扩展1800参考token；取消全局6000裁剪，各次模型消息加输出预留在发送前检查预算，超限报错 |
 | 默认与许可 | 产品仅fast/enhanced、默认fast；未配置客户端正文外发许可仍为false，条件不足时报错 |
 | 权限 | MCP入口冻结请求范围，撤权/更新从新请求生效；HTTP及写入保护保留 |
@@ -33,7 +33,7 @@ NoodleKB管理一个本地资料文件夹：帮助整理文件、阅读并生成
 
 ## 当前进展与下一步
 
-G1资料底座与G2既有知识服务已交付；本轮收敛单search、请求授权快照、原文片段补齐、Query规划及证据筛选。真实对照在同一轮内按固定命中→固定上下文→冻结筛选后规划的顺序完成，代码机制和语义质量分别报告，不复写历史成绩。
+G1资料底座与G2既有知识服务已交付；本轮收敛单工具NoodleKB_Search、请求授权快照、原文片段补齐、Query规划及证据筛选。真实对照在同一轮内按固定命中→固定上下文→冻结筛选后规划的顺序完成，代码机制和语义质量分别报告，不复写历史成绩。
 
 read_source仅撤MCP注册，内部精准历史读取继续保留；既有HTTP/SSE问答暂留兼容。当前Web、LangGraph、笔记与图谱未实施。本轮接口与并发修补已通过必要验收，可进入G3-A。G3依次完成笔记保存基础、笔记生成工作流、Web工作台、个人Agent和自主整理；工作流先经OWNER受限接口独立验收，Web随后接入同一服务。G4补导航图、跨宿主与发布。缺证不自主补搜。
 

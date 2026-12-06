@@ -84,11 +84,11 @@
 
 ## ADR-07：MCP内部规划和筛选，调用方组织答案
 
-**选择（2026-12-06更新）：** 单search的fast恢复无生成LLM：原query向量Top5按score严格大于MCP阈值（默认0.60）过滤，再有界补齐/合并返回0～5段。enhanced保持一次规划≤3子问及双语、逐问L20/V20、2:3 RRF k10前20、重排5、最多3路按本路候选筛选；代码去重并关联question_ids，至多15段。取消固定全局6000裁剪，增强每次实际模型消息检查配置预算，外部和内置Agent各自组织答案。
+**选择（2026-12-06更新）：** 单工具NoodleKB_Search的fast恢复无生成LLM：原query向量Top5按score严格大于MCP阈值（默认0.60）过滤，再有界补齐/合并返回0～5段。enhanced保持一次规划≤3子问及双语、逐问L20/V20、2:3 RRF k10前20、重排5、最多3路按本路候选筛选；代码去重并关联question_ids，至多15段。取消固定全局6000裁剪，增强每次实际模型消息检查配置预算，外部和内置Agent各自组织答案。
 
 **理由与备选：** fast优先减少生成模型等待，接受分数粗筛的召回损失，不声称识别完整/部分可答。旧真实Top5离线严格>0.60复算：136可答题Recall83.46%→81.99%、找齐109→107，无可答误清空；14缺证仅清空1。更高阈值没有显示更好的事实保留，因此采用0.60保守初值，可由可信配置调整，换模型/语料需重校。enhanced保留模型联合判断互补片段，不逐片refine、不另加答案或二次裁判。
 
-**输出：** 两档统一preset/status/questions/results；有片段matched、空则no_match，均保留questions。fast仅原问、结果question_ids=[1]，是候选关联；enhanced保留子问，题号由代码按实际选择绑定/合并，模型不生成题号。结果正文和来源由程序映射，不输出supports或内部selected_ids。增强partial等状态留内部，公开matched不保证完整可答，服务故障不伪装缺证。
+**输出：** 两档统一preset/status/questions/results字段，不强行统一状态集合。fast为matched/no_results；增强透传原聚合matched/partial，内部no_match仅出口改成no_results。增强matched/partial是当前候选的模型判断，不是正确性证明；问题与代码绑定的question_ids不变，空结果也保留问题。不输出supports、内部selected_ids或长答案，服务故障不伪装缺证。
 
 **验证：** 同一轮依次固定命中验补齐、固定上下文验筛选，再冻结筛选验原query对照规划。原始召回、扩展后和预算后覆盖、最终选中证据分别计分；记录完整误拒、部分保留、无支持误收、引用及成本。不要求用户人工金标，Agent依据真实文档构建参考事实，诚实标AI候选与未人审限制。历史问答数据不代替本轮测试，详见[评测说明](../../evals/README.md)。
 
@@ -126,9 +126,9 @@
 
 **验证：** 一本原文对应多篇章节笔记，主题汇聚和显式链接正确，点击回读对应修订；状态/公开性变化生效，清空投影后可重建相同结果。图只作导航，不宣称提高 RAG 准确率。
 
-## ADR-11：外部仅search，内部保留固定版本读取
+## ADR-11：外部仅NoodleKB_Search，内部保留固定版本读取
 
-**选择：** MCP只注册search(query,prefix?,preset?)，撤销read_source注册，HTTP/领域服务及未来LangGraph内部精准读取保留。目录列表留HTTP/Web；未来笔记生成、编辑和整理按G3/G4实际流程开放，不提前注册空工具。
+**选择：** MCP只注册NoodleKB_Search(query,prefix?,preset?)，撤销read_source注册，HTTP/领域服务及未来LangGraph内部精准读取保留。目录列表留HTTP/Web；未来笔记生成、编辑和整理按G3/G4实际流程开放，不提前注册空工具。
 
 **理由：** 外部Agent已有文件读取能力；search应交付可用的证据与位置，不要求它为语义筛选重新实现一套RAG。宿主需要自己的资料根映射，source_path仅相对路径；读取当前文件不等于读取历史修订，source_ref仍绑定文件、修订、视图和页/行。
 

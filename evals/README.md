@@ -6,7 +6,7 @@
 
 | 已验证的对象 | 结果及适用范围 |
 | --- | --- |
-| fast 与 enhanced 工具契约 | 最新fast无生成LLM、严格余弦>0.60初值过滤；增强保留逐问筛选。两档统一preset/status/questions/results及question_ids，matched只表示非空。104项相关逻辑及35项隔离PG相关验证通过；历史语义与宿主成绩保留当时契约，不代替新真实模型验收 |
+| fast 与 enhanced 工具契约 | 当前唯一工具NoodleKB_Search，统一preset/status/questions/results及question_ids；fast matched/no_results，enhanced恢复matched/partial/no_results。最新13项定向逻辑、20项MCP相关隔离PG通过，32项未选；历史104/35结果保留当时版本。未重启真实宿主或重跑模型质量 |
 | 两种召回口径 | 新版应分别统计整题实际交付全部段落覆盖的必要事实，以及按返回顺序只取前五段的 Recall@5；两者均按有依据题逐题平均，完全缺证题另报。旧 136 题的 89.09% 是重排前五成绩，旧 8 题中的 76.67% 是统一筛选版对 6 道有依据题的最终成绩；尚未为逐问筛选版测出同批端到端成绩 |
 | 接口回归 | Review发现的3处旧MCP断言及同因4参数故障测试已更新；本轮三份接口测试文件最终26项通过（隔离PG与模拟提供方）。并发能力相关45项逻辑测试通过。历史失败保留，下文另记修复与复验过程；未执行全后端回归 |
 
@@ -640,3 +640,14 @@ MCP fast只调用查询Embedding，原query精确余弦Top5先核固定来源，
 两档统一preset/status/questions/results；结果含text、question_ids、source_path、source_ref，不返回supports/内部selected_ids。fast原问关联[1]；增强保留规划子问，同原文跨路选中后合并题号。空结果仍有questions，未规划时是原问；wire状态仅matched/no_match，不表示完整可答。增强各路内部partial等状态继续保留audit，不用二值wire给语义准确率计分。
 
 新增9项定向用例先失败，修后test_rag_search/test_part_evidence/test_mcp_contract/test_evidence_selection四文件104 passed/1.05秒。五份接口文件context_api/search_api/search_presets/mcp_policy_access/evidence_selection_api加scope清理关键回归，隔离PG35 passed/42.79秒；显式模拟提供方，不调用真实API。覆盖阈值相等剔除、少于五/空、fast零生成与独立许可、低分损坏仍报错、题号/固定来源、请求快照和清理。原真实评测五表指纹保持，未迁移开发库或重跑全后端。真实宿主/模型质量与新路径延迟未在本轮复测，旧语义fast成绩不可冒充当前无LLM fast结果。
+
+
+## 增强partial恢复、工具命名与空状态更名（2026-12-06）
+
+用户澄清两状态仅适用于fast。增强内部partial从未删除，但3be832c的外层序列化误将它压为matched；本次让enhanced直接保留既有聚合matched/partial，只把内部no_match对外映成no_results。fast依旧只有matched/no_results。JSON字段、原文、questions与question_ids不变；fast matched是粗筛非空，增强matched/partial是模型的全部/部分支持判断，均非程序正确性证明。
+
+MCP唯一工具显式改名NoodleKB_Search，无旧search别名；HTTP /v1/search及内部函数名不变，query/prefix/preset参数不变。调用方须更新工具名/空状态名并刷新工具发现。模型内部no_match及提示不改，未重跑付费模型。
+
+修前定向6失败、2通过（1.17秒），修后增强状态6组合、fast4阈值、空scope和工具发现/参数/旧名拒绝共13项通过（0.90秒）。独立审查PASS，亲核mixed matched/no_match得到partial及旧工具名拒绝2项通过（0.92秒）。八份接口文件选MCP相关节点运行，20 passed、32 deselected（24.23秒）；显式隔离PG与模拟提供方，既有真实评测五表指纹保持。deselected不是通过，没有扩大到全后端、模型实验或真实桌面宿主。
+
+前文历史二值wire和旧search/no_match工具输出仍属于当时版本，不能继续作为当前接口约定；最新以本节及后端说明为准。prefix使用知识库相对目录或单文件范围，不传则本客户端授权索引范围，不增加访问权限或触发建索引。

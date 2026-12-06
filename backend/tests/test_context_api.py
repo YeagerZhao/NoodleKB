@@ -28,7 +28,7 @@ def test_http_mcp_context_is_generation_independent_and_preserves_search(databas
             result = http.json()
             assert result["retrieval"] == expected
             if expansion == "none":
-                mcp = rpc(client, reader, "tools/call", {"name": "search", "arguments": {"query": "conditions", "preset": "enhanced"}}).json()["result"]
+                mcp = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "conditions", "preset": "enhanced"}}).json()["result"]
                 assert mcp.get("isError") is True
                 assert "EVIDENCE_NOT_AUTHORIZED" in json.dumps(mcp)
                 assert "The fixture requires" not in json.dumps(mcp)

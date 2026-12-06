@@ -36,13 +36,13 @@ def test_http_legacy_threshold_and_mcp_preset_specific_filtering(hybrid_service,
     service.answer_client, service.planning_client = PartSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
         "allowed_presets": [preset], "default_preset": preset, "allow_evidence_cloud": True}})
-    result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {"query": "needle"}}).json()["result"]
+    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "needle"}}).json()["result"]
     assert not result.get("isError")
     payload = structured(result)
     assert set(payload) == {"preset", "status", "questions", "results"}
     assert payload["preset"] == preset and payload["questions"] == ["needle"]
     if preset == "fast":
-        assert payload["status"] == "no_match" and payload["results"] == []
+        assert payload["status"] == "no_results" and payload["results"] == []
         assert service.answer_client.calls == service.planning_client.calls == []
     else:
         assert payload["status"] == "matched" and len(payload["results"]) == 1

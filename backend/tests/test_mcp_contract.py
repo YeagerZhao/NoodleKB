@@ -22,11 +22,17 @@ def test_only_search_and_removed_arguments_are_rejected():
     mcp, _ = create_mcp_app(FastAPI())
     tools = asyncio.run(mcp.list_tools())
     schemas = {tool.name: tool.inputSchema for tool in tools}
-    assert set(schemas) == {"search"}
-    assert set(schemas["search"]["properties"]) == {"query", "prefix", "preset"}
+    assert set(schemas) == {"NoodleKB_Search"}
+    assert set(schemas["NoodleKB_Search"]["properties"]) == {"query", "prefix", "preset"}
     assert all(schema["additionalProperties"] is False for schema in schemas.values())
     with pytest.raises(ToolError, match="Extra inputs"):
-        asyncio.run(mcp.call_tool("search", {"query": "x", "allow_query_cloud": True}))
+        asyncio.run(mcp.call_tool("NoodleKB_Search", {"query": "x", "allow_query_cloud": True}))
+
+
+def test_legacy_search_name_is_not_callable():
+    mcp, _ = create_mcp_app(FastAPI())
+    with pytest.raises(ToolError, match="Unknown tool: search"):
+        asyncio.run(mcp.call_tool("search", {"query": "x"}))
 
 
 @pytest.mark.parametrize("position", [{"page": 8}, {"line_start": 10, "line_end": 30}])

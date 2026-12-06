@@ -37,12 +37,13 @@ def _permission(hook, *args):
     return lambda: hook(*args) if hook is not None else True
 
 
-def _wire_result(preset, questions, selected):
+def _wire_result(preset, questions, selected, *, status=None):
     """Question IDs denote result routes, never a guarantee of complete answers."""
     results = [{"text": item["text"], "question_ids": list(item["supports"]),
                 "source_path": item["source_path"], "source_ref": item["source_ref"]}
                for item in selected]
-    return {"preset": preset, "status": "matched" if results else "no_match",
+    state = status if status is not None else ("matched" if results else "no_match")
+    return {"preset": preset, "status": "no_results" if state == "no_match" else state,
             "questions": list(questions), "results": results}
 
 
@@ -164,7 +165,8 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         else:
             selected, selection = select_part_evidence(answer, query, context, routes, counter=counter,
                                                       before_send=service.answer_before_send)
-            result = _wire_result(preset, [part["question"] for part in parts], selected["results"])
+            result = _wire_result(preset, [part["question"] for part in parts], selected["results"],
+                                  status=selected["status"])
         audit["selection"] = selection
         timing["selection_seconds"] = perf_counter() - stage_started
         audit["total_seconds"] = perf_counter()-started

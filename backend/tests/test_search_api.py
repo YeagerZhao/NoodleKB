@@ -64,7 +64,7 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         body = http.json()
         assert body["matches"] and body["matches"][0]["file_id"] == doc["file_id"]
         embeddings, selector = configure_fast_mcp(client, "codex", "other")
-        via_mcp = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔", "prefix": "courses"}}).json()["result"]
+        via_mcp = rpc(client, a, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "软间隔", "prefix": "courses"}}).json()["result"]
         assert not via_mcp.get("isError")
         evidence, = structured(via_mcp)["results"]
         assert set(evidence) == {"text", "question_ids", "source_path", "source_ref"}
@@ -78,11 +78,11 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
         read = client.get(f'/v1/files/{hit["file_id"]}/read', headers=a, params=read_args).json()
         assert hit["text"] in read["text"] and read["view_id"] == hit["view_id"]
         assert client.get("/v1/search", headers=b, params={"query": "软间隔"}).json()["matches"] == []
-        denied = rpc(client, b, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"]
-        assert not denied.get("isError") and structured(denied) == {"preset": "fast", "status": "no_match", "questions": ["软间隔"], "results": []}
+        denied = rpc(client, b, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "软间隔"}}).json()["result"]
+        assert not denied.get("isError") and structured(denied) == {"preset": "fast", "status": "no_results", "questions": ["软间隔"], "results": []}
         grant(client, "codex", doc, allowed=False)
-        revoked = rpc(client, a, "tools/call", {"name": "search", "arguments": {"query": "软间隔"}}).json()["result"]
-        assert not revoked.get("isError") and structured(revoked) == {"preset": "fast", "status": "no_match", "questions": ["软间隔"], "results": []}
+        revoked = rpc(client, a, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "软间隔"}}).json()["result"]
+        assert not revoked.get("isError") and structured(revoked) == {"preset": "fast", "status": "no_results", "questions": ["软间隔"], "results": []}
         assert len(embeddings.calls) == 1 and selector.calls == []
 
 
@@ -90,7 +90,7 @@ def test_search_request_limits_are_consistent(database, roots):
     with TestClient(app_for(database, roots)) as client:
         for params in ({"query": " "}, {"query": "x" * 513}, {"query": "SVM", "top_k": 21}, {"query": "SVM", "prefix": "../"}):
             assert client.get("/v1/search", headers=OWNER, params=params).status_code in (403, 422)
-            result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": params}).json()["result"]
+            result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": params}).json()["result"]
             assert result["isError"] is True
 
 
@@ -127,7 +127,7 @@ def test_http_mcp_evidence_errors_are_explicit_and_do_not_leak(database, roots, 
             monkeypatch.setattr(service, "read_revision", unavailable)
         http = client.get("/v1/search", headers=authorized, params={"query": "SVM", "top_k": 1})
         assert http.status_code == status and http.json()["code"] == code
-        mcp = rpc(client, authorized, "tools/call", {"name": "search", "arguments": {"query": "SVM"}}).json()["result"]
+        mcp = rpc(client, authorized, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "SVM"}}).json()["result"]
         assert mcp.get("isError") is True and code in json.dumps(mcp)
         assert selector.calls == []
         for response in (http.text, json.dumps(mcp)):

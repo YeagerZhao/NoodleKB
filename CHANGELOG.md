@@ -10,6 +10,8 @@
 
 ### Changed
 
+- MCP工具更名NoodleKB_Search，不保留search别名；无结果状态对外改为no_results。纠正前版将增强状态二值化的问题：fast为matched/no_results，enhanced保留matched/partial/no_results。字段、子问关联、检索和内部LLM协议不变；13项定向逻辑、20项相关接口及独立审查通过，无真实云调用。
+
 - MCP fast恢复无生成LLM：原query向量Top5严格按余弦>可信阈值（未设置时0.60）过滤，允许0～5条；只需查询Embedding许可。两档统一preset/status/questions/results，片段改用question_ids，空结果保留问题，matched仅表示非空。增强内部语义筛选与兼容HTTP/SSE保留。旧分数复算显示有召回代价，详细边界见evals；104项逻辑及35项隔离PG相关用例通过。
 
 - 修正3处旧MCP接口测试及同因4参数故障用例，保留HTTP/SSE、权限、固定来源与脱敏断言；三文件最终26项取得通过结果。客户端新增只读parallel_safe能力，未知自定义客户端默认串行，安全内置客户端保留并行；45项相关逻辑用例和独立审查通过。未改RAG配置、模型、数据或当前fast输出契约。

@@ -199,12 +199,12 @@ def test_legacy_search_top6_remains_valid_but_preset_context_and_ask_reject_it(h
     client, service, embeddings, _, translations, reranks = prepared(hybrid_service)
     legacy = {"query": "needle", "mode": "lexical", "top_k": 6}
     assert len(client.get("/v1/search", headers=OWNER, params=legacy).json()["matches"]) == 6
-    result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": legacy}).json()["result"]
+    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": legacy}).json()["result"]
     assert result.get("isError") is True  # MCP no longer accepts legacy mode/top_k.
     for args in ({"query": "needle", "preset": "fast", "top_k": 6},
                  {"query": "needle", "preset": "fast", "mode": "vector"}):
         assert client.get("/v1/search", headers=OWNER, params=args).status_code == 422
-        assert rpc(client, OWNER, "tools/call", {"name": "search", "arguments": args}).json()["result"]["isError"]
+        assert rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": args}).json()["result"]["isError"]
     for name in ("retrieve_context", "ask_knowledge"):
         args = {"query": "needle", "top_k": 6}
         assert client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=args).status_code == 422
@@ -231,7 +231,7 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     service.answer_client, service.planning_client = PartSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
         "allowed_presets": ["fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
-    result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {
+    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": {
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")
     evidence = structured(result)

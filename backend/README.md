@@ -139,13 +139,15 @@ MCP使用Streamable HTTP共连同一后端，地址为 `http://127.0.0.1:8765/mc
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | 统一preset/status/questions/results；片段含text、question_ids、source_path、source_ref |
+| NoodleKB_Search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | 统一preset/status/questions/results；片段含text、question_ids、source_path、source_ref |
+
+prefix是资料根下的相对路径，例如courses/ml限定该目录及子目录，courses/ml/SVM.pdf限定单个文件；不传则搜索当前调用者有权访问且已索引的资料。推荐用/分隔，不填盘符绝对路径；它不增加权限，也不自动扫描或建索引。
 
 ~~~json
 {"preset":"fast","status":"matched","questions":["原问题"],"results":[{"text":"真实原文","question_ids":[1],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
 ~~~
 
-无结果仍返回preset/questions、status=no_match及空results；未执行规划时questions=[原问]。非空统一matched，不表示已完整支持答案。fast是向量分数粗筛，enhanced保留语义筛选；外部Agent结合原文判断。最终不返回supports、内部selected_ids、missing、分数或答案；存储、提供方、权限及格式错误不伪装缺证。
+无结果仍返回preset/questions、status=no_results及空results；未执行规划时questions=[原问]。fast只有matched/no_results，matched仅表示粗筛有返回结果；enhanced保留matched/partial/no_results，分别对应模型判断全部/部分支持及空结果。字段格式统一，状态集合按档位区分；不返回supports、内部selected_ids、missing、分数或答案。故障走错误通道，不伪装缺证。
 
 read_source不再注册MCP；列表留HTTP/Web，精准固定版本读取留内部/受限HTTP和未来LangGraph。source_path是资料根相对路径，宿主自行配置根映射并读取当前文件。source_ref仍为noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown用line_start/line_end；它不是凭证，也不保证宿主自己读到历史版本。
 
@@ -163,7 +165,7 @@ NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast"],"default_
 NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast","enhanced"],"default_preset":"fast","allow_evidence_cloud":true}}
 ~~~
 
-allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false，仅enhanced需要该许可。未知客户端默认fast，仍需全局查询Embedding许可和配置，不因此取得正文外发许可。含local_bm25的旧profile需人工迁移，显式未获准档位不静默换档；MCP状态仅matched/no_match，配置变更重启生效。
+allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false，仅enhanced需要该许可。未知客户端默认fast，仍需全局查询Embedding许可和配置，不因此取得正文外发许可。含local_bm25的旧profile需人工迁移，显式未获准档位不静默换档；MCP fast状态为matched/no_results，enhanced保留matched/partial/no_results；唯一工具名NoodleKB_Search，旧search不保留别名，服务重载后宿主需刷新工具发现。
 
 fast只需查询Embedding许可与兼容向量索引，不需要ANSWER或正文生成许可。enhanced仍需allow_evidence_cloud=true、ANSWER服务及全局生成政策，一次规划用QUERY_TRANSLATION配置与许可，另外需查询Embedding和重排政策；各许可独立，模型不传allow_*，读权不等于任意云外发权。
 
@@ -178,7 +180,7 @@ fast只需查询Embedding许可与兼容向量索引，不需要ANSWER或正文�
 - fast：原query编码一次，向量Top5→核固定来源→严格score大于可信fast_min_score（未设置时MCP默认0.60）→有界补齐/合并→返回0～5段；不补足5条、不调用生成LLM。questions只有原问题，question_ids由代码填[1]。
 - enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；有界组织原文，不设固定全局6000裁剪→按本路命中分配→至多3路并行筛选ID→代码绑定问题编号和去重，最终最多15段；不机械截5而丢掉已选互补证据。
 
-MCP fast的默认0.60按 `score = 1 - cosine_distance` 比较，严格大于，恰等于也剔除。`NOODLE_FAST_MIN_SCORE`可由可信配置覆盖；留空时MCP采用0.60，兼容HTTP仍保留空=off和>=的历史规则，不修改旧评测阈值。原始Top5固定来源错误会明确报错，不因低分被隐去。该初值仅有v4/1024、900/135旧真实语料的权衡证据，换Embedding或资料需重新校准。增强每路LLM的内部partial等判断留audit，wire只按结果有无二值化，题号由代码从supports映为question_ids。
+MCP fast的默认0.60按 `score = 1 - cosine_distance` 比较，严格大于，恰等于也剔除。`NOODLE_FAST_MIN_SCORE`可由可信配置覆盖；留空时MCP采用0.60，兼容HTTP仍保留空=off和>=的历史规则，不修改旧评测阈值。原始Top5固定来源错误会明确报错，不因低分被隐去。该初值仅有v4/1024、900/135旧真实语料的权衡证据，换Embedding或资料需重新校准。增强每路LLM判断留audit，wire透传现有聚合matched/partial，并将内部no_match映成no_results；题号由代码从supports映为question_ids，fast仍只有两状态。
 
 原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中扩展1800参考token，不设固定全局总量裁剪；各次实际筛选消息在发送前检查配置预算。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
 
@@ -188,7 +190,7 @@ MCP fast的默认0.60按 `score = 1 - cosine_distance` 比较，严格大于，�
 
 Embedding、回答（含规划、证据判断和旧ask）、重排、旧查询翻译四个客户端的提供方请求，遇临时网络、超时、限流或HTTP 502/503/504时最多重试一次。短等待有上限，原请求timeout预算限制第二次发送是否启动，返回时已超预算的结果不交付。HTTPX同步IO使用连接、读写等阶段超时，不能保证按总墙钟时间强制中断或固定总等待。每次发送前重新检查外发许可和预算；资料授权仍遵循上述MCP入口快照或HTTP实时检查规则。
 
-鉴权失败、参数错误和坏响应不重试；只有明确的提供方计费码或HTTP 402才提示计费阻断，超时不能称为欠费。公开错误格式为`阶段失败（提供方=安全provider_id；模型=安全model；分类=固定中文原因；HTTP=状态或无；尝试=实际发送次数）`，不透出原始响应。任何入口都不因云失败退回词法或未重排候选，也不把服务故障写成no_match。
+鉴权失败、参数错误和坏响应不重试；只有明确的提供方计费码或HTTP 402才提示计费阻断，超时不能称为欠费。公开错误格式为`阶段失败（提供方=安全provider_id；模型=安全model；分类=固定中文原因；HTTP=状态或无；尝试=实际发送次数）`，不透出原始响应。任何入口都不因云失败退回词法或未重排候选，也不把服务故障写成no_results。
 
 未重试的成功请求保留原usage；重试后成功时整次usage记unknown，不能因只取得第二次用量而把首次未知费用记0。此处是当前行为契约，不代表本轮新增真实模型、质量或耗时验证；历史实测和日期记录保留当时结果。
 
@@ -202,7 +204,7 @@ Embedding、回答（含规划、证据判断和旧ask）、重排、旧查询�
 | --- | --- |
 | POST /v1/index | 本人凭证，JSON为 `{}` 或 `{"prefix":"courses"}`；返回建立、复用、跳过及错误情况 |
 | GET /v1/search | 独立客户端或本人凭证；query必填，prefix/kind可选，top_k为1～20，query最多512字符；kind仅MARKDOWN/PDF |
-| MCP search | 仅query/prefix/preset，交付status/results，见第7节；内部精准读取不注册MCP |
+| MCP NoodleKB_Search | 仅query/prefix/preset，交付status/results，见第7节；内部精准读取不注册MCP |
 
 HTTP 收到命中后，将 read_args 传给 HTTP 读取接口即可核对来源；MCP交付固定source_ref，外部宿主用自己的文件工具打开当前原件；内部/HTTP保留历史回读。指定修订和视图不能省略成当前版本。位置规则见下方“固定引用的位置规则”。默认搜索排除旧索引、撤回及观测失败资料；当前版本待索引时先建索引，旧版仍可显式历史回读。
 
@@ -230,7 +232,7 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 
 ## G2 第五轮：快速与增强档
 
-两个预设已在第五轮接入 HTTP/MCP 和共享证据服务，以下为该轮历史工程结果；当前单search契约见第7节。独立测试库迁移到0006后，导入24份资料的1779条既有缓存向量，核对3份课程PDF第2页固定回读；未重新发送文档做向量化。3对真实快/增强查询成功，真实Codex宿主（codex-cli 0.173.0-alpha.4.1）通过app-server完成14次工具调用：list一次、两档search各一次、10条固定引用read、一次无权读取拒绝，宿主模型对话轮次为0。该轮没有真实回答生成或MinerU调用。冻结输入回放、费用与尚未人工复核的质量边界见 [评测说明](../evals/README.md)。
+两个预设已在第五轮接入 HTTP/MCP 和共享证据服务，以下为该轮历史工程结果；当前单工具NoodleKB_Search契约见第7节。独立测试库迁移到0006后，导入24份资料的1779条既有缓存向量，核对3份课程PDF第2页固定回读；未重新发送文档做向量化。3对真实快/增强查询成功，真实Codex宿主（codex-cli 0.173.0-alpha.4.1）通过app-server完成14次工具调用：list一次、两档search各一次、10条固定引用read、一次无权读取拒绝，宿主模型对话轮次为0。该轮没有真实回答生成或MinerU调用。冻结输入回放、费用与尚未人工复核的质量边界见 [评测说明](../evals/README.md)。
 
 | 调用档位 | 固定执行路径 |
 | --- | --- |
@@ -283,7 +285,7 @@ HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`to
 | 同步和解析 | 沿用 Markdown/PDF 接口，先得到固定修订与解析视图 |
 | 建切片和词法索引 | 本人向 `POST /v1/index` 传 `{}` 或 `{"prefix":"courses"}` |
 | 建文档向量 | 本人向 `POST /v1/index/embeddings` 传 `{"prefix":"courses","allow_cloud":true}`；也可省略 prefix 处理全部符合条件的资料 |
-| 搜索并核对 | HTTP search 命中的 read_args 传给 HTTP 读取接口；MCP search返回固定source_ref与相对路径，宿主可自行打开当前原件 |
+| 搜索并核对 | HTTP search 命中的 read_args 传给 HTTP 读取接口；MCP NoodleKB_Search返回固定source_ref与相对路径，宿主可自行打开当前原件 |
 
 向量构建在网络返回后复核修订、解析视图、目录和完整切片集合，按一份文件完整发布。正文、解析或切片配置变化后，旧向量不再算当前索引；只移动文件、不改内容时可复用。中途失败不会把半份结果标成完成。开发库升级前先备份，迁移不等于重新解析或自动向量化用户资料。
 
@@ -380,14 +382,14 @@ NOODLE_ENHANCED_MIN_SCORE=
 
 ## 本轮证据服务验证与后续衔接
 
-单search、原文补齐、Query规划和证据选择在同一轮实现和验证。固定Top5比较补齐前后，固定上下文比较未筛与一次LLM选择，再冻结选择方法比较原query与规划；每项单独记录输入指纹、事实覆盖、误收/误拒、引用、延迟和费用。不额外生成答案，也不缺证补搜。
+单工具NoodleKB_Search、原文补齐、Query规划和证据选择在同一轮实现和验证。固定Top5比较补齐前后，固定上下文比较未筛与一次LLM选择，再冻结选择方法比较原query与规划；每项单独记录输入指纹、事实覆盖、误收/误拒、引用、延迟和费用。不额外生成答案，也不缺证补搜。
 
 真实模型调用沿已授权资料及已配服务，费用记录可保留；用户已取消实验预算硬限，只在明确欠费或余额不足时提醒。新题和参考事实由Agent据真实来源构建，明确未经人工金标审核；私人文本和逐题输出不入仓。实测状态见[评测说明](../evals/README.md)。G3再接统一Web和LangGraph，当前不提前实施。
 
 
 ## 检索计时与执行方式
 
-单search在服务内部记录入口资料准备、规划、检索、原文组织、证据选择及清理耗时，MCP输出仍只有status/results。完整调用包括授权和范围准备，不能提前构造scope后省掉这部分等待。增强检索顶层只记retrieval_seconds墙钟时间，可与其他互不重叠的阶段相加；Embedding/BM25重叠区间的embedding_lexical_wall_seconds及各项work留在detail。work是子任务各自耗时，不能再与wall相加当作用户等待。
+单工具NoodleKB_Search在服务内部记录入口资料准备、规划、检索、原文组织、证据选择及清理耗时，MCP输出仍只有status/results。完整调用包括授权和范围准备，不能提前构造scope后省掉这部分等待。增强检索顶层只记retrieval_seconds墙钟时间，可与其他互不重叠的阶段相加；Embedding/BM25重叠区间的embedding_lexical_wall_seconds及各项work留在detail。work是子任务各自耗时，不能再与wall相加当作用户等待。
 
 ### 启动、连接复用与关闭
 

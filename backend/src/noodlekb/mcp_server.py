@@ -44,8 +44,10 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         Both return preset, status, questions and results. Each result contains
         text, one-based question_ids, source_path and source_ref. Fast uses the
         original question; enhanced retains its planned questions even when empty.
-        matched only means this preset returned results; it does not establish a
-        complete answer. no_match means no returned result, never global absence.
+        Fast status is matched or no_results for candidate presence. Enhanced
+        retains the evidence selector's matched, partial or no_results coverage
+        judgment; no_results means no returned evidence, never global absence.
+        Question IDs retain each result's route; judgments are not a proof.
         Missing required cloud configuration or permission is an error, never a
         fallback. Fast requires query-embedding permission; enhanced additionally
         requires planning, rerank and evidence-body permission. Cloud permissions
@@ -58,7 +60,7 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
     # rather than silently treating an old/cloud-enabled call as a local search.
     tools = []
     for fn, annotation in ((search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)),):
-        tool = Tool.from_function(fn, annotations=annotation)
+        tool = Tool.from_function(fn, name="NoodleKB_Search", annotations=annotation)
         tool.fn_metadata.arg_model.model_config = tool.fn_metadata.arg_model.model_config | {"extra": "forbid"}
         tool.fn_metadata.arg_model.model_rebuild(force=True)
         tool.parameters = tool.fn_metadata.arg_model.model_json_schema(by_alias=True)

@@ -37,7 +37,7 @@
 ~~~mermaid
 flowchart TB
     WEB["Web平台"] <--> AGENT["内置LangGraph：自己的会话与任务循环"]
-    HOST["外部桌面Agent：自己的会话与任务循环"] <--> MCP["MCP：仅search"]
+    HOST["外部桌面Agent：自己的会话与任务循环"] <--> MCP["MCP：仅NoodleKB_Search"]
     AGENT --> KNOW["共享知识证据服务：规划、召回、原文组织、证据判断"]
     MCP --> KNOW
     KNOW --> PG["PostgreSQL：身份、索引、授权及版本"]
@@ -63,7 +63,7 @@ MCP采用共连同一daemon的Streamable HTTP；必要薄代理只转发，不�
 
 ## 3. 用户资料、内部原子与主流程
 
-G2第五轮已完成两档检索接入及当时的HTTP/MCP工程验收，保留历史质量缺口。本轮另实现单search、原文补齐、Query规划与证据选择，并按已授权范围做真实对照。固定引用仍使用file_id、revision_id、view_id和locator，不携带凭证。MCP读取受入口捕获的范围约束；既有HTTP读取仍按当前授权核对，二者不混称。
+G2第五轮已完成两档检索接入及当时的HTTP/MCP工程验收，保留历史质量缺口。本轮另实现单工具NoodleKB_Search、原文补齐、Query规划与证据选择，并按已授权范围做真实对照。固定引用仍使用file_id、revision_id、view_id和locator，不携带凭证。MCP读取受入口捕获的范围约束；既有HTTP读取仍按当前授权核对，二者不混称。
 
 G3先完成笔记保存与安全写回，再实现可独立运行的笔记生成工作流：固定原文范围 → 内部知识点原子 → 章节Markdown → 保存与索引。前期用OWNER受限HTTP接口或最小开发脚本提交任务、查看进度、续接、取消及确认风险操作，不先制作前端或另做CLI产品。工作流通过后，再制作统一React/TypeScript/Vite工作台，接入真实笔记、资料/任务、两档搜索、原文对照和编辑；此时实测PDF字节加载/Range、固定版本跳转、浏览器授权与缓存，再确定Web路由。之后接入LangGraph个人Agent及自主整理。G3结束时关闭外部宿主，仍能完成工作台主流程。G4再做轻量图谱、宿主打开Web阅读链接、三宿主完整接入及安装发布验收。
 
@@ -84,18 +84,18 @@ G3先完成笔记保存与安全写回，再实现可独立运行的笔记生成
 2. 按整理任务预定范围读取文件名、类型、标题及配置允许的摘要/正文；依据仍不足时说明原因或澄清，不因缺口追加读取。普通 Markdown 没有 Frontmatter 合法，不因此报错。
 3. 整理运行加载受信 Skill、目录用途和命名规则，输出源身份、目标位置/名称、动作及依据摘要。
 4. 领域服务校验当前源版本、源/目标范围、同卷、不覆盖和政策。保持原可见性或符合已公开资料规则的低风险新增可预授权执行；从 Inbox PRIVATE 转为 SHARED 时，提案必须明确目标位置和共享范围，由 OWNER 一次确认。不能因模型分类、重命名或目标目录叫 shared 就自动降密。
-5. 解析和索引独立完成。新资料可以先归位再索引；等待分类时也可在原位索引，成功解析后供 OWNER 的问答检索并显示待整理。尚未确认共享时，外部MCP search不得取得该私密池证据；HTTP列表与读取也按授权拒绝。
+5. 解析和索引独立完成。新资料可以先归位再索引；等待分类时也可在原位索引，成功解析后供 OWNER 的问答检索并显示待整理。尚未确认共享时，外部MCP NoodleKB_Search不得取得该私密池证据；HTTP列表与读取也按授权拒绝。
 6. 解析缓存键由内容哈希、解析器版本和配置构成；不根据文件名猜缓存兼容。移动通常只更新位置；进入 Embedding 的正文或标题上下文变化时，只重建受影响索引。
 
 “全部资料”相对于调用者授权计算：OWNER 可检索已成功索引的 Inbox 原件、原件区和笔记区；默认外部 MCP 仅查询已确认 SHARED 且位于自身授权范围内的资料。OWNER 可另行显式授予特定 PRIVATE 范围，不能把“投递过文件”当作这种授权。内部配置、候选草稿、解析缓存、历史快照不会作为普通新资料重复召回。未支持/解析失败/需 OCR 的文件保留明确状态。
 
 目录归位和公开共享放在同一份具体提案或批次预览中，OWNER 确认位置与共享对象/范围一次即可，不为同一项操作增加第二次重复确认。变更目标或共享范围后才需要新的确认。该确认列明资料及受影响的来源笔记；无源独立记录、私人批注和内部原子不因此公开。
 
-### 3.3 单search的Query规划、原文组织与证据选择
+### 3.3 单工具NoodleKB_Search的Query规划、原文组织与证据选择
 
 ~~~mermaid
 flowchart TD
-    A["search：query、可选prefix/preset"] --> S["入口冻结授权资料、修订和视图"]
+    A["NoodleKB_Search：query、可选prefix/preset"] --> S["入口冻结授权资料、修订和视图"]
     S --> P{"档位"}
     P -->|fast| F["原query Embedding → 精确余弦Top5"]
     F --> T["核固定来源；严格score > 阈值，默认0.60"]
@@ -121,9 +121,9 @@ flowchart TD
 
 **计数口径。** 原6000计的是含内部引用定位的渲染文本，既不是实际API消息长度，也不是模型硬窗口；现已取消该固定总限，上下文策略更新为v3。每次发送按真实消息内容、128参考token余量和输出预留检查配置预算；超限在发送前报错，不自动截片、不返回no_match。计数器不是提供方精确tokenizer。Q1/Q2保持各自检索和筛选，同一片段可被两路独立命中并在筛选后合并题号，不新增跨路共享池。
 
-**证据判断。** fast没有后置LLM，只用严格余弦阈值粗筛；enhanced每路模型共同阅读本路候选，返回status/selected_ids，允许多段互补。程序映射真实正文/出处并绑定子问题号，模型不抄写原文或分配题号。内部matched/partial/no_match留审计；wire状态只表示是否有返回片段，不证明全库可答。服务或存储故障明确报错，不伪装空结果。
+**证据判断。** fast没有后置LLM，仅按严格余弦阈值粗筛；enhanced每路模型读取本路候选，内部返回status/selected_ids，允许多段互补。程序映射真实正文/出处并绑定子问题号。增强对外保留原有聚合matched/partial，将内部no_match映成no_results；fast仅matched/no_results。模型状态是对本次候选的判断，不证明全库可答，故障明确报错。
 
-**返回范围。** 两档统一preset、status、questions、results；每段text、question_ids、source_path、source_ref。fast仅原问题，代码填[1]表示候选关联；enhanced保留全部子问及真正筛选通过的题号，同片合并[1,2]。空结果也保留preset/questions，未规划时questions=[原问]。status仅matched/no_match；不返回supports、内部选择ID、missing、coverage、分数或长答案。当前文件用source_path打开，历史身份由source_ref固定。
+**返回范围。** 两档统一preset、status、questions、results；每段text、question_ids、source_path、source_ref。fast仅原问，代码填[1]表示候选关联；enhanced保留所有子问及筛选后题号，同片合并[1,2]。空结果仍保留preset/questions，未规划时questions=[原问]。fast状态matched/no_results，增强matched/partial/no_results；不返回supports、内部ID、missing、coverage、分数或长答案。
 
 **采用依据。** 借鉴[LlamaIndex查询分层](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/retriever_query_engine.py)及[结构化Refine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/response_synthesizers/refine.py)允许材料不足的思路，但不引入其运行时或逐批布尔丢弃逻辑。输出借鉴[Dify空结果数组](https://docs.dify.ai/en/self-host/use-dify/knowledge/external-knowledge-api)的简洁形式，自行补充状态和支持事项。原文补齐、证据筛选和规划分别做对照；结果见[评测说明](../../evals/README.md)，不凭LLM自报状态证明有效。
 
@@ -260,13 +260,13 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 
 | 工具 | 输入 | 成功输出 |
 | --- | --- | --- |
-| search | query必填，1～512字符；prefix可缩小目录；preset可选fast/enhanced | fast维持原格式；enhanced有支持时另有questions、supports为整数题号 |
+| NoodleKB_Search | query必填，1～512字符；prefix限定相对目录/文件；preset可选fast/enhanced | 统一preset/status/questions/results；fast两状态，增强保留partial；片段含question_ids与固定出处 |
 
 ~~~json
-{"status":"partial","results":[{"text":"实际原文","supports":["获得支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
+{"preset":"enhanced","status":"partial","questions":["子问一","子问二"],"results":[{"text":"实际原文","question_ids":[1],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
 ~~~
 
-无支持为 `{"status":"no_match","results":[]}`。matched表示模型判断全部所问事项有支持，partial表示部分；不再提供retrieved状态。没有missing/coverage，也不返回额外答案；增强档的supports只指向固定questions编号。普通错误通过MCP错误通道，不混成no_match；详细过程留内部诊断。
+没有选中片段时统一为no_results，results=[]，仍保留preset/questions；fast有粗筛结果为matched。增强保留matched/partial/no_results，即模型判断全部/部分支持/无选中片段；partial不能在出口合并成matched。内部no_match协议保留，出口改名；错误走MCP错误通道。旧search不作为别名注册，内部函数和HTTP路径不改名。
 
 source_path为获授权资料根相对路径，绝不返回任意绝对路径。source_ref形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown用line_start/line_end，身份均为UUID；引用定位不是凭证。宿主自行配置资料根映射并用自己的读取能力打开当前文件，路径变化或复用不能改变固定引用；没有映射也可使用返回正文，不能承诺能打开历史原件。
 
@@ -304,7 +304,7 @@ Web/内部按第3.5节查看获授权的知识点与任务元数据；正文解�
 
 Web 内部路由承接整理/笔记运行、追加约束、提案审批、工具调用结果展示、目录列表、知识点浏览和图谱查询。Web 内置任务按运行 ID 保存任务目标、已确认的资料或笔记、源修订和证据位置、笔记基础修订、目标小节、用户约束及待确认提案。「刚才那篇第二节」能唯一定位时继续原任务；有多个候选或证据不足以确定指代时，先追问并停在确认目标之前。局部改写先生成候选，页面按基础修订展示 Diff；风险改写等待确认，普通操作校验后执行。审批和取消由 OWNER 会话操作。Web 可按任务 ID 读取归属本人的进度。MCP 长操作只交付对应的业务回执。
 
-后续写入与业务回执结构携带 request_id、status、data/error；MCP search使用上面的精简格式。错误至少区分 PATH_OUT_OF_SCOPE、TARGET_EXISTS、REVISION_CONFLICT、PERMISSION_DENIED、IDEMPOTENCY_CONFLICT、CROSS_VOLUME_UNSUPPORTED、PARSE_FAILED、NEEDS_OCR、INDEX_NOT_READY。真正名称在实现时冻结，前端不能解析堆栈猜错误。
+后续写入与业务回执结构携带 request_id、status、data/error；MCP NoodleKB_Search使用上面的精简格式。错误至少区分 PATH_OUT_OF_SCOPE、TARGET_EXISTS、REVISION_CONFLICT、PERMISSION_DENIED、IDEMPOTENCY_CONFLICT、CROSS_VOLUME_UNSUPPORTED、PARSE_FAILED、NEEDS_OCR、INDEX_NOT_READY。真正名称在实现时冻结，前端不能解析堆栈猜错误。
 
 引用结果保存稳定锚点引用，或等价的 view_id + 定位；服务能够唯一还原产生该定位的解析视图及源修订，不要求客户端重复填写全部字段。原件字节回读只需源修订；解析文本、小节及坐标要固定实际视图。重解析不改写旧锚点，仍被引用的旧快照和解析产物保留。
 

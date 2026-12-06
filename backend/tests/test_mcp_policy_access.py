@@ -27,7 +27,7 @@ def profile(client, name="reader", default="fast", evidence=True):
 
 
 def call(client, headers, **kwargs):
-    return rpc(client, headers, "tools/call", {"name": "search", "arguments": {"query": "needle", **kwargs}}).json()["result"]
+    return rpc(client, headers, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "needle", **kwargs}}).json()["result"]
 
 
 def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_service):
@@ -54,7 +54,7 @@ def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_servic
     assert parse_source_ref(evidence["source_ref"])["file_id"] == doc["file_id"]
     profile(client, name="other")  # Cloud consent does not grant any source documents.
     other = call(client, b)
-    assert not other.get("isError") and structured(other) == {"preset": "fast", "status": "no_match", "questions": ["needle"], "results": []}
+    assert not other.get("isError") and structured(other) == {"preset": "fast", "status": "no_results", "questions": ["needle"], "results": []}
     identity = parse_source_ref(evidence["source_ref"])
     denied = client.get(f'/v1/files/{identity["file_id"]}/read', headers=b,
         params={k: v for k, v in identity.items() if k != "file_id"})
@@ -93,7 +93,7 @@ def test_revocation_after_scope_capture_affects_next_request(hybrid_service):
     assert not first.get("isError") and structured(first)["results"]
     count = len(embeddings.calls)
     second = call(client, a)
-    assert not second.get("isError") and structured(second) == {"preset": "fast", "status": "no_match", "questions": ["needle"], "results": []}
+    assert not second.get("isError") and structured(second) == {"preset": "fast", "status": "no_results", "questions": ["needle"], "results": []}
     assert len(embeddings.calls) == count and service.answer_client.calls == []
 
 

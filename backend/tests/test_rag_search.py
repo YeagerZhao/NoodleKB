@@ -164,7 +164,7 @@ def test_empty_scope_total_includes_cleanup_without_cloud_calls(monkeypatch):
     service.embedding_client = service.answer_client = object()
     service.allow_query_cloud = service.allow_generation_cloud = True
     result, audit = rag_search.search_knowledge(service, "absent?", preset="fast", allow_evidence_cloud=True)
-    assert result == {"preset": "fast", "status": "no_match", "questions": ["absent?"], "results": []}
+    assert result == {"preset": "fast", "status": "no_results", "questions": ["absent?"], "results": []}
     assert audit["total_seconds"] == audit["timing"]["cleanup_seconds"] == 2.0
 
 
@@ -212,7 +212,7 @@ def test_fast_strict_score_top5_without_generation_or_body_permission(scores, ex
     service, scope, calls = fast_fixture(scores)
     result, audit = search_knowledge(service, "original question", scope=scope)
     assert result["preset"] == "fast" and result["questions"] == ["original question"]
-    assert result["status"] == ("matched" if expected else "no_match")
+    assert result["status"] == ("matched" if expected else "no_results")
     assert len(result["results"]) == expected and calls == [(["original question"],"query")]
     assert audit["score_filter"]["threshold"] == .60 and audit["score_filter"]["comparison"] == ">"
     assert audit["selection"]["usage"] == "not_requested"
@@ -239,10 +239,15 @@ def test_fast_low_score_cannot_hide_corrupt_fixed_source():
         search_knowledge(service,"q",scope=scope)
 
 
-@pytest.mark.parametrize("statuses, expected_ids", [
-    (("matched","matched"),[1,2]), (("matched","no_match"),[1]), (("no_match","no_match"),[]),
+@pytest.mark.parametrize("statuses, expected_ids, expected_status", [
+    (("matched","matched"),[1,2],"matched"),
+    (("partial","matched"),[1,2],"partial"),
+    (("matched","no_match"),[1],"partial"),
+    (("partial","no_match"),[1],"partial"),
+    (("no_match","matched"),[2],"partial"),
+    (("no_match","no_match"),[],"no_results"),
 ])
-def test_enhanced_wire_keeps_questions_and_shared_source_but_internal_partial(monkeypatch,statuses,expected_ids):
+def test_enhanced_wire_keeps_questions_and_shared_source_but_internal_partial(monkeypatch,statuses,expected_ids,expected_status):
     from noodlekb import rag_search
     from test_part_evidence import Choices, choice
     service, scope, _ = fast_fixture([.9])
@@ -258,7 +263,7 @@ def test_enhanced_wire_keeps_questions_and_shared_source_but_internal_partial(mo
     monkeypatch.setattr(rag_search,"retrieve_parts",lambda *args:( [hit],routes,{"retrieval_wall_seconds":0.0}))
     result,audit = rag_search.search_knowledge(service,"Q1 and Q2",preset="enhanced",scope=scope,allow_evidence_cloud=True)
     assert result["preset"] == "enhanced" and result["questions"] == ["Q1","Q2"]
-    assert result["status"] == ("matched" if expected_ids else "no_match")
+    assert result["status"] == expected_status
     assert len(result["results"]) == bool(expected_ids)
     if expected_ids:
         assert result["results"][0]["question_ids"] == expected_ids

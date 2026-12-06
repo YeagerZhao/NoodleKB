@@ -45,7 +45,7 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
             assert http.status_code == 200 and http.headers["cache-control"] == "no-store"
             body = http.json()
             mcp_response = rpc(client, reader, "tools/call", {
-                "name": "search", "arguments": arguments,
+                "name": "NoodleKB_Search", "arguments": arguments,
             })
             assert mcp_response.status_code == 200
             mcp = mcp_response.json()["result"]
@@ -84,7 +84,7 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
                 assert refused.status_code == 403
                 assert refused.json()["code"] == "EMBEDDING_NOT_AUTHORIZED"
                 mcp = rpc(client, reader, "tools/call", {
-                    "name": "search", "arguments": arguments,
+                    "name": "NoodleKB_Search", "arguments": arguments,
                 }).json()["result"]
                 assert mcp.get("isError") is True
                 assert "Unexpected keyword" in str(mcp) or "Extra inputs" in str(mcp)
