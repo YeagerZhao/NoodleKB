@@ -68,6 +68,7 @@ GitHub Actions当前只运行文档检查，后端测试尚未接入远端CI；�
 整理和索引独立，Inbox可选。一份原文可形成多篇章节Markdown笔记，原子单元保存在内部。G3先完成笔记保存与生成工作流，再做Web阅读、搜索和编辑工作台，随后接入LangGraph个人Agent与自主整理；G4补来源/主题/双链导航图、跨宿主复用和发布。图谱不做GraphRAG，问答不做缺证后的自主追加检索。
 
 - [MVP需求、架构、路线与决策](docs/blueprint/README.md)
+- [技术选型与验证记录](docs/TECHNICAL-SELECTION.md)（G0–G2 的对照数据、最终选择与后续更新）
 - [后端配置、接口与MCP](backend/README.md)、[评测结果与限制](evals/README.md)
 - [贡献指南](CONTRIBUTING.md)、[开源与发布方案](docs/OPEN_SOURCE_AND_RELEASE.md)
 - [变更记录](CHANGELOG.md)、[安全说明](SECURITY.md)、[第三方来源](THIRD_PARTY_NOTICES.md)

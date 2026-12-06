@@ -4,6 +4,8 @@
 
 产品范围以 [01 需求](./01-requirements-specification.md) 为准；字段与协议见 [02 架构](./02-opensource-benchmark-and-architecture.md)，验证安排见 [03 路线](./03-refactor-keep-drop-and-roadmap.md)。出现新证据时修改对应决策，不为追求技术名词继续扩大首版。
 
+各阶段最终采用的方案、同条件对照数据与验收边界集中在[技术选型与验证记录](../TECHNICAL-SELECTION.md)。下文保留设计过程；ADR-06 记载第五轮历史配置，现行 MCP 双档契约见 ADR-07、ADR-11。
+
 ## ADR-01：受管文件夹与可选 Inbox
 
 **选择：** 用户指定根目录和分区用途，已有目录直接扫描；默认名 00_inbox/ 的 Inbox 只是可选投递缓冲。它默认 PRIVATE，OWNER 可见可检索，外部 MCP 默认不可访问。整理和索引是两类独立任务。
