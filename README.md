@@ -64,7 +64,7 @@ GitHub Actions当前只运行文档检查，后端测试尚未接入远端CI；�
 
 ## 产品路线与文档
 
-整理和索引独立，Inbox可选。一份原文可形成多篇章节Markdown笔记，原子单元保存在内部。G3先做统一Web的阅读、搜索、引用，再接入LangGraph、笔记与整理；G4补来源/主题/双链导航图、跨宿主复用和发布。图谱不做GraphRAG，问答不做缺证后的自主追加检索。
+整理和索引独立，Inbox可选。一份原文可形成多篇章节Markdown笔记，原子单元保存在内部。G3先完成笔记保存与生成工作流，再做Web阅读、搜索和编辑工作台，随后接入LangGraph个人Agent与自主整理；G4补来源/主题/双链导航图、跨宿主复用和发布。图谱不做GraphRAG，问答不做缺证后的自主追加检索。
 
 - [MVP需求、架构、路线与决策](docs/blueprint/README.md)
 - [后端配置、接口与MCP](backend/README.md)、[评测结果与限制](evals/README.md)

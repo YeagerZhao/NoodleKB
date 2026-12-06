@@ -13,6 +13,8 @@
 
 ## 当前边界
 
+- G3按笔记保存基础 → 笔记生成工作流 → Web工作台 → LangGraph个人Agent → 自主整理推进。先通过OWNER受限接口或最小开发脚本验工作流，再接前端；不把固定生成流程当作Agent自主能力，不提前扩充MCP工具。
+
 - G1 资料身份/修订/解析/同步和 G2 BM25、向量、RRF、重排及兼容 HTTP 问答已交付。Web、内置 LangGraph、笔记生成和图谱仍待 G3/G4，不把后端可用写成完整 MVP。
 - MCP 当前契约仅 search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
 - MCP 成功返回 status/results；每项只有 text、supports、source_path、source_ref。不输出 coverage、missing、分数、原始候选或额外答案。模型只选内部编号，程序从真实输入映射原文与引用。
