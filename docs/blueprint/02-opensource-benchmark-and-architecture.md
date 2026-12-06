@@ -51,7 +51,7 @@ flowchart TB
     HOST -. "用户打开阅读界面" .-> WEB
 ~~~
 
-知识服务内部允许一次Query规划和一次证据判断，但只返回被选中原文，不生成完整答案。外部Agent和未来内置LangGraph根据同一证据组织回答，避免内层生成答案后外层再例行重写。内部精准read保留供已知位置与历史阅读，不注册为外部通用文件读取工具。Web与LangGraph仍待G3，不把本轮后端当成完整Agent产品。
+fast维持一次全局证据判断；enhanced复用一次Query规划，再对每个子问自己的候选并行判断，最多3路。模型只返回证据编号，代码绑定题号和去重；只返回原文，不生成完整答案。外部Agent和未来内置LangGraph根据同一证据组织回答，避免内层生成答案后外层再例行重写。内部精准read保留供已知位置与历史阅读，不注册为外部通用文件读取工具。Web与LangGraph仍待G3，不把本轮后端当成完整Agent产品。
 
 性能执行保留相同召回公式：入口在PG内建立仅本请求可用的向量临时快照，提交后不持活动事务等待模型，结束finally清理；后续排名只传查询向量。fast跳过词法准备；enhanced许可检查后由网络worker合批向量化≤6条表达，主线程同时逐问BM25，随后主线程查V20/RRF20，再做既有最多3路重排并按子问序合并。失败先等待worker结束再释放scope。需要数据库TEMP权限，每请求占一个连接，不改正式索引或授予范围。
 
@@ -107,8 +107,8 @@ flowchart TD
     RR --> U["按子问轮转汇合、身份去重：最多15"]
     F --> C["有界补齐命中结构段、合并重叠、预算后原文"]
     U --> C
-    C --> J["一次LLM联合判断：支持事项与所选证据，0～5段"]
-    J --> O["status/results：原文、supports、相对路径、固定引用"]
+    C --> J["fast：原一次判断；enhanced：按本路命中分派，最多3路筛选ID"]
+    J --> O["代码合并：fast保持原格式；enhanced questions＋题号supports，最多15段"]
 ~~~
 
 产品仅fast/enhanced，未配置客户端默认fast，但allow_evidence_cloud仍为false；条件不足时返回许可或配置错误，不自动开启云。fast也有一次后置正文模型调用，不能沿用旧纯向量延迟宣称新全链路速度。BM25保留在增强内部，HTTP mode=lexical仅作底层诊断/评测入口，不作为第三产品档位。
@@ -117,9 +117,11 @@ flowchart TD
 
 **原文组织。** 复用qa_context/neighbor_context及MinerU结构位置：小chunk定位后补齐命中所在Markdown结构段或PDF块；同一固定修订/视图内，Markdown不跨标题、PDF不跨页。按真实原文位置合并重叠，单命中1800、总6000参考token；保留预算内原始独立命中，再增加补齐内容，超长单元有界处理。不是全文父章节读取，也不新增父子数据库。计数器是参考，提供方账单另记。
 
-**证据判断。** 模型同时阅读预算内候选，允许多个片段共同支持一个事项；不要求每片独自回答全题。返回选中的内部编号与简短supports，程序映射真实输入正文和固定引用，不让模型重新抄写原文、路径和页码，不另设二次审查模型。matched/partial/no_match是对本次候选的语义判断，不是已证明全库是否有答案。格式错误、存储损坏、必要提供方失败按工具错误处理，不伪装空结果。
+**计数口径。** 现6000是内部rendered上下文参考计数，含引用定位，不等于API原文token或模型硬窗口；每次发送还按实际消息检查输入预算。这个历史保护值未经最佳值证明，本轮不另调参。
 
-**返回范围。** 外部只给status/results；无支持直接no_match和空results，不返回coverage、missing、跨数组索引、分数、审计轨迹或长答案。source_path帮助宿主定位当前文件；历史身份仍由source_ref确定。原始候选、子问归属、阶段指纹、预算及费用留内部评测。
+**证据判断。** 模型同时阅读预算内候选，允许多个片段共同支持一个事项；不要求每片独自回答全题。fast返回编号与文字supports；enhanced各子问只返回状态和本路证据编号，由程序绑定题号并合并，程序映射真实输入正文和固定引用，不让模型重新抄写原文、路径和页码，不另设二次审查模型。matched/partial/no_match是对本次候选的语义判断，不是已证明全库是否有答案。格式错误、存储损坏、必要提供方失败按工具错误处理，不伪装空结果。
+
+**返回范围。** fast维持status/results和文字supports；enhanced有支持时增加questions，supports为从1开始的固定问题编号；无支持仍直接no_match和空results。不返回coverage、missing、分数、审计轨迹或长答案。source_path帮助宿主定位当前文件；历史身份仍由source_ref确定。原始候选、阶段指纹、预算及费用留内部评测；增强档的题号归属是正式结果的一部分。
 
 **采用依据。** 借鉴[LlamaIndex查询分层](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/query_engine/retriever_query_engine.py)及[结构化Refine](https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/response_synthesizers/refine.py)允许材料不足的思路，但不引入其运行时或逐批布尔丢弃逻辑。输出借鉴[Dify空结果数组](https://docs.dify.ai/en/self-host/use-dify/knowledge/external-knowledge-api)的简洁形式，自行补充状态和支持事项。原文补齐、证据筛选和规划分别做对照；结果见[评测说明](../../evals/README.md)，不凭LLM自报状态证明有效。
 
@@ -256,13 +258,13 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 
 | 工具 | 输入 | 成功输出 |
 | --- | --- | --- |
-| search | query必填，1～512字符；prefix可缩小目录；preset可选fast/enhanced | status/results，每项仅text/supports/source_path/source_ref |
+| search | query必填，1～512字符；prefix可缩小目录；preset可选fast/enhanced | fast维持原格式；enhanced有支持时另有questions、supports为整数题号 |
 
 ~~~json
 {"status":"partial","results":[{"text":"实际原文","supports":["获得支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
 ~~~
 
-无支持为 `{"status":"no_match","results":[]}`。matched表示模型判断全部所问事项有支持，partial表示部分；不再提供retrieved状态。没有missing/coverage或evidence跨数组索引，也不返回额外答案。普通错误通过MCP错误通道，不混成no_match；详细过程留内部诊断。
+无支持为 `{"status":"no_match","results":[]}`。matched表示模型判断全部所问事项有支持，partial表示部分；不再提供retrieved状态。没有missing/coverage，也不返回额外答案；增强档的supports只指向固定questions编号。普通错误通过MCP错误通道，不混成no_match；详细过程留内部诊断。
 
 source_path为获授权资料根相对路径，绝不返回任意绝对路径。source_ref形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown用line_start/line_end，身份均为UUID；引用定位不是凭证。宿主自行配置资料根映射并用自己的读取能力打开当前文件，路径变化或复用不能改变固定引用；没有映射也可使用返回正文，不能承诺能打开历史原件。
 

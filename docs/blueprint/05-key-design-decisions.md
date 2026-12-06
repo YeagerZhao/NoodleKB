@@ -84,11 +84,11 @@
 
 ## ADR-07：MCP内部规划和筛选，调用方组织答案
 
-**选择（2026-12-06）：** 单search内部允许一次Query规划和一次证据判断，不生成额外答案。fast原query向量Top5；enhanced一次规划≤3子问及双语，逐问L20/V20、2:3 RRF k10前20、重排取5，轮转合并最多15；统一有界补齐与6000参考token预算后，一次模型选择0～5段原文及supports。外部与内置Agent各自组织最终回复，精准read留内部。
+**选择（2026-12-06）：** 单search的fast保持原一次判断；enhanced复用一次Query规划，按子问最多3路并行筛选，不生成额外答案。fast原query向量Top5；enhanced一次规划≤3子问及双语，逐问L20/V20、2:3 RRF k10前20、重排取5，轮转合并最多15；统一有界补齐与6000参考token预算后，每问只选择本路证据编号；代码去重并合并题号supports，最多15段。外部与内置Agent各自组织最终回复，精准read留内部。
 
 **理由与备选：** 单纯分数阈值没有保住必要事实，不足以判断同主题材料能否回答。后置模型可以共同判断多段对各事项的支持；相较直接交付未筛候选，多一次正文调用，需实测误拒与费用。不照搬逐片refine，不让每个子问先生成一份答案，也不新增二次裁判到产品链路。
 
-**输出：** status/results，每项text/supports/source_path/source_ref。matched/partial/no_match来自本次候选的语义判断，无支持仅空results，不返回missing或跨数组索引。模型只选输入编号，程序映射原文与引用；服务错误不伪装缺证，不提供retrieved状态。产品只有fast/enhanced，默认fast；BM25保留在增强内部。
+**输出：** fast保持status/results与文字supports；enhanced有支持时另有questions，supports为从1起的问题编号。matched/partial/no_match来自本次候选的语义判断，无支持仅空results，不返回missing；只引用固定questions编号，模型不改题或分配题号。模型只选输入编号，程序映射原文与引用；服务错误不伪装缺证，不提供retrieved状态。产品只有fast/enhanced，默认fast；BM25保留在增强内部。
 
 **验证：** 同一轮依次固定命中验补齐、固定上下文验筛选，再冻结筛选验原query对照规划。原始召回、扩展后和预算后覆盖、最终选中证据分别计分；记录完整误拒、部分保留、无支持误收、引用及成本。不要求用户人工金标，Agent依据真实文档构建参考事实，诚实标AI候选与未人审限制。历史问答数据不代替本轮测试，详见[评测说明](../../evals/README.md)。
 

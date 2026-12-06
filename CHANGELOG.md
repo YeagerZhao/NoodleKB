@@ -10,6 +10,8 @@
 
 ### Changed
 
+- 增强档复用已有规划，在原文预算内按子问最多3路并行筛选证据ID，由代码绑定questions题号、按固定来源定位去重并合并整数supports；不再机械截成5段，联合至多15段。fast保持原单次筛选和文字supports，DeepSeekFlash不变。小范围4题定向对照、3次真实MCP和相关离线验证见evals及技术选型记录；保留一例跨路候选隔离带来的保守partial，不宣称语义零错误。
+
 - 启动以公开短句预热本地分词和参考计数器，单独记录warmup_timing，不扫描OWNER语料或做云保温。四提供方客户端按需创建并复用HTTPX连接池；close统一回收，stop保留可重启语义。增强档在许可检查后将合批Embedding与主线程BM25重叠执行，再由主线程做V20/RRF及既有有界重排；参数、提示和工具不变。BM25单槽缓存保留，减少一次冗余词频深拷贝并保留请求私有副本；细分准备和缓存计时。增强检索顶层只记retrieval_seconds墙钟时间，work细项留detail，不叠加作用户等待。新增实测另列，不改写此前数字。
 
 - 产品档位仅fast/enhanced、默认fast，移除独立local_bm25和retrieved语义。未配置客户端allow_evidence_cloud仍为false，全局外发限制保留，缺许可或服务配置时报错；旧profile明确拒绝并要求人工升级，不自动授云。BM25保留在增强内部及旧HTTP诊断/评测模式。

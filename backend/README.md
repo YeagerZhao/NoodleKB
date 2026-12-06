@@ -139,7 +139,7 @@ MCP使用Streamable HTTP共连同一后端，地址为 `http://127.0.0.1:8765/mc
 
 | 工具 | 参数 | 返回 |
 | --- | --- | --- |
-| search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | status/results，每项text/supports/source_path/source_ref |
+| search | query必填，1～512字符；prefix可选目录；preset可选fast/enhanced | fast维持原格式；enhanced有支持时增加questions，supports为1起的问题编号 |
 
 ~~~json
 {"status":"partial","results":[{"text":"真实原文","supports":["支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
@@ -165,12 +165,18 @@ NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast","enhanced"
 
 allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false。未知客户端含本人默认fast，但不获得正文外发许可；缺少许可或服务配置时明确报错。含local_bm25的旧profile会被拒绝，须人工改为fast/enhanced，并分别核对外发许可，不自动授云。显式未获准档位也报错，不静默换档；成功状态仅matched/partial/no_match，不再有retrieved。配置变更重启生效。
 
-fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true，用一次正文LLM判断支持关系；fast另外需查询Embedding许可。enhanced的一次规划使用QUERY_TRANSLATION配置及NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD，另需向量及重排政策。各许可独立，模型不传allow_*，读权不自动等于外发权。
+fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true；fast一次判断，enhanced按子问至多3路并行判断；fast另外需查询Embedding许可。enhanced的一次规划使用QUERY_TRANSLATION配置及NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD，另需向量及重排政策。各许可独立，模型不传allow_*，读权不自动等于外发权。
 
 ### 两档在MCP内部怎样执行
 
+增强档结果示意（问题编号从1开始，模型不分配题号）：
+
+~~~json
+{"status":"partial","questions":["第一个子问","第二个子问"],"results":[{"text":"真实原文","supports":[1,2],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
+~~~
+
 - fast：原query编码一次，向量Top5→有界原文补齐/合并→一次证据LLM，最终0～5段。
-- enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；按子问轮转去重最多15→统一原文组织→一次证据LLM，最终0～5段。
+- enhanced：一次规划最多3个子问及双语表达；每子问BM25 L20＋两语单位化合并向量V20，2:3 RRF k10前20→重排取5；按6000参考token总预算组织原文→按本路命中分配→至多3路并行筛选ID→代码绑定问题编号和去重，最终最多15段；不机械截5而丢掉已选互补证据。
 
 原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中1800、总6000参考token。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
 
@@ -337,7 +343,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 ## 不生成答案的共享证据入口
 
-HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答模型或生成许可；MCP单search复用原文组装算法，并另有一次语义选择；HTTP此入口不调用该模型。例：
+HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答模型或生成许可；MCP单search复用原文组装算法；fast一次语义选择，enhanced按子问并行选择；HTTP此入口不调用该模型。例：
 
 ~~~json
 {"query":"示例中的适用条件","mode":"lexical","expansion":"adjacent"}
@@ -374,7 +380,7 @@ NOODLE_ENHANCED_MIN_SCORE=
 
 单search、原文补齐、Query规划和证据选择在同一轮实现和验证。固定Top5比较补齐前后，固定上下文比较未筛与一次LLM选择，再冻结选择方法比较原query与规划；每项单独记录输入指纹、事实覆盖、误收/误拒、引用、延迟和费用。不额外生成答案，也不缺证补搜。
 
-本轮真实模型调用沿已授权资料、已配服务及累计20元上限；历史账本保留，达到上限停止并列未验项。新题和参考事实由Agent据真实来源构建，明确未经人工金标审核；私人文本和逐题输出不入仓。实测状态见[评测说明](../evals/README.md)。G3再接统一Web和LangGraph，当前不提前实施。
+真实模型调用沿已授权资料及已配服务，费用记录可保留；用户已取消实验预算硬限，只在明确欠费或余额不足时提醒。新题和参考事实由Agent据真实来源构建，明确未经人工金标审核；私人文本和逐题输出不入仓。实测状态见[评测说明](../evals/README.md)。G3再接统一Web和LangGraph，当前不提前实施。
 
 
 ## 检索计时与执行方式

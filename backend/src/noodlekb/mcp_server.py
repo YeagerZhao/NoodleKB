@@ -39,9 +39,11 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
 
         prefix restricts a library-relative directory/file; preset selects fast
         (raw vector plus evidence judgment) or enhanced (query planning,
-        bilingual BM25/vector fusion, rerank and evidence judgment).
-        Returns status and up to five results with text, supports, source_path,
-        source_ref. matched/partial/no_match describe support in this request's
+        bilingual BM25/vector fusion, rerank and per-question evidence selection).
+        Fast keeps up to five results with text support descriptions. Enhanced
+        returns questions when supported, with one-based question numbers in
+        supports; source-position deduplication keeps at most fifteen results.
+        Results contain text, supports, source_path and source_ref. matched/partial/no_match describe support in this request's
         evidence, never proof of global absence. The default preset is fast;
         missing cloud configuration or permission is an error, never a fallback.
         Cloud permission is trusted configuration, never a tool argument.

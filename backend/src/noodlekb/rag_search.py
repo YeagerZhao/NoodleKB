@@ -10,6 +10,7 @@ from .provider_http import public_error_message
 from .qa_context import build_context, count_tokens
 from .query_planning import plan_query
 from .part_retrieval import _round_robin, retrieve_parts
+from .part_evidence import SYSTEM_PROMPT as PART_SYSTEM_PROMPT, select_part_evidence
 from .request_scope import RequestScope
 from .semantic_evidence import SYSTEM_PROMPT, messages_for, select_evidence
 
@@ -120,7 +121,8 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             # top-level total. Per-operation work remains in retrieval_detail.
             timing["retrieval_seconds"] = retrieval_stats["retrieval_wall_seconds"]
         audit["matches"] = matches
-        reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
+        selection_prompt = SYSTEM_PROMPT if preset == "fast" else PART_SYSTEM_PROMPT
+        reserved = count_tokens(counter, selection_prompt) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
         budget = min(6000, answer.config.input_token_limit - reserved)
         if budget < 0:
             raise KnowledgeError("EVIDENCE_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
@@ -136,8 +138,12 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         if matches and not context["units"]:
             raise KnowledgeError("EVIDENCE_BUDGET_TOO_SMALL", "候选超过本次上下文预算，未作无匹配判断。", 422)
         stage_started = perf_counter()
-        result, selection = select_evidence(answer, query, context, counter=counter,
-            before_send=_permission(service.answer_before_send, messages_for(query, context["units"])))
+        if preset == "fast":
+            result, selection = select_evidence(answer, query, context, counter=counter,
+                before_send=_permission(service.answer_before_send, messages_for(query, context["units"])))
+        else:
+            result, selection = select_part_evidence(answer, query, context, routes, counter=counter,
+                                                    before_send=service.answer_before_send)
         audit["selection"] = selection
         timing["selection_seconds"] = perf_counter() - stage_started
         audit["total_seconds"] = perf_counter()-started
