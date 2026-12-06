@@ -5,6 +5,7 @@ from time import perf_counter
 
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .hybrid import rrf_merge
 from .reranking import RerankError
 from .vector_retrieval import merged_query_vector
@@ -57,7 +58,7 @@ def retrieve_parts(scope, parts, embedding, reranker, service, counter):
         embedded = embedding.embed(texts, purpose="query", before_send=
             lambda: hook("query", texts) if hook is not None else True)
     except EmbeddingError as error:
-        raise KnowledgeError(error.code.upper(), "查询向量暂不可用。", 503) from None
+        raise KnowledgeError(error.code.upper(), public_error_message(error, "查询向量"), 503) from None
     stats["embedding_seconds"] = perf_counter() - started
     stats.update(embedding_usage=embedded.usage, embedding_batch_size=len(texts))
 
@@ -136,7 +137,7 @@ def retrieve_parts(scope, parts, embedding, reranker, service, counter):
         else:
             ranked_jobs = [rank_one(job) for job in jobs]
     except RerankError as error:
-        raise KnowledgeError(error.code.upper(), "增强档重排暂不可用。", 503) from None
+        raise KnowledgeError(error.code.upper(), public_error_message(error, "重排"), 503) from None
     stats["rerank_seconds"] = perf_counter() - begun
     for index, hits, info, seconds in ranked_jobs:
         routes[index]["matches"] = hits

@@ -7,6 +7,11 @@ import pytest
 from noodlekb.errors import KnowledgeError
 from noodlekb.query_translation import TranslationClient, TranslationConfig, TranslationError
 
+@pytest.fixture(autouse=True)
+def no_retry_sleep(monkeypatch):
+    monkeypatch.setattr("noodlekb.provider_http.sleep", lambda seconds: None)
+
+
 
 SECRET = "synthetic-translation-secret"
 BASE = "https://translation.example/v1"
@@ -69,7 +74,7 @@ def test_system_network_and_tls_configuration_are_retained(monkeypatch):
     client.translate(QUERY, before_send=lambda: True)
     assert len(calls) == 1
     assert captured[0]["trust_env"] is True and captured[0]["verify"] is True
-    assert captured[0]["follow_redirects"] is False and captured[0]["timeout"] == 12.0
+    assert captured[0]["follow_redirects"] is False and 0 < captured[0]["timeout"] <= 12.0
 
 
 @pytest.mark.parametrize("permission", [False, RuntimeError(SECRET)])
@@ -95,25 +100,25 @@ def test_knowledge_error_permission_reason_is_preserved_without_sending():
 
 
 @pytest.mark.parametrize("status", [301, 307, 401, 429, 500])
-def test_http_error_or_redirect_is_safe_and_not_retried(status):
+def test_http_error_or_redirect_is_safe_and_bounded(status):
     client, calls = client_for(lambda request: httpx.Response(status, text=BASE + SECRET,
         headers={"Location": "https://other.example/private"}))
     with pytest.raises(TranslationError, match="^translation_provider_http_error$"):
         client.translate(QUERY, before_send=lambda: True)
-    assert len(calls) == 1
+    assert len(calls) == (2 if status == 429 else 1)
 
 
 @pytest.mark.parametrize("error,code", [
     (httpx.ReadTimeout(BASE + SECRET), "translation_timeout"),
     (httpx.ConnectError(BASE + SECRET), "translation_transport_error"),
 ])
-def test_transport_failure_is_sanitized_and_not_retried(error, code):
+def test_transport_failure_is_sanitized_and_retried_once(error, code):
     def fail(request):
         raise error
     client, calls = client_for(fail)
     with pytest.raises(TranslationError, match="^" + code + "$"):
         client.translate(QUERY, before_send=lambda: True)
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("query", [None, 3, [], "", "  ", "\n"])

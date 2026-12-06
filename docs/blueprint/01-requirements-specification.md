@@ -176,15 +176,16 @@ MCP证据服务先固定调用者本次可访问的资料、修订、解析视�
 
 - **fast**：原query向量Top5；不翻译、不做BM25/RRF/重排。原文组织后用一次LLM选择真正支持问题的证据。
 - **enhanced**：一次LLM必要时拆为最多3个子问并给出双语表达；每子问BM25 L20和双语单位化合并向量V20，经词法:向量2:3、k10 RRF取20，再重排取5。按子问轮转汇合去重最多15，统一组织原文，再用一次LLM联合判断支持关系，最终0～5段。
-- **local_bm25**：连接未配置时的零云默认，只做本地检索与原文组织。有结果标retrieved、supports为空；没有经过语义判断，不声称完整可答。
+
+产品只有以上两档，默认fast；BM25仍是增强内部能力。旧HTTP的mode=lexical仅保留为底层诊断和评测入口，不提供第三产品档位或retrieved状态。
 
 统一原文组织补齐命中所在的Markdown结构段或PDF解析块，保持同一固定修订/视图；Markdown不跨标题、PDF不跨物理页。合并真实位置重叠，单命中1800、整次6000参考token，原始独立命中优先，过大单元有界处理。不是读取整本书，也不保证完整章节。原始召回、补齐后的覆盖、预算后覆盖和最终选中证据分别记录。
 
-云档位结果只有status/results，每项为text、supports、source_path、source_ref。模型可判断多段共同支持一个事项，不能要求单段回答完整问题；程序按所选编号返回真实输入正文，不让模型重写路径或页码。matched表示模型判断覆盖所问事项，partial表示只支持部分，no_match返回空results；不返回missing、coverage、跨数组索引、排名分数或额外答案。无候选可直接空返，有候选但均不支持时由后置模型空返。存储、提供方和格式失败是错误，不伪装成缺证。
+两档结果只有status/results，每项为text、supports、source_path、source_ref。模型可判断多段共同支持一个事项，不能要求单段回答完整问题；程序按所选编号返回真实输入正文，不让模型重写路径或页码。matched表示模型判断覆盖所问事项，partial表示只支持部分，no_match返回空results；不返回missing、coverage、跨数组索引、排名分数或额外答案。无候选可直接空返，有候选但均不支持时由后置模型空返。存储、提供方和格式失败是错误，不伪装成缺证。
 
 MCP请求入口冻结一次权限与来源范围，撤权及更新从新请求生效；进行中的请求沿初始范围完成。不在重排前、返回前重复做实时授权。既有HTTP/internal问答保留原实时复查语义，后台写入仍按当前权限与版本提交。source_path是资料根相对路径，source_ref固定身份与页/行；宿主用自己文件工具打开的是当前文件，不能冒称已核对历史快照。
 
-允许检索不等于允许向正文LLM外发：fast/enhanced需可信客户端allow_evidence_cloud=true及全局生成政策；增强规划复用查询翻译服务及其许可，查询向量和重排仍各自授权。模板保留v2/本地BM25、云关闭。既有分数阈值实验未获选，默认off，不增加早期分数过滤。
+允许检索不等于允许向正文LLM外发：fast/enhanced需可信客户端allow_evidence_cloud=true及全局生成政策；增强规划复用查询翻译服务及其许可，查询向量和重排仍各自授权。切片模板保留v2，云许可默认关闭；默认fast不等于已取得外发许可。云失败报错，不自动改走词法或未重排候选。既有分数阈值实验未获选，默认off，不增加早期分数过滤。
 
 本轮按单次交付先验证离线机制，再固定命中比较片段补齐、固定上下文比较语义筛选，最后冻结筛选方法对比原query与规划。新问题由Agent从真实资料构建参考事实及位置，不伪造文档、不声称人工金标；质量、成本和失败逐项记录。只有完整输入指纹一致才复用向量/重排缓存。历史结果与本轮成绩分开，实测见[评测说明](../../evals/README.md)。
 
@@ -220,7 +221,7 @@ MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness
 
 search输出status/results，结果项仅text/supports/source_path/source_ref。引用形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown使用line_start/line_end；引用不是凭证。模型不传kind、mode、expansion、top_k或allow_*。
 
-可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset以及可选allow_evidence_cloud（默认false）；本人用$owner。未配置默认local_bm25，显式未获准档位报错，不静默降级。全局云政策、客户端许可和本次源范围同时满足才外发。
+可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset以及可选allow_evidence_cloud（默认false）；本人用$owner。未配置默认fast但allow_evidence_cloud仍为false，缺少许可或配置时报错。含local_bm25的旧配置明确拒绝，提示人工升级为fast/enhanced，不能默认授予云许可。全局云政策、客户端许可和本次源范围同时满足才外发。
 
 来源绑定笔记跟随原文权限，MVP不单独分享。private资料移动到shared目录不自动公开；STANDALONE记录按自身权限管理。外部宿主收到内容后的再发送由其环境负责，同一OS账号读盘也不由应用授权隔离。
 

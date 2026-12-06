@@ -200,7 +200,7 @@ def test_update_rechunk_and_withdrawal_never_serve_old_vectors(hybrid_service):
     assert history["text"] == old_hit["text"] and "ORIGINAL_REVISION" in history["text"]
 
 
-def test_explicit_provider_failure_errors_but_default_reports_lexical_degradation(hybrid_service):
+def test_provider_failure_errors_for_explicit_and_default_cloud_modes(hybrid_service):
     _, service, provider = hybrid_service
     indexed_documents(service, {"guide.md": "# Needle\n\nneedle synthetic evidence.\n"})
     provider.calls.clear()
@@ -211,11 +211,9 @@ def test_explicit_provider_failure_errors_but_default_reports_lexical_degradatio
         assert caught.value.code == "EMBEDDING_PROVIDER_HTTP_ERROR" and caught.value.status == 503
         assert "private response" not in str(caught.value)
     service.default_search_mode = "hybrid"
-    result = service.search("needle", allow_cloud=True)
-    assert result["requested_mode"] == "hybrid"
-    assert result["actual_mode"] == result["mode"] == "lexical"
-    assert result["degraded_reason"] == "EMBEDDING_PROVIDER_HTTP_ERROR" and result["matches"]
-    assert len(provider.calls) == 3  # One attempt per query, never an automatic retry.
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "EMBEDDING_PROVIDER_HTTP_ERROR"):
+        service.search("needle", allow_cloud=True)
+    assert len(provider.calls) == 6  # Three searches; each failed API request gets one retry.
 
 
 def test_provider_change_after_fixed_read_refuses_delivery(hybrid_service, monkeypatch):

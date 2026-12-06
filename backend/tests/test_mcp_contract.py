@@ -65,17 +65,46 @@ def test_source_ref_requires_position_and_exact_identity_uri():
             parse_source_ref(bad + "?page=1")
 
 
-def test_client_profiles_default_local_are_immutable_and_never_choose_cloud_implicitly():
+def test_profiles_default_fast_without_implicit_cloud_permission_and_are_immutable():
     app = SimpleNamespace(state=SimpleNamespace(mcp_profiles=parse_profiles({"codex": {
-        "allowed_presets": ["local_bm25", "fast"], "default_preset": "fast"}})))
-    assert select_preset(profile_for(app, Actor("codex")), None) == "fast"
+        "allowed_presets": ["fast", "enhanced"], "default_preset": "enhanced"}})))
+    assert select_preset(profile_for(app, Actor("codex")), None) == "enhanced"
     for actor in (OWNER, Actor("other")):
         profile = profile_for(app, actor)
-        assert select_preset(profile, None) == "local_bm25"
+        assert select_preset(profile, None) == "fast"
+        assert profile.allow_evidence_cloud is False
         with pytest.raises(KnowledgeError, check=lambda e: e.code == "MCP_PRESET_NOT_ALLOWED"):
-            select_preset(profile, "fast")
+            select_preset(profile, "enhanced")
     with pytest.raises(TypeError):
         app.state.mcp_profiles["other"] = profile
+
+
+@pytest.mark.parametrize("allowed,default", [(["local_bm25"], "local_bm25"),
+    (["fast", "local_bm25"], "fast"), (["fast"], "local_bm25")])
+def test_removed_local_profile_fails_with_actionable_upgrade(allowed, default):
+    with pytest.raises(ValueError, match="local_bm25 has been removed.*fast/enhanced"):
+        parse_profiles({"reader": {"allowed_presets": allowed, "default_preset": default}})
+
+
+def test_default_fast_adapter_rejects_missing_permission_without_model_or_database_calls():
+    from noodlekb.mcp_knowledge import search_evidence
+    from noodlekb.embeddings import EmbeddingClient, EmbeddingConfig
+    from noodlekb.answers import AnswerClient, AnswerConfig
+    import httpx
+    requests = []
+    def send(request):
+        requests.append(request)
+        raise AssertionError("unconfigured client must never send data")
+    transport = httpx.MockTransport(send)
+    service = SimpleNamespace(_require_running=lambda: None, allow_query_cloud=True,
+        allow_generation_cloud=True,
+        embedding_client=EmbeddingClient(EmbeddingConfig("synthetic", "https://fixture.invalid/v1"), transport=transport),
+        answer_client=AnswerClient(AnswerConfig("synthetic", "https://fixture.invalid/v1", model="fixture"), transport=transport),
+        rerank_client=None)
+    app = SimpleNamespace(state=SimpleNamespace(service=service, mcp_profiles=parse_profiles({})))
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "EVIDENCE_NOT_AUTHORIZED"):
+        search_evidence(app, Actor("unknown"), "synthetic query")
+    assert requests == []
 
 
 @pytest.mark.parametrize("raw", ['{"x":{},"x":{}}', '[]', {"x": {"allowed_presets": ["fast"], "default_preset": "enhanced"}},

@@ -42,8 +42,8 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         bilingual BM25/vector fusion, rerank and evidence judgment).
         Returns status and up to five results with text, supports, source_path,
         source_ref. matched/partial/no_match describe support in this request's
-        evidence, never proof of global absence. Unconfigured clients use local
-        BM25: retrieved means semantic support was not assessed, supports is [].
+        evidence, never proof of global absence. The default preset is fast;
+        missing cloud configuration or permission is an error, never a fallback.
         Cloud permission is trusted configuration, never a tool argument.
         """
         from .mcp_knowledge import search_evidence

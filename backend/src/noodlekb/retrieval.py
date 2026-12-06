@@ -97,7 +97,7 @@ def lexical_candidates(service, query, prefix, kind, top_k, actor):
 
 
 def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False, preset=None):
-    """No hidden indexing, query expansion, model calls or autonomous retries."""
+    """No hidden indexing, query expansion, fallback algorithms or search-loop retries."""
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
         raise KnowledgeError("INVALID_QUERY", "查询须为1至512个字符的非空文本。", 422)
@@ -134,27 +134,19 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
             candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
         else:
             from .vector_retrieval import vector_candidates
-            try:
-                vectors, vector_info = vector_candidates(service, query, prefix, kind,
-                                                         top_k if requested_mode == "vector" else 20,
-                                                         actor, allow_cloud)
-                if requested_mode == "vector":
-                    candidates = vectors
+            vectors, vector_info = vector_candidates(service, query, prefix, kind,
+                                                     top_k if requested_mode == "vector" else 20,
+                                                     actor, allow_cloud)
+            if requested_mode == "vector":
+                candidates = vectors
+            else:
+                from .hybrid import rrf_merge
+                lexical = lexical_candidates(service, query, prefix, kind, 20, actor)
+                if allow_rerank_cloud:
+                    pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
+                    candidates = pool[:top_k]
                 else:
-                    from .hybrid import rrf_merge
-                    lexical = lexical_candidates(service, query, prefix, kind, 20, actor)
-                    if allow_rerank_cloud:
-                        pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
-                        candidates = pool[:top_k]
-                    else:
-                        candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
-            except KnowledgeError as error:
-                # Explicit modes and policy/data errors never silently switch algorithms.
-                transient = {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR", "EMBEDDING_PROVIDER_HTTP_ERROR"}
-                if mode is not None or error.code not in transient:
-                    raise
-                actual_mode, degraded_reason = "lexical", error.code
-                candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
+                    candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
     verified = []
     for candidate in candidates:
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], candidate["locator"])

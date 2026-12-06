@@ -6,6 +6,7 @@ from time import perf_counter
 from .access import OWNER
 from .answers import AnswerError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .indexing import normalize_prefix
 from .qa_context import count_tokens, counter_identity_for, validate_expansion
 from .context_service import assemble_context, context_counter
@@ -112,7 +113,7 @@ def ask_knowledge(service, query, prefix=None, kind=None, top_k=5, *, actor=OWNE
         try:
             generated = client.generate(messages, before_send=check)
         except AnswerError as error:
-            raise KnowledgeError(error.code.upper(), "回答服务暂不可用。", 403 if error.code == "answer_not_authorized" else 503) from None
+            raise KnowledgeError(error.code.upper(), public_error_message(error, "回答生成"), 403 if error.code == "answer_not_authorized" else 503) from None
         usage, generation_seconds, actual_model = generated.usage, generated.elapsed_seconds, generated.model
         mapping = {u["citation"]["citation_id"]: u["citation"] for u in context["units"]}
         claims, citations, gaps = _validate(generated.payload, mapping)

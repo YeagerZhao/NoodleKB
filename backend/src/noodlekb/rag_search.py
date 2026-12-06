@@ -6,11 +6,12 @@ from .answers import AnswerClient, AnswerConfig
 from .context_service import context_counter
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .qa_context import build_context, count_tokens
 from .query_planning import plan_query
 from .part_retrieval import _round_robin, retrieve_parts
 from .request_scope import RequestScope
-from .semantic_evidence import SYSTEM_PROMPT, evidence_result, messages_for, select_evidence
+from .semantic_evidence import SYSTEM_PROMPT, messages_for, select_evidence
 
 
 def planner_client(service):
@@ -31,7 +32,7 @@ def _permission(hook, *args):
 
 def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                      allow_evidence_cloud=False, scope=None, planning=True, expansion="passage"):
-    """Return (minimal wire result, private diagnostic trace). No autonomous retries.
+    """Return (minimal wire result, private diagnostic trace). Provider retries are bounded; no search-loop retry.
 
     Permissions/configurations are captured at entry, not re-authorized after
     each model. Hooks can still refuse outbound calls, e.g. for a cost budget.
@@ -42,17 +43,17 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
     service._require_running()
     if not isinstance(query, str) or not query.strip() or len(query) > 512:
         raise KnowledgeError("INVALID_QUERY", "查询须为1至512个字符的非空文本。", 422)
-    if preset not in {"fast", "enhanced", "local_bm25"}:
+    if preset not in {"fast", "enhanced"}:
         raise KnowledgeError("INVALID_SEARCH_PRESET", "未知检索档位。", 422)
-    cloud = preset != "local_bm25"
     embedding, answer, reranker = service.embedding_client, service.answer_client, service.rerank_client
-    if cloud:
-        if not service.allow_query_cloud:
-            raise KnowledgeError("EMBEDDING_NOT_AUTHORIZED", "尚未允许查询向量外发。", 403)
-        if not allow_evidence_cloud or not service.allow_generation_cloud:
-            raise KnowledgeError("EVIDENCE_NOT_AUTHORIZED", "尚未允许本客户端发送正文进行证据判断。", 403)
-        if embedding is None or answer is None:
-            raise KnowledgeError("EVIDENCE_NOT_CONFIGURED", "尚未配置向量或证据判断服务。", 503)
+    if not service.allow_query_cloud:
+        raise KnowledgeError("EMBEDDING_NOT_AUTHORIZED", "尚未允许查询向量外发。", 403)
+    if not allow_evidence_cloud or not service.allow_generation_cloud:
+        raise KnowledgeError("EVIDENCE_NOT_AUTHORIZED", "尚未允许本客户端发送正文进行证据判断。", 403)
+    if embedding is None:
+        raise KnowledgeError("EMBEDDING_NOT_CONFIGURED", "尚未配置查询向量服务。", 503)
+    if answer is None:
+        raise KnowledgeError("EVIDENCE_NOT_CONFIGURED", "尚未配置证据判断服务。", 503)
     if preset == "enhanced":
         if not service.allow_translation_cloud or not service.allow_rerank_cloud:
             raise KnowledgeError("ENHANCED_NOT_AUTHORIZED", "尚未允许查询规划及正文重排外发。", 403)
@@ -61,7 +62,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         planner = planner_client(service) if planning else None
     owns_scope = scope is None
     stage_started = perf_counter()
-    scope = scope or RequestScope.from_service(service, actor, prefix, need_vectors=cloud,
+    scope = scope or RequestScope.from_service(service, actor, prefix, need_vectors=True,
                                                need_lexical=preset != "fast")
     timing["scope_seconds"] = perf_counter() - stage_started
     try:
@@ -69,24 +70,20 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         audit = {"preset": preset, "query": query, "index_profile_hash": scope.index_profile_hash,
                  "eligible_files": scope.eligible_files, "indexed_files": scope.indexed_files,
                  "scope_timing": dict(getattr(scope, "timing", {})), "timing": timing}
-        if cloud and scope.eligible_files and not scope.indexed_files:
+        if scope.eligible_files and not scope.indexed_files:
             raise KnowledgeError("VECTOR_INDEX_NOT_READY", "获准资料尚无可用向量索引。", 409)
         if not scope.eligible_files:
             timing["other_seconds"] = max(0.0, perf_counter()-started-sum(timing.values()))
             audit["total_seconds"] = perf_counter() - started
             return {"status": "no_match", "results": []}, audit
-        if preset == "local_bm25":
-            stage_started = perf_counter()
-            matches = scope.lexical(query, limit=5)
-            timing["lexical_seconds"] = perf_counter() - stage_started
-        elif preset == "fast":
+        if preset == "fast":
             stage_started = perf_counter()
             texts = [query]
             try:
                 embedded = embedding.embed(texts, purpose="query", before_send=
                     _permission(service.embedding_before_send, "query", texts))
             except EmbeddingError as error:
-                raise KnowledgeError(error.code.upper(), "查询向量暂不可用。", 503) from None
+                raise KnowledgeError(error.code.upper(), public_error_message(error, "查询向量"), 503) from None
             timing["embedding_seconds"] = perf_counter() - stage_started
             stage_started = perf_counter()
             matches = scope.vector(embedded.vectors[0], limit=5)
@@ -107,7 +104,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                     translated = service.translation_client.translate(query, before_send=
                         _permission(service.translation_before_send, query))
                 except TranslationError as error:
-                    raise KnowledgeError(error.code.upper(), "查询翻译暂不可用。", 503) from None
+                    raise KnowledgeError(error.code.upper(), public_error_message(error, "查询翻译"), 503) from None
                 import re
                 zh, en = ((query, translated.text) if re.search(r"[\u4e00-\u9fff]", query) else (translated.text, query))
                 parts = [{"question": query, "zh": zh, "en": en}]
@@ -119,12 +116,10 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             for key in ("embedding_seconds", "vector_seconds", "lexical_seconds", "fusion_seconds", "rerank_seconds"):
                 timing[key] = retrieval_stats[key]
         audit["matches"] = matches
-        budget = 6000
-        if cloud:
-            reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
-            budget = min(6000, answer.config.input_token_limit - reserved)
-            if budget < 0:
-                raise KnowledgeError("EVIDENCE_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
+        reserved = count_tokens(counter, SYSTEM_PROMPT) + count_tokens(counter, query) + answer.config.max_output_tokens + 1024
+        budget = min(6000, answer.config.input_token_limit - reserved)
+        if budget < 0:
+            raise KnowledgeError("EVIDENCE_INPUT_TOO_LONG", "问题及输出预留超过模型输入预算。", 422)
         stage_started = perf_counter()
         context = build_context(scope, matches, actor, counter, budget=budget, expansion=expansion)
         for unit in context["units"]:
@@ -137,14 +132,9 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         if matches and not context["units"]:
             raise KnowledgeError("EVIDENCE_BUDGET_TOO_SMALL", "候选超过本次上下文预算，未作无匹配判断。", 422)
         stage_started = perf_counter()
-        if cloud:
-            result, selection = select_evidence(answer, query, context, counter=counter,
-                before_send=_permission(service.answer_before_send, messages_for(query, context["units"])))
-            audit["selection"] = selection
-        else:
-            # No implicit cloud enablement and no fake semantic completeness claim.
-            result = {"status": "retrieved" if context["units"] else "no_match",
-                      "results": [evidence_result(unit, []) for unit in context["units"][:5]]}
+        result, selection = select_evidence(answer, query, context, counter=counter,
+            before_send=_permission(service.answer_before_send, messages_for(query, context["units"])))
+        audit["selection"] = selection
         timing["selection_seconds"] = perf_counter() - stage_started
         audit["total_seconds"] = perf_counter()-started
         timing["other_seconds"] = max(0.0, audit["total_seconds"]-sum(timing.values()))

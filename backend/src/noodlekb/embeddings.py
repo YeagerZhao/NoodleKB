@@ -5,18 +5,19 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import math
-from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 
+from .provider_http import ProviderFailure, post_json, response_failure
+
 
 class EmbeddingError(RuntimeError):
     """Only a fixed code escapes; provider bodies and request details stay private."""
 
-    def __init__(self, code: str):
-        self.code = code
+    def __init__(self, code: str, failure: ProviderFailure | None = None):
+        self.code, self.failure = code, failure
         super().__init__(code)
 
 
@@ -86,7 +87,7 @@ class EmbeddingClient:
         self, texts: Sequence[str], *, before_send: Callable[[], object],
         purpose: Literal["document", "query"] = "document",
     ) -> EmbeddingResult:
-        """One batch, no retries or truncation. Token limits need caller-side checking.
+        """One batch, at most one transient retry, no truncation. Token limits need caller-side checking.
 
         The compatible protocol has no purpose parameter; document/query templates
         are caller-owned and must share the configured input-version identity.
@@ -102,44 +103,34 @@ class EmbeddingClient:
         batch = list(texts)
         if any(len(text) > self.config.max_input_chars for text in batch):
             raise EmbeddingError("embedding_input_too_long")
+        config = self.config
         try:
-            if before_send() is False:
-                raise PermissionError
-        except Exception:
-            raise EmbeddingError("embedding_not_authorized") from None
-
-        started = perf_counter()
-        try:
-            # Respect the user's network/certificate setup, including Windows
-            # system proxies. TLS verification and redirect rejection stay on.
-            with httpx.Client(
-                transport=self._transport, timeout=30.0,
-                follow_redirects=False, trust_env=True,
-            ) as client:
-                response = client.post(
-                    self.config.base_url.rstrip("/") + "/embeddings",
-                    headers={"Authorization": "Bearer " + self.config.api_key},
-                    json={"model": self.config.model, "input": batch,
-                          "dimensions": self.config.dimensions, "encoding_format": "float"},
-                )
-        except httpx.TimeoutException:
-            raise EmbeddingError("embedding_timeout") from None
-        except Exception:
-            raise EmbeddingError("embedding_transport_error") from None
-        elapsed = perf_counter() - started
-        if not 200 <= response.status_code < 300:
-            raise EmbeddingError("embedding_provider_http_error")
+            sent = post_json(config.base_url.rstrip("/") + "/embeddings",
+                headers={"Authorization": "Bearer " + config.api_key},
+                json={"model": config.model, "input": batch,
+                      "dimensions": config.dimensions, "encoding_format": "float"},
+                timeout_seconds=30.0, before_send=before_send, provider_id=config.provider_id,
+                model=config.model, transport=self._transport)
+        except ProviderFailure as failure:
+            raise EmbeddingError("embedding_" + failure.code_suffix, failure) from None
+        response = sent.response
         try:
             payload = response.json()
         except (ValueError, UnicodeError):
-            raise EmbeddingError("embedding_invalid_response") from None
-        vectors, usage = self._validate_response(payload, len(batch))
-        return EmbeddingResult(vectors, usage, elapsed, self.config.model)
+            raise EmbeddingError("embedding_invalid_response", response_failure(response,
+                provider_id=config.provider_id, model=config.model, attempts=sent.attempts)) from None
+        try:
+            vectors, usage = self._validate_response(payload, len(batch), config)
+        except EmbeddingError as error:
+            raise EmbeddingError(error.code, response_failure(response,
+                provider_id=config.provider_id, model=config.model, attempts=sent.attempts)) from None
+        return EmbeddingResult(vectors, sent.usage(usage), sent.elapsed_seconds, config.model)
 
-    def _validate_response(self, payload: object, count: int) -> tuple[list[list[float]], dict | str]:
+    def _validate_response(self, payload: object, count: int, config=None) -> tuple[list[list[float]], dict | str]:
+        config = config or self.config
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
             raise EmbeddingError("embedding_invalid_response")
-        if "model" in payload and payload["model"] != self.config.model:
+        if "model" in payload and payload["model"] != config.model:
             raise EmbeddingError("embedding_model_mismatch")
         if len(payload["data"]) != count:
             raise EmbeddingError("embedding_invalid_response")
@@ -150,7 +141,7 @@ class EmbeddingClient:
             index, vector = item.get("index"), item.get("embedding")
             if type(index) is not int or index not in range(count) or index in vectors:
                 raise EmbeddingError("embedding_invalid_response")
-            if not isinstance(vector, list) or len(vector) != self.config.dimensions:
+            if not isinstance(vector, list) or len(vector) != config.dimensions:
                 raise EmbeddingError("embedding_dimension_mismatch")
             try:
                 if any(type(value) not in (int, float) or not math.isfinite(value) for value in vector):

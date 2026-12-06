@@ -5,6 +5,7 @@ import json
 from time import perf_counter
 
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .query_translation import TranslationError
 
 
@@ -71,7 +72,7 @@ def preset_candidates(service, query, prefix, kind, top_k, actor, allow_cloud, a
                 translated = client.translate(query, before_send=permit)
             except TranslationError as error:
                 code = error.code.upper()
-                raise KnowledgeError(code, "增强档查询翻译未完成。", 403 if code == "TRANSLATION_NOT_AUTHORIZED" else 503) from None
+                raise KnowledgeError(code, public_error_message(error, "查询翻译"), 403 if code == "TRANSLATION_NOT_AUTHORIZED" else 503) from None
             _translation_policy(service, pending_state)
             if translated.profile_hash != pending_state.translation_profile:
                 raise KnowledgeError("TRANSLATION_CONFIGURATION_CHANGED", "查询翻译配置已变化。", 409)
@@ -94,7 +95,7 @@ def preset_candidates(service, query, prefix, kind, top_k, actor, allow_cloud, a
             lexical = []
             translation_info = {"actual": False, "usage": "not_requested", "skipped_reason": "empty_authorized_index"}
         candidates, rerank_info, rerank_state = rerank_candidates(
-            service, query, lexical, vectors, actor, prefix, kind, vector_info, weights=(2.0, 3.0), strict=True)
+            service, query, lexical, vectors, actor, prefix, kind, vector_info, weights=(2.0, 3.0))
         if not candidates and rerank_info.get("degraded_reason") == "RERANK_EMPTY_POOL":
             rerank_info.update(degraded_reason=None, skipped_reason="empty_pool")
         if state is not None:

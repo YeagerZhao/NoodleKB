@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .hybrid import rrf_merge
 from .models import ChunkEmbedding, KnowledgeChunk, ParsedView, SourceFile
 from .reranking import RerankError
@@ -99,7 +100,7 @@ def _check(service, state, actor, prefix, kind):
         raise KnowledgeError("RERANK_EVIDENCE_CHANGED", "重排候选的权限、正文或版本已变化。", 409)
 
 
-def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info, *, weights=(1.0, 1.0), strict=False):
+def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info, *, weights=(1.0, 1.0)):
     validate_request(service, "hybrid", True)
     pool = rrf_merge(lexical, vectors, k=10, limit=20, weights=weights)
     snapshot = _snapshot(service, pool, actor, prefix, kind)
@@ -145,10 +146,7 @@ def rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vec
         _check(service, state, actor, prefix, kind)
         if error.code == "rerank_not_authorized":
             raise KnowledgeError("RERANK_NOT_AUTHORIZED", "本次重排外发被拒绝。", 403) from None
-        if strict:
-            raise KnowledgeError(error.code.upper(), "所选增强档重排失败，请稍后重试。", 503) from None
-        ranked_pool = [c | {"score": c["rrf_score"]} for c in pool]
-        info.update(degraded_reason=error.code.upper(), elapsed_seconds=perf_counter()-started)
+        raise KnowledgeError(error.code.upper(), public_error_message(error, "重排"), 503) from None
     return ranked_pool, info, state
 
 

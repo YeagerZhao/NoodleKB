@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .models import ChunkEmbedding, KnowledgeChunk, SourceFile
 from .retrieval import _current_conditions, _joined_query
 from .vector_types import PublicVector
@@ -80,7 +81,7 @@ def vector_candidates(service, query, prefix, kind, limit, actor, allow_cloud, *
         embedded = client.embed(texts, before_send=permit, purpose="query")
     except EmbeddingError as error:
         status = 403 if error.code == "embedding_not_authorized" else 503
-        raise KnowledgeError(error.code.upper(), "查询向量暂不可用。", status) from None
+        raise KnowledgeError(error.code.upper(), public_error_message(error, "查询向量"), status) from None
     if service.embedding_client is not client or client.config.profile_hash != cfg.profile_hash:
         raise KnowledgeError("EMBEDDING_CONFIGURATION_CHANGED", "向量配置已变化，请重新查询。", 409)
     # The extension lives in public; test schemas intentionally do not add public

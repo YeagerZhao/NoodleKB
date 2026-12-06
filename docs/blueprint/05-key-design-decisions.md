@@ -86,7 +86,7 @@
 
 **理由与备选：** 单纯分数阈值没有保住必要事实，不足以判断同主题材料能否回答。后置模型可以共同判断多段对各事项的支持；相较直接交付未筛候选，多一次正文调用，需实测误拒与费用。不照搬逐片refine，不让每个子问先生成一份答案，也不新增二次裁判到产品链路。
 
-**输出：** status/results，每项text/supports/source_path/source_ref。matched/partial/no_match来自本次候选的语义判断，无支持仅空results，不返回missing或跨数组索引。模型只选输入编号，程序映射原文与引用；服务错误不伪装缺证。local_bm25零云，状态retrieved、supports为空，不声称已完成语义判断。
+**输出：** status/results，每项text/supports/source_path/source_ref。matched/partial/no_match来自本次候选的语义判断，无支持仅空results，不返回missing或跨数组索引。模型只选输入编号，程序映射原文与引用；服务错误不伪装缺证，不提供retrieved状态。产品只有fast/enhanced，默认fast；BM25保留在增强内部。
 
 **验证：** 同一轮依次固定命中验补齐、固定上下文验筛选，再冻结筛选验原query对照规划。原始召回、扩展后和预算后覆盖、最终选中证据分别计分；记录完整误拒、部分保留、无支持误收、引用及成本。不要求用户人工金标，Agent依据真实文档构建参考事实，诚实标AI候选与未人审限制。历史问答数据不代替本轮测试，详见[评测说明](../../evals/README.md)。
 
@@ -132,7 +132,9 @@
 
 **权限：** 入口短事务捕获本请求合法索引、版本、路径与向量，后续所有排名和内部读取仅用这个范围。撤权和源更新从新请求生效，进行中请求沿初始范围完成。该简化只适用于新MCP证据链；HTTP实时复核及后台写入提交保护保留，不以OWNER身份先查全库再过滤。
 
-**配置：** 可信NOODLE_MCP_CLIENT_PROFILES允许档位与可选allow_evidence_cloud（默认false），本人键$owner。未配置默认local_bm25，显式未获准档位报错。fast/enhanced须正文判断许可和NOODLE_ANSWER_ALLOW_GENERATION_CLOUD，增强还须规划/向量/重排各自许可。模型不填写kind/mode/expansion/top_k/allow_*，不额外输出分数、审计或重复答案。
+**配置：** 可信NOODLE_MCP_CLIENT_PROFILES允许档位与可选allow_evidence_cloud（默认false），本人键$owner。未配置默认fast但allow_evidence_cloud仍为false，缺许可或服务配置报错。拒绝local_bm25旧profile，提示人工改为fast/enhanced，不自动授云。fast/enhanced须正文判断许可和NOODLE_ANSWER_ALLOW_GENERATION_CLOUD，增强还须规划/向量/重排各自许可。模型不填写kind/mode/expansion/top_k/allow_*，不额外输出分数、审计或重复答案。
+
+**失败边界：** 云失败不换成词法或未重排候选；只对临时失败有界重试一次，原timeout预算限制第二次发送启动及过期结果交付，不承诺同步IO硬截止；每次发送重验外发许可和预算。详细分类及计费提示规则集中在[后端说明](../../backend/README.md#提供方失败与有界重试)。
 
 **验证：** 单工具发现、旧read_source不存在、相对路径与固定身份、入口范围隔离、撤权新请求生效、内部历史回读。真实桌面宿主与API测试分开记录；历史两工具Codex结果不改写。Streamable HTTP复用单daemon；DSH、Antigravity状态按[评测说明](../../evals/README.md)如实报告。
 

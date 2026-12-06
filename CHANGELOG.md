@@ -10,11 +10,14 @@
 
 ### Changed
 
+- 产品档位仅fast/enhanced、默认fast，移除独立local_bm25和retrieved语义。未配置客户端allow_evidence_cloud仍为false，全局外发限制保留，缺许可或服务配置时报错；旧profile明确拒绝并要求人工升级，不自动授云。BM25保留在增强内部及旧HTTP诊断/评测模式。
+- 取消所有云失败到词法或未重排池的自动降级。临时网络、超时、限流及502/503/504最多重试一次，原timeout预算限制第二次发送启动且过期结果不交付，HTTPX阶段超时不保证固定总等待；短等待有上限，每次发送重验外发许可与预算，重试后成功整次usage记unknown；鉴权、参数及坏响应不重试。失败区分阶段、安全原因和次数，仅明确计费码或402提示计费阻断。本条不代表新增真实质量或延迟评测。
+
 - 检索链补齐内部全路径计时；授权向量改为PostgreSQL内临时快照，避免整库向量往返，fast不准备无用词法。enhanced子问文本合批向量化、最多3路重排并行且按原序汇合；工具与召回参数不变。连接提交/清理、TEMP要求、冻结回放及真实对照见后端说明和evals。 本轮同8题成功MCP中位fast6.279→2.629秒、enhanced20.116→12.102秒，已标事实覆盖不变；16组冻结回放完全一致，3次失败等待单列，不宣称每题必快或语义零错误。
 
 - 本轮将MCP收敛为唯一search(query,prefix?,preset?)，撤销read_source注册，精准读取保留内部/HTTP；返回改为status/results，每项text/supports/source_path/source_ref，无支持空数组，不再返回missing/coverage或额外答案。
 - 新MCP链入口冻结本次授权资料、版本和路径，撤权及更新从新请求生效；HTTP旧实时复查和后台写入保护保留。fast向量Top5后一次证据选择，enhanced一次有界规划≤3子问，逐问双语L20/V20、2:3 RRF k10前20、重排5，汇合后统一原文补齐与一次选择。单命中1800、总6000参考token，最终0～5段，不缺证补搜。
-- 可信MCP profile增加可选allow_evidence_cloud，默认false；云两档还需全局生成许可，增强规划复用query服务许可。未配置local_bm25保持零云，status=retrieved且supports为空。新机制及真实对照结果见evals，历史两工具成绩不改写为单工具成绩。
+- 可信MCP profile保留可选allow_evidence_cloud，默认false；两档还需全局生成许可，增强规划复用query服务许可。未配置默认fast不等于取得正文外发许可。新机制及真实对照结果见evals，历史两工具成绩不改写为单工具成绩。
 
 以下保留各轮当时的交付记录，当前MCP契约以上述单工具为准。
 

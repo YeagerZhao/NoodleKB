@@ -112,17 +112,16 @@ def test_http_mcp_and_qa_pass_explicit_rerank_permission(hybrid_service):
 
 
 @pytest.mark.parametrize("failure", ["provider", "budget"])
-def test_transient_or_budget_failure_explicit_same_pool_k10_fallback(hybrid_service, failure):
+def test_rerank_failure_never_delivers_unreranked_pool(hybrid_service, failure):
     _, service, _, _, calls = prepare(hybrid_service, status=503 if failure == "provider" else 200)
     if failure == "budget":
         def refuse(*args):
             raise RerankError("rerank_budget_exhausted")
         service.rerank_before_send = refuse
-    result = service.search("needle", mode="hybrid", allow_cloud=True, allow_rerank_cloud=True)
-    assert result["rerank"]["actual"] is False and result["rerank"]["degraded_reason"]
-    assert result["rerank"]["rrf_k"] == 10 and result["rerank"]["pool_count"] == 8
-    assert [c["chunk_id"] for c in result["matches"]] == [c["chunk_id"] for c in result.rerank_state.pool[:5]]
-    assert len(calls) == (1 if failure == "provider" else 0)
+    code = "RERANK_PROVIDER_HTTP_ERROR" if failure == "provider" else "RERANK_BUDGET_EXHAUSTED"
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == code):
+        service.search("needle", mode="hybrid", allow_cloud=True, allow_rerank_cloud=True)
+    assert len(calls) == (2 if failure == "provider" else 0)
 
 
 @pytest.mark.parametrize("change", ["rerank_policy", "query_policy", "revoke_pool"])

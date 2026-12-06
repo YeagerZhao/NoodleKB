@@ -3,15 +3,16 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import math
-from time import perf_counter
 from urllib.parse import urlsplit
 
 import httpx
 
+from .provider_http import ProviderFailure, post_json, response_failure
+
 
 class RerankError(RuntimeError):
-    def __init__(self, code):
-        self.code = code
+    def __init__(self, code, failure: ProviderFailure | None = None):
+        self.code, self.failure = code, failure
         super().__init__(code)
 
 
@@ -67,26 +68,16 @@ class RerankClient:
             raise RerankError("rerank_invalid_counter")
         if any(counts[0] + value > self.config.max_input_tokens for value in counts[1:]):
             raise RerankError("rerank_input_too_long")
+        config = self.config
         try:
-            if before_send() is False:
-                raise PermissionError
-        except RerankError:
-            raise
-        except Exception:
-            raise RerankError("rerank_not_authorized") from None
-        started = perf_counter()
-        try:
-            with httpx.Client(transport=self._transport, timeout=30.0, follow_redirects=False,
-                              trust_env=True, verify=True) as client:
-                response = client.post(self.config.endpoint, headers={"Authorization": "Bearer " + self.config.api_key},
-                    json={"model": self.config.model, "input": {"query": query, "documents": documents},
-                          "parameters": {"top_n": len(documents), "return_documents": False}})
-        except httpx.TimeoutException:
-            raise RerankError("rerank_timeout") from None
-        except Exception:
-            raise RerankError("rerank_transport_error") from None
-        if not 200 <= response.status_code < 300:
-            raise RerankError("rerank_provider_http_error")
+            sent = post_json(config.endpoint, headers={"Authorization": "Bearer " + config.api_key},
+                json={"model": config.model, "input": {"query": query, "documents": documents},
+                      "parameters": {"top_n": len(documents), "return_documents": False}},
+                timeout_seconds=30.0, before_send=before_send, provider_id="dashscope",
+                model=config.model, transport=self._transport, permission_errors=(RerankError,))
+        except ProviderFailure as failure:
+            raise RerankError("rerank_" + failure.code_suffix, failure) from None
+        response = sent.response
         try:
             payload = response.json()
             results = payload["output"]["results"]
@@ -103,6 +94,7 @@ class RerankClient:
             if not isinstance(usage, dict) and usage != "unknown":
                 raise ValueError
         except (ValueError, KeyError, TypeError, OverflowError):
-            raise RerankError("rerank_invalid_response") from None
+            raise RerankError("rerank_invalid_response", response_failure(response,
+                provider_id="dashscope", model=config.model, attempts=sent.attempts)) from None
         return RerankResult(sorted(scores, key=lambda i: (-scores[i], i)), [scores[i] for i in range(len(documents))],
-                            usage, perf_counter()-started, self.config.profile_hash)
+                            sent.usage(usage), sent.elapsed_seconds, config.profile_hash)

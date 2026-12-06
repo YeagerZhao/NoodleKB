@@ -4,6 +4,7 @@ import json
 
 from .answers import AnswerError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .qa_context import count_tokens, reference_count
 
 SYSTEM_PROMPT = """Plan searches for the user's question. Return JSON with exactly parts, an array of 1 to 3 objects with exactly question, zh, en.
@@ -23,7 +24,7 @@ def plan_query(client, query, *, before_send, counter=None):
     try:
         response = client.generate(messages, before_send=before_send)
     except AnswerError as error:
-        raise KnowledgeError("PLAN_" + error.code.upper(), "查询规划暂不可用。", 503) from None
+        raise KnowledgeError("PLAN_" + error.code.upper(), public_error_message(error, "查询规划"), 503) from None
     payload = response.payload
     parts = payload.get("parts") if isinstance(payload, dict) and set(payload) == {"parts"} else None
     if (not isinstance(parts, list) or not 1 <= len(parts) <= 3 or any(

@@ -1,18 +1,19 @@
-"""One bounded chat/completions request; credentials and provider errors stay private."""
+"""Bounded chat/completions with one transient retry; credentials and provider errors stay private."""
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
 import math
-from time import perf_counter
 from urllib.parse import urlsplit
 
 import httpx
 
+from .provider_http import ProviderFailure, post_json, response_failure
+
 
 class AnswerError(RuntimeError):
-    def __init__(self, code):
-        self.code = code
+    def __init__(self, code, failure: ProviderFailure | None = None):
+        self.code, self.failure = code, failure
         super().__init__(code)
 
 
@@ -73,29 +74,20 @@ class AnswerClient:
                    or not m["content"].strip() for m in messages)
             or sum(len(m["content"].encode("utf-8")) for m in messages) > 1024 * 1024):
             raise AnswerError("answer_invalid_input")
-        try:
-            if before_send() is False:
-                raise PermissionError
-        except Exception:
-            raise AnswerError("answer_not_authorized") from None
-        body = {"model": self.config.model, "messages": messages, "temperature": 0,
-                "max_tokens": self.config.max_output_tokens, "stream": False,
+        config = self.config
+        body = {"model": config.model, "messages": messages, "temperature": 0,
+                "max_tokens": config.max_output_tokens, "stream": False,
                 "response_format": {"type": "json_object"}}
-        if self.config.provider_id == "deepseek":
+        if config.provider_id == "deepseek":
             body["thinking"] = {"type": "disabled"}
-        started = perf_counter()
         try:
-            with httpx.Client(transport=self._transport, timeout=self.config.timeout_seconds,
-                              follow_redirects=False, trust_env=True, verify=True) as client:
-                response = client.post(self.config.base_url.rstrip("/") + "/chat/completions",
-                                       headers={"Authorization": "Bearer " + self.config.api_key}, json=body)
-        except httpx.TimeoutException:
-            raise AnswerError("answer_timeout") from None
-        except Exception:
-            raise AnswerError("answer_transport_error") from None
-        elapsed = perf_counter() - started
-        if not 200 <= response.status_code < 300:
-            raise AnswerError("answer_provider_http_error")
+            sent = post_json(config.base_url.rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + config.api_key}, json=body,
+                timeout_seconds=config.timeout_seconds, before_send=before_send,
+                provider_id=config.provider_id, model=config.model, transport=self._transport)
+        except ProviderFailure as failure:
+            raise AnswerError("answer_" + failure.code_suffix, failure) from None
+        response = sent.response
         try:
             if len(response.content) > 1024 * 1024:
                 raise ValueError
@@ -109,7 +101,7 @@ class AnswerClient:
             if choice["message"].get("tool_calls") or choice["message"].get("refusal"):
                 raise ValueError
             payload = json.loads(choice["message"]["content"])
-            model = data.get("model", self.config.model)
+            model = data.get("model", config.model)
             if not isinstance(payload, dict) or not isinstance(model, str) or not model.strip():
                 raise ValueError
             usage = data.get("usage")
@@ -118,5 +110,6 @@ class AnswerClient:
             if usage != "unknown" and not isinstance(usage, dict):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeError):
-            raise AnswerError("answer_invalid_response") from None
-        return AnswerResult(payload, usage, elapsed, model)
+            raise AnswerError("answer_invalid_response", response_failure(response,
+                provider_id=config.provider_id, model=config.model, attempts=sent.attempts)) from None
+        return AnswerResult(payload, sent.usage(usage), sent.elapsed_seconds, model)

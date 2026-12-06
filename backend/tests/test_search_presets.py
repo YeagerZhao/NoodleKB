@@ -129,9 +129,9 @@ def test_mandatory_stage_failure_reaches_context_and_ask_without_generation(hybr
         kwargs = {"allow_generation_cloud": True} if method == service.ask_knowledge else {}
         with pytest.raises(KnowledgeError, check=lambda e: e.code == code and e.status == 503):
             method("needle", preset="enhanced", allow_query_cloud=True, allow_rerank_cloud=True, **kwargs)
-    assert len(translations) == 2 and service.answer_client.calls == []
-    assert len(embeddings.calls) == (0 if stage == "translation" else 2)
-    assert len(reranks) == (2 if stage == "rerank" else 0)
+    assert len(translations) == (4 if stage == "translation" else 2) and service.answer_client.calls == []
+    assert len(embeddings.calls) == (0 if stage == "translation" else 4 if stage == "embedding" else 2)
+    assert len(reranks) == (4 if stage == "rerank" else 0)
 
 
 def test_fast_embedding_failure_never_degrades_to_lexical(hybrid_service, monkeypatch):
@@ -143,7 +143,7 @@ def test_fast_embedding_failure_never_degrades_to_lexical(hybrid_service, monkey
     monkeypatch.setattr("noodlekb.retrieval.lexical_candidates", forbidden)
     with pytest.raises(KnowledgeError, check=lambda e: e.code == "EMBEDDING_PROVIDER_HTTP_ERROR"):
         service.search("needle", preset="fast", allow_cloud=True)
-    assert len(embeddings.calls) == 1 and translations == reranks == []
+    assert len(embeddings.calls) == 2 and translations == reranks == []
 
 
 def test_each_local_permission_is_required_before_any_outbound_call(hybrid_service):
@@ -221,7 +221,7 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
     original_answers = service.answer_client
     service.answer_client, service.planning_client = FakeSelection(), FakePlanning()
     client.app.state.mcp_profiles = parse_profiles({"$owner": {
-        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
+        "allowed_presets": ["fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
     result = rpc(client, OWNER, "tools/call", {"name": "search", "arguments": {
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")

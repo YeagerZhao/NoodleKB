@@ -5,6 +5,11 @@ import pytest
 
 from noodlekb.answers import AnswerClient, AnswerConfig, AnswerError
 
+@pytest.fixture(autouse=True)
+def no_retry_sleep(monkeypatch):
+    monkeypatch.setattr("noodlekb.provider_http.sleep", lambda seconds: None)
+
+
 
 SECRET = "synthetic-secret"
 BASE = "https://answer.example/v1"
@@ -48,21 +53,21 @@ def test_denied_generation_makes_zero_calls(permission):
 
 
 @pytest.mark.parametrize("status", [301, 401, 429, 500])
-def test_error_body_and_redirect_are_hidden_without_retries(status):
+def test_error_body_and_redirect_are_hidden_with_bounded_retry(status):
     client, calls = client_for(lambda request: httpx.Response(status, text=SECRET,
         headers={"Location": "https://other.example/leak"}))
     with pytest.raises(AnswerError, match="^answer_provider_http_error$"):
         client.generate([{"role": "user", "content": "public"}], before_send=lambda: True)
-    assert len(calls) == 1
+    assert len(calls) == (2 if status == 429 else 1)
 
 
-def test_timeout_is_sanitized_and_not_retried():
+def test_timeout_is_sanitized_and_retried_once():
     def fail(request):
         raise httpx.ReadTimeout(SECRET)
     client, calls = client_for(fail)
     with pytest.raises(AnswerError, match="^answer_timeout$"):
         client.generate([{"role": "user", "content": "public"}], before_send=lambda: True)
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("payload", [

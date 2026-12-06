@@ -151,19 +151,19 @@ read_source不再注册MCP；列表留HTTP/Web，精准固定版本读取留内�
 
 ### 配置MCP客户端
 
-可信本地NOODLE_MCP_CLIENT_PROFILES以client_id为键，本人用$owner。默认本地例子：
+可信本地NOODLE_MCP_CLIENT_PROFILES以client_id为键，本人用$owner。产品只有fast/enhanced、默认fast；以下示例保留默认关闭的正文外发许可：
 
 ~~~dotenv
-NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["local_bm25"],"default_preset":"local_bm25"}}
+NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast"],"default_preset":"fast","allow_evidence_cloud":false}}
 ~~~
 
 明确允许云证据服务时，可配置：
 
 ~~~dotenv
-NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["local_bm25","fast","enhanced"],"default_preset":"fast","allow_evidence_cloud":true}}
+NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast","enhanced"],"default_preset":"fast","allow_evidence_cloud":true}}
 ~~~
 
-allowed_presets包含local_bm25/fast/enhanced，default_preset必须在其中；可选allow_evidence_cloud默认false。未知客户端含本人默认local_bm25，零云；有结果返回retrieved、supports为空，没有做语义充分性判断。local_bm25不作为模型可传preset，模型省略时用连接默认。显式未获准fast/enhanced直接报错，不静默降级。配置变更重启生效。
+allowed_presets仅接受fast/enhanced，default_preset必须在其中；allow_evidence_cloud默认false。未知客户端含本人默认fast，但不获得正文外发许可；缺少许可或服务配置时明确报错。含local_bm25的旧profile会被拒绝，须人工改为fast/enhanced，并分别核对外发许可，不自动授云。显式未获准档位也报错，不静默换档；成功状态仅matched/partial/no_match，不再有retrieved。配置变更重启生效。
 
 fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWER_ALLOW_GENERATION_CLOUD=true，用一次正文LLM判断支持关系；fast另外需查询Embedding许可。enhanced的一次规划使用QUERY_TRANSLATION配置及NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD，另需向量及重排政策。各许可独立，模型不传allow_*，读权不自动等于外发权。
 
@@ -175,6 +175,14 @@ fast/enhanced都需allow_evidence_cloud=true、ANSWER服务配置及NOODLE_ANSWE
 原文组织补齐命中所在Markdown结构段或PDF块，固定同一修订/解析视图，Markdown不跨标题、PDF不跨页；单命中1800、总6000参考token。原始独立命中优先，合并真实位置重叠，不默认整章读取。相同源快照在请求内缓存，模型调用前数据库快照事务已关闭。
 
 入口一次捕获获准chunk、版本、路径和兼容向量，整个请求复用；撤权/资料更新从新请求生效，在途请求沿初始范围完成。HTTP旧search/context/ask保留实时复查和旧输出，不会因MCP迁移自动调用规划/证据模型；后台写入仍在发布前核对当前权限与版本。
+
+### 提供方失败与有界重试
+
+Embedding、回答（含规划、证据判断和旧ask）、重排、旧查询翻译四个客户端的提供方请求，遇临时网络、超时、限流或HTTP 502/503/504时最多重试一次。短等待有上限，原请求timeout预算限制第二次发送是否启动，返回时已超预算的结果不交付。HTTPX同步IO使用连接、读写等阶段超时，不能保证按总墙钟时间强制中断或固定总等待。每次发送前重新检查外发许可和预算；资料授权仍遵循上述MCP入口快照或HTTP实时检查规则。
+
+鉴权失败、参数错误和坏响应不重试；只有明确的提供方计费码或HTTP 402才提示计费阻断，超时不能称为欠费。公开错误格式为`阶段失败（提供方=安全provider_id；模型=安全model；分类=固定中文原因；HTTP=状态或无；尝试=实际发送次数）`，不透出原始响应。任何入口都不因云失败退回词法或未重排候选，也不把服务故障写成no_match。
+
+未重试的成功请求保留原usage；重试后成功时整次usage记unknown，不能因只取得第二次用量而把首次未知费用记0。此处是当前行为契约，不代表本轮新增真实模型、质量或耗时验证；历史实测和日期记录保留当时结果。
 
 历史两工具/Codex结果保留当时语义，本轮新单工具和真实质量另验，见[评测说明](../evals/README.md)。
 
@@ -229,7 +237,7 @@ HTTP `GET /v1/search` 把以下字段放在查询参数；MCP 只接收 query/pr
 
 增强档把 `preset` 改为 `enhanced`，另传 `allow_rerank_cloud=true`。`POST /v1/retrieve-context`、`POST /v1/ask-knowledge`（含 SSE）使用同一底层预设，但查询外发字段名为 `allow_query_cloud`；ask 的生成仍另须 `allow_generation_cloud`。选择增强不会自动取得任何外发许可。
 
-HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`top_k=1` 仅缩短最终输出，增强内部仍召回 L20/V20 并重排融合前20条。未提供 preset 时，search 原有1～20范围、mode选择及省略mode时的明确降级规则保留；context/ask 仍限1～5。fast 即使传了重排许可，也不执行翻译、BM25、RRF 或重排。
+HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`top_k=1` 仅缩短最终输出，增强内部仍召回 L20/V20 并重排融合前20条。未提供 preset 时，search 原有1～20范围和底层mode选择保留，但云失败不再自动降级；context/ask 仍限1～5。fast 即使传了重排许可，也不执行翻译、BM25、RRF 或重排。
 
 增强另需配置独立的查询翻译服务：
 
@@ -239,15 +247,15 @@ HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`to
 | QUERY_TRANSLATION_MODEL / QUERY_TRANSLATION_PROVIDER_ID | 明确模型和提供方；deepseek 会关闭 thinking |
 | NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD | 本机查询翻译政策，默认 false；同时核对本次查询外发许可 |
 
-翻译只发送原问题，不发送资料正文，也不请求答案、补充定义或动态选权；中文译为英文、英文反向译为中文。只接受一次有界的结构化译文，无自动修复或重试。它不借用回答生成许可，也不因生成许可为 true 而开放。原问题和译文优先同批向量编码，文档向量共用，向量查询仅执行一次。候选正文重排另外核对 `NOODLE_RERANK_ALLOW_CLOUD` 与本次重排许可。
+翻译只发送原问题，不发送资料正文，也不请求答案、补充定义或动态选权；中文译为英文、英文反向译为中文。只接受有界的结构化译文，不自动修复坏响应；临时传输失败仅按第7节的有界规则重试。它不借用回答生成许可，也不因生成许可为 true 而开放。原问题和译文优先同批向量编码，文档向量共用，向量查询仅执行一次。候选正文重排另外核对 `NOODLE_RERANK_ALLOW_CLOUD` 与本次重排许可。
 
-两个档位共用现有目录、授权和固定修订/解析视图回读。HTTP/内部响应增加 `requested_preset`、`actual_preset`、`preset_completed`、`search_profile_hash` 和各阶段状态；这些表示本次链路，不保证全库索引覆盖完整。必经步骤失败在共享 search 中抛出错误，context/ask 同步停止，生成次数为零；增强不会把未重排结果当成功档位交付。无当前获准资料可成功返回空列表；有合法资料但完全没有兼容向量时返回 `VECTOR_INDEX_NOT_READY`。部分向量覆盖可返回已核验结果，同时给出 `vector.status=partial`，不能据此判断全库无答案。旧无 preset 的显式 hybrid 重排降级仍按下节说明保留。
+两个档位共用现有目录、授权和固定修订/解析视图回读。HTTP/内部响应增加 `requested_preset`、`actual_preset`、`preset_completed`、`search_profile_hash` 和各阶段状态；这些表示本次链路，不保证全库索引覆盖完整。必经步骤失败在共享 search 中抛出错误，context/ask 同步停止，生成次数为零；增强不会把未重排结果当成功档位交付。无当前获准资料可成功返回空列表；有合法资料但完全没有兼容向量时返回 `VECTOR_INDEX_NOT_READY`。部分向量覆盖可返回已核验结果，同时给出 `vector.status=partial`，不能据此判断全库无答案。旧无preset调用也遵循同一失败边界，不再退回词法或未重排池。
 
-模板仍用 `v2 + lexical`、云默认关闭。900/135 与 v4/1024 是已选并评测的配置；按下节自行准备 tokenizer、切片和文档向量后再查询，不在 search 中暗中建索引。切片配置未变且输入兼容时复用已有向量，无需为增强档再建一份。
+切片模板仍用v2，旧HTTP诊断偏好为lexical；MCP默认fast，云许可仍默认关闭。900/135 与 v4/1024 是已选并评测的配置；按下节自行准备 tokenizer、切片和文档向量后再查询，不在 search 中暗中建索引。切片配置未变且输入兼容时复用已有向量，无需为增强档再建一份。
 
 ## G2 第三轮：向量与 RRF 检索
 
-三种模式使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；未引入近似索引；可显式选择独立授权的重排，问答入口见下文。实际评测、候选选择和宿主验收见 [评测与验证范围](../evals/README.md)。
+以下三种是旧HTTP/内部诊断和评测模式，不是产品档位；它们使用同一份切片、权限与固定版本回读：`lexical` 按词语匹配，`vector` 按语义相似度排序，`hybrid` 用 RRF 合并两路名次。向量保存在同一个 PostgreSQL 中，先用精确余弦排序；未引入近似索引；可显式选择独立授权的重排，问答入口见下文。实际评测、候选选择和宿主验收见 [评测与验证范围](../evals/README.md)。
 
 ### 配置向量服务
 
@@ -258,7 +266,7 @@ HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`to
 - 建文档向量：本人调用 `POST /v1/index/embeddings`，明确传 `allow_cloud=true`；仅覆盖本次固定资料和配置。PDF 的解析许可不替代这次许可。
 - 建查询向量：先在本地配置 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD=true`，HTTP 搜索再传 `allow_cloud=true`；MCP 由可信客户端 profile 允许对应档位。这只允许发送本次搜索句（增强档还包含译文），不重新发送原文。
 
-请求沿用用户已有系统代理和证书配置，保留 TLS 校验，禁止重定向；每批最多10条输入，连接及读写等待分别设为30秒，无自动重试；这不是整批总耗时保证。失败需本人检查后重新调用，已完整发布且输入与配置未变的文档向量可以复用。
+请求沿用用户已有系统代理和证书配置，保留TLS校验，禁止重定向；每批最多10条输入。提供方临时失败仅按第7节规则有界重试；预算限制第二次发送启动并阻止过期结果交付，不是同步IO的硬截止保证。已完整发布且输入与配置未变的文档向量可以复用。
 
 ### 同步、切片、向量化的顺序
 
@@ -279,9 +287,9 @@ HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`to
 | --- | --- |
 | 省略 mode，未允许查询外发 | 保持本地词法，兼容旧调用 |
 | 显式 `mode=vector` 或 `hybrid` | 必须满足两层查询许可；拒绝许可时零外发，临时失败也不伪装成词法成功 |
-| 省略 mode，允许查询外发 | 采用 `NOODLE_DEFAULT_SEARCH_MODE` 偏好；若选 vector/hybrid，临时服务故障可明确降级词法 |
+| 省略 mode，允许查询外发 | 采用 `NOODLE_DEFAULT_SEARCH_MODE` 偏好；若选vector/hybrid，临时服务故障报错，不降级词法 |
 
-模板偏好仍为 `lexical`。确认自己语料上的效果后，可在本地把 `NOODLE_DEFAULT_SEARCH_MODE` 改为 `vector` 或 `hybrid`；RRF 不保证优于单路。响应给出 `requested_mode`、`actual_mode` 和 `degraded_reason`，不要只凭有命中判断实际用了哪种算法。
+旧HTTP诊断模式的模板偏好仍为 `lexical`，不改变MCP默认fast。确认自己语料上的效果后，可在本地把 `NOODLE_DEFAULT_SEARCH_MODE` 改为 `vector` 或 `hybrid`；RRF 不保证优于单路。响应给出 `requested_mode`、`actual_mode` 和 `degraded_reason`，不要只凭有命中判断实际用了哪种算法。
 
 向量响应的 `vector` 包含 `eligible_files`、`indexed_files`、`complete` 和 `status`。覆盖统计只针对本次授权范围内、当前配置已完成词法索引的资料，`coverage_scope` 为 `current_authorized_lexical_index`；不是整个文件夹的摄入完整率。向量尚未全量建立时返回明确的 `partial`；没有可用向量时不发送搜索句，不把空结果解释为“知识库没有答案”。
 
@@ -291,7 +299,7 @@ HTTP 预设不与 `mode` 同传，`top_k` 仅允许1～5，冲突返回422。`to
 
 HTTP 搜索可传 `{"query":"示例条件","mode":"hybrid","allow_cloud":true,"allow_rerank_cloud":true,"top_k":5}`。服务先取词法和向量各20片，按片段身份去重，以等权RRF k10排列并截取前20片交给重排，再取最终命中；不会先截成5片。两路各20、重排最多20、默认输出5分别控制不同步骤；RRF的k10是排名公式常数，不是候选数。未选择这条路径时，原 hybrid 等权 k60 保持不变。
 
-重排响应给出 `rerank.requested`、`rerank.actual` 与 `rerank.degraded_reason`。旧无 preset 调用中，重排预算拒绝、超时或无效响应可明确降级到同一候选池的等权 k10，`actual=false`；这不算实际完成重排。增强预设固定重排，遇到这些错误直接失败，不返回可用于后续生成的部分命中。权限、版本或外发政策变化拒绝交付。发送前、响应后和最终交付前复核整个送出候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留 TLS 校验和系统代理、禁止重定向与自动重试。
+重排响应保留requested/actual等内部诊断。选择重排后，预算拒绝、最终超时或无效响应都使本次调用失败；旧无preset调用和增强档均不退回未重排候选，不返回可供后续生成的部分命中。权限、版本或外发政策变化拒绝交付，HTTP路径仍在发送前、响应后和最终交付前复核整个候选池。参考计数超过4000 tokens的输入拒绝发送，不静默截断；本地参考计数不等于提供方精确分词或账单。请求保留TLS校验和系统代理、禁止重定向；临时失败的有界重试见第7节。
 
 ### 可选的900-token结构切片
 
@@ -324,7 +332,7 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 上下文只合并真实页块/行字符位置重叠，超预算按排名从末尾舍弃完整单元，返回 `context.included_chunk_ids`、`dropped_chunk_ids` 和预算前后参考计数。模型返回带引用编号的 `claims` 和 `evidence_gaps`；服务生成 `answer` 与完整 `citations`，引用固定文件/修订/视图/页行和必要字符范围。运行时验证身份与授权，语义是否真正支持结论仍须评测或人工核对。
 
-`POST /v1/ask-knowledge/stream` 接受相同请求，返回 SSE `progress`，仅在正文完成格式、引用及当前权限/版本检查后发一个 `result`。任一证据撤权、撤回、观测失败、索引或已观察版本变化都会拒绝整份交付；`error` 不携带模型正文。没有证据或完整单元超过预算时不请求生成。此功能不追加搜索、不重试生成、不实现外层 Agent Loop；请求拒绝外发时调用数为零，所有回答接口均需有效客户端凭证。
+`POST /v1/ask-knowledge/stream` 接受相同请求，返回 SSE `progress`，仅在正文完成格式、引用及当前权限/版本检查后发一个 `result`。任一证据撤权、撤回、观测失败、索引或已观察版本变化都会拒绝整份交付；`error` 不携带模型正文。没有证据或完整单元超过预算时不请求生成。此功能不追加搜索、不重新生成或自动修复坏响应，不实现外层Agent Loop；临时传输失败只按第7节有界重试，请求拒绝外发时调用数为零，所有回答接口均需有效客户端凭证。
 
 
 ## 不生成答案的共享证据入口

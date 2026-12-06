@@ -115,7 +115,7 @@ def test_round_robin_keeps_subquestion_origins_and_bounds_joint_candidates():
     assert all(len(hit["query_parts"]) >= 1 for hit in combined)
 
 
-def test_evidence_provider_failure_is_error_without_no_match_or_retry():
+def test_evidence_provider_failure_is_error_without_no_match_or_search_loop_retry():
     class BrokenSelection(FakeSelection):
         def generate(self, messages, *, before_send):
             self.calls.append(messages)
@@ -157,6 +157,16 @@ def test_empty_scope_total_includes_cleanup_without_cloud_calls(monkeypatch):
                               index_profile=SimpleNamespace(tokenizer=None))
     monkeypatch.setattr(rag_search, "perf_counter", lambda: now[0])
     monkeypatch.setattr(rag_search.RequestScope, "from_service", lambda *args, **kwargs: scope)
-    result, audit = rag_search.search_knowledge(service, "absent?", preset="local_bm25")
+    service.embedding_client = service.answer_client = object()
+    service.allow_query_cloud = service.allow_generation_cloud = True
+    result, audit = rag_search.search_knowledge(service, "absent?", preset="fast", allow_evidence_cloud=True)
     assert result == {"status": "no_match", "results": []}
     assert audit["total_seconds"] == audit["timing"]["cleanup_seconds"] == 2.0
+
+
+def test_removed_local_preset_is_rejected_before_scope_or_cloud_work():
+    from types import SimpleNamespace
+    from noodlekb.rag_search import search_knowledge
+    service = SimpleNamespace(_require_running=lambda: None)
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "INVALID_SEARCH_PRESET"):
+        search_knowledge(service, "synthetic", preset="local_bm25")

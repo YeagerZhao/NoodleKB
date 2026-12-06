@@ -6,6 +6,11 @@ import pytest
 
 from noodlekb.embeddings import EmbeddingClient, EmbeddingConfig, EmbeddingError
 
+@pytest.fixture(autouse=True)
+def no_retry_sleep(monkeypatch):
+    monkeypatch.setattr("noodlekb.provider_http.sleep", lambda seconds: None)
+
+
 
 SECRET = "synthetic-api-secret"
 BASE_URL = "https://provider.example/private-endpoint/v1"
@@ -57,7 +62,7 @@ def test_request_response_order_and_actual_usage():
         "model": "text-embedding-v4", "input": ["public example one", "public example two"],
         "dimensions": 1024, "encoding_format": "float",
     }
-    assert request.extensions["timeout"] == {"connect": 30.0, "read": 30.0, "write": 30.0, "pool": 30.0}
+    assert all(0 < value <= 30.0 for value in request.extensions["timeout"].values())
     assert result.vectors == [vector(1), vector(2)]
     assert result.usage == {"prompt_tokens": 7, "total_tokens": 7}
     assert result.elapsed_seconds >= 0
@@ -141,14 +146,14 @@ def test_too_long_input_is_rejected_without_truncation():
 
 
 @pytest.mark.parametrize("status", [301, 400, 401, 429, 500])
-def test_http_error_is_not_retried_or_redirected_and_body_is_hidden(status):
+def test_http_error_retries_only_temporary_status_and_hides_body(status):
     def send(request):
         return httpx.Response(status, headers={"Location": "https://other.example/secret"}, text=SECRET + BASE_URL)
 
     client, calls = make_client(handler=send)
     with pytest.raises(EmbeddingError, match="^embedding_provider_http_error$"):
         client.embed(["public"], before_send=lambda: True)
-    assert len(calls) == 1
+    assert len(calls) == (2 if status == 429 else 1)
 
 
 @pytest.mark.parametrize("exception,code", [
@@ -156,14 +161,14 @@ def test_http_error_is_not_retried_or_redirected_and_body_is_hidden(status):
     (httpx.ConnectError(SECRET + BASE_URL), "embedding_transport_error"),
     (RuntimeError(SECRET + BASE_URL), "embedding_transport_error"),
 ])
-def test_transport_failure_is_sanitized_with_no_retry(exception, code):
+def test_transport_failure_is_sanitized_with_bounded_retry(exception, code):
     def fail(request):
         raise exception
 
     client, calls = make_client(handler=fail)
     with pytest.raises(EmbeddingError, match="^" + code + "$") as caught:
         client.embed(["public"], before_send=lambda: None)
-    assert len(calls) == 1
+    assert len(calls) == (2 if isinstance(exception, (httpx.TimeoutException, httpx.NetworkError)) else 1)
     assert SECRET not in repr(caught.value)
     assert caught.value.__suppress_context__
 

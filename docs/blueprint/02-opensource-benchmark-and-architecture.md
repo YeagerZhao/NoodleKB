@@ -109,7 +109,7 @@ flowchart TD
     J --> O["status/results：原文、supports、相对路径、固定引用"]
 ~~~
 
-local_bm25是未配置客户端的零云默认，不经过规划或语义模型；有结果返回retrieved与空supports，空结果no_match。它保留本地开箱可用，不把纯相关片段包装成完整可答。云档位fast也有一次后置正文模型调用，不能沿用旧纯向量延迟宣称新全链路速度。
+产品仅fast/enhanced，未配置客户端默认fast，但allow_evidence_cloud仍为false；条件不足时返回许可或配置错误，不自动开启云。fast也有一次后置正文模型调用，不能沿用旧纯向量延迟宣称新全链路速度。BM25保留在增强内部，HTTP mode=lexical仅作底层诊断/评测入口，不作为第三产品档位。
 
 **入口范围。** 一个短数据库快照事务捕获获授权chunk、文件/修订/视图、词项、兼容向量和相对路径，模型调用前关闭事务。之后只对捕获记录做BM25与精确余弦，内部精准读取只允许捕获三元组。撤权/资料更新对下次请求生效，不为重排与交付增加实时鉴权阶段；HTTP旧路径保持原live语义。
 
@@ -260,15 +260,17 @@ schema 可检查归属、修订、范围、哈希和顺序，不能证明正文�
 {"status":"partial","results":[{"text":"实际原文","supports":["获得支持的事项"],"source_path":"sources/example.pdf","source_ref":"固定版本及位置引用"}]}
 ~~~
 
-无支持为 `{"status":"no_match","results":[]}`。matched表示模型判断全部所问事项有支持，partial表示部分；local_bm25未做语义判断时有结果标retrieved、supports为空。没有missing/coverage或evidence跨数组索引，也不返回额外答案。普通错误通过MCP错误通道，不混成no_match；详细过程留内部诊断。
+无支持为 `{"status":"no_match","results":[]}`。matched表示模型判断全部所问事项有支持，partial表示部分；不再提供retrieved状态。没有missing/coverage或evidence跨数组索引，也不返回额外答案。普通错误通过MCP错误通道，不混成no_match；详细过程留内部诊断。
 
 source_path为获授权资料根相对路径，绝不返回任意绝对路径。source_ref形如noodlekb://sources/{file_id}/revisions/{revision_id}/views/{view_id}?page=8，Markdown用line_start/line_end，身份均为UUID；引用定位不是凭证。宿主自行配置资料根映射并用自己的读取能力打开当前文件，路径变化或复用不能改变固定引用；没有映射也可使用返回正文，不能承诺能打开历史原件。
 
 read_source、list_files、retrieve_context、ask均不注册MCP。精准read保留领域服务/受限HTTP及未来LangGraph内部tool；列表留HTTP/Web，HTTP ask/SSE保留兼容。历史两工具宿主验收保留当时语义，本轮单工具发现与调用另验。
 
-可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset和可选allow_evidence_cloud（默认false）；本人用$owner。未配客户端默认local_bm25，显式未获准档位直接报错。fast/enhanced还需allow_evidence_cloud与NOODLE_ANSWER_ALLOW_GENERATION_CLOUD，才能发送候选正文做证据判断；enhanced规划复用QUERY_TRANSLATION配置和许可，向量及重排继续独立许可。模型不传kind/mode/expansion/top_k/allow_*，不能自己升权。
+可信NOODLE_MCP_CLIENT_PROFILES按client_id配置allowed_presets、default_preset和可选allow_evidence_cloud（默认false）；本人用$owner。allowed_presets仅接受fast/enhanced，default_preset必须在其中。未配客户端默认fast但allow_evidence_cloud为false，缺少许可或配置直接报错；含local_bm25的旧profile须人工升级，不自动取得云许可。fast/enhanced还需allow_evidence_cloud与NOODLE_ANSWER_ALLOW_GENERATION_CLOUD，才能发送候选正文做证据判断；enhanced规划复用QUERY_TRANSLATION配置和许可，向量及重排继续独立许可。模型不传kind/mode/expansion/top_k/allow_*，不能自己升权。
 
-MCP使用入口捕获的本次权限与版本范围，不重复live鉴权；撤权从新请求生效。HTTP原search/context/ask的参数、诊断输出和实时检查保留，preset仍不能与mode同传；HTTP旧fast/enhanced不会因此自动启用MCP的规划/证据LLM。后台写入不沿用读快照，仍在提交前复核当前授权和版本。
+提供方临时失败最多重试一次，原timeout预算限制第二次发送启动及过期结果交付，不承诺同步IO硬截止；每次发送重验外发许可与预算；云失败不退回词法或未重排候选。错误区分阶段、安全原因和次数，不将超时称为欠费，完整规则见[后端说明](../../backend/README.md#提供方失败与有界重试)。
+
+MCP使用入口捕获的本次资料权限与版本范围，不重复live鉴权；撤权从新请求生效。HTTP原search/context/ask的参数、诊断输出和实时检查保留，preset仍不能与mode同传；HTTP旧fast/enhanced不会因此自动启用MCP的规划/证据LLM。后台写入不沿用读快照，仍在提交前复核当前授权和版本。
 
 以下为后续 G3/G4 领域写入设计，本轮不实现或注册：
 

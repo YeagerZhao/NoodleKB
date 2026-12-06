@@ -10,7 +10,7 @@ from test_rag_search import FakeSelection
 
 def profile(client, name="reader", default="fast", evidence=True):
     client.app.state.mcp_profiles = parse_profiles({name: {
-        "allowed_presets": ["local_bm25", "fast", "enhanced"], "default_preset": default,
+        "allowed_presets": ["fast", "enhanced"], "default_preset": default,
         "allow_evidence_cloud": evidence}})
 
 
@@ -27,7 +27,7 @@ def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_servic
     grant(client, "reader", doc)
     for headers in (OWNER, b):
         result = call(client, headers, preset="fast")
-        assert result.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(result)
+        assert result.get("isError") and "EVIDENCE_NOT_AUTHORIZED" in str(result)
     service.allow_query_cloud = False
     denied = call(client, a)
     assert denied.get("isError") and "EMBEDDING_NOT_AUTHORIZED" in str(denied)
@@ -39,6 +39,7 @@ def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_servic
     assert structured(result)["status"] == "matched"
     assert set(evidence) == {"text", "supports", "source_path", "source_ref"}
     assert parse_source_ref(evidence["source_ref"])["file_id"] == doc["file_id"]
+    profile(client, name="other")  # Cloud consent does not grant any source documents.
     other = call(client, b)
     assert not other.get("isError") and structured(other) == {"status": "no_match", "results": []}
     identity = parse_source_ref(evidence["source_ref"])
@@ -61,7 +62,7 @@ def test_profile_changes_apply_to_next_request_without_shared_hook_mutation(hybr
     assert not first.get("isError") and structured(first)["status"] == "matched"
     count = len(embeddings.calls)
     second = call(client, a, preset="fast")
-    assert second.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(second)
+    assert second.get("isError") and "EVIDENCE_NOT_AUTHORIZED" in str(second)
     assert len(embeddings.calls) == count and service.embedding_before_send is change_profile
 
 
@@ -117,3 +118,21 @@ def test_fixed_historical_reads_remain_http_only_and_respect_grants(hybrid_servi
     assert denied.status_code == 404
     grant(client, "reader", doc, allowed=False)
     assert client.get(route, headers=a, params=args).status_code == 404
+
+
+def test_mcp_provider_failure_reports_stage_and_attempts_without_fallback(hybrid_service):
+    client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
+    service.answer_client = FakeSelection()
+    actor = create_client(client, "reader")
+    grant(client, "reader", next(iter(docs.values())))
+    profile(client)
+    embeddings.fail = True
+    result = call(client, actor)
+    assert result.get("isError") is True
+    message = str(result)
+    assert "EMBEDDING_PROVIDER_HTTP_ERROR" in message
+    assert "查询向量失败" in message and "HTTP=503" in message and "尝试=2" in message
+    assert "synthetic provider private response" not in message
+    assert "no_match" not in message and "results" not in message
+    assert len(embeddings.calls) == 2
+    assert translations == reranks == service.answer_client.calls == []

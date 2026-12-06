@@ -4,6 +4,7 @@ import json
 
 from .answers import AnswerError
 from .errors import KnowledgeError
+from .provider_http import public_error_message
 from .qa_context import count_tokens, reference_count
 from .source_refs import make_source_ref
 
@@ -43,7 +44,7 @@ def select_evidence(client, query, context, *, before_send, counter=None):
     try:
         response = client.generate(messages, before_send=before_send)
     except AnswerError as error:
-        raise KnowledgeError("EVIDENCE_" + error.code.upper(), "证据判断暂不可用。", 503) from None
+        raise KnowledgeError("EVIDENCE_" + error.code.upper(), public_error_message(error, "证据判断"), 503) from None
     payload = response.payload
     def invalid():
         raise KnowledgeError("EVIDENCE_INVALID_RESPONSE", "证据判断格式或选择无效。", 502)

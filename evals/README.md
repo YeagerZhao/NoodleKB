@@ -367,7 +367,7 @@ MCP当前只注册`search(query,prefix?,preset?)`与`read_source(source_ref,loca
 
 ## 单 search、原文补齐与语义证据选择（2026-12-06）
 
-当前MCP已改为唯一 `search(query,prefix?,preset?)`。成功返回 `status/results`，每条仅 `text/supports/source_path/source_ref`；无支持返回 `no_match` 和空数组，不另生成最终答案。`read_source` 不再注册，领域服务/HTTP精准读取保留。未配置的本地BM25保持零云，`retrieved`表示尚未判断语义支持，不能当作完整可答。
+当前MCP已改为唯一 `search(query,prefix?,preset?)`。成功返回 `status/results`，每条仅 `text/supports/source_path/source_ref`；无支持返回 `no_match` 和空数组，不另生成最终答案。`read_source` 不再注册，领域服务/HTTP精准读取保留。未配置的本地BM25保持零云，`retrieved`表示尚未判断语义支持，不能当作完整可答。当前契约已更新为仅fast/enhanced、默认fast但正文外发许可仍关闭；不再支持local_bm25/retrieved，云失败不降级，仅临时提供方失败可重试一次，原timeout预算控制第二次发送启动及过期结果交付，不承诺同步IO硬截止，此变更不改写本节历史实测。
 
 本轮复用24份真实资料、1779个900/135结构切片、MinerU冻结解析及v4/1024文档向量，不重解析或重新调用文档向量化。评测在明确的本机测试库新建隔离schema，载入逐条核验的缓存向量；原冻结schema与日常库没有改写。私人原件、问题、模型输入、逐题结果、向量和账本仍只保存在忽略目录。参考事实由Agent依据真实原文构建，未经人工金标；新题也是组合开发题，不能称独立盲测。
 

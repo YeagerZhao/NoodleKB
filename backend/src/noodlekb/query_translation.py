@@ -6,13 +6,13 @@ import hashlib
 import json
 import math
 import re
-from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 
-from .errors import KnowledgeError
+from .provider_http import ProviderFailure, post_json, response_failure
+
 
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -31,8 +31,8 @@ _PROMPT = (
 class TranslationError(RuntimeError):
     """Only fixed codes escape; no endpoint, key or provider body is included."""
 
-    def __init__(self, code: str):
-        self.code = code
+    def __init__(self, code: str, failure: ProviderFailure | None = None):
+        self.code, self.failure = code, failure
         super().__init__(code)
 
 
@@ -103,7 +103,7 @@ class TranslationClient:
         self._transport = transport
 
     def translate(self, query: str, *, before_send: Callable[[], object]) -> TranslationResult:
-        """One request with only the original query; no retry, repair or truncation.
+        """One query-only request with at most one transient retry; no repair or truncation.
 
         The permission callback runs before any network activity. KnowledgeError keeps
         its service-level reason; other callback failures become a fixed denial code.
@@ -126,29 +126,18 @@ class TranslationClient:
         if config.provider_id == "deepseek":
             body["thinking"] = {"type": "disabled"}
         try:
-            if before_send() is False:
-                raise TranslationError("translation_not_authorized")
-        except KnowledgeError:
-            raise
-        except Exception:
-            raise TranslationError("translation_not_authorized") from None
-
-        started = perf_counter()
+            sent = post_json(config.base_url.rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + config.api_key}, json=body,
+                timeout_seconds=config.timeout_seconds, before_send=before_send,
+                provider_id=config.provider_id, model=config.model, transport=self._transport)
+        except ProviderFailure as failure:
+            raise TranslationError("translation_" + failure.code_suffix, failure) from None
         try:
-            # Keep TLS verification and the user's certificate/system proxy setup.
-            with httpx.Client(transport=self._transport, timeout=config.timeout_seconds,
-                              follow_redirects=False, trust_env=True, verify=True) as client:
-                response = client.post(config.base_url.rstrip("/") + "/chat/completions",
-                                       headers={"Authorization": "Bearer " + config.api_key}, json=body)
-        except httpx.TimeoutException:
-            raise TranslationError("translation_timeout") from None
-        except Exception:
-            raise TranslationError("translation_transport_error") from None
-        elapsed = perf_counter() - started
-        if not 200 <= response.status_code < 300:
-            raise TranslationError("translation_provider_http_error")
-        text, usage, model = self._validate_response(response, query, target, config.model)
-        return TranslationResult(text, target, usage, elapsed, config.profile_hash, model)
+            text, usage, model = self._validate_response(sent.response, query, target, config.model)
+        except TranslationError as error:
+            raise TranslationError(error.code, response_failure(sent.response,
+                provider_id=config.provider_id, model=config.model, attempts=sent.attempts)) from None
+        return TranslationResult(text, target, sent.usage(usage), sent.elapsed_seconds, config.profile_hash, model)
 
     def _validate_response(self, response: httpx.Response, query: str, target: str, requested_model: str):
         try:

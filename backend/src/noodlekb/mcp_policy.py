@@ -7,12 +7,12 @@ from types import MappingProxyType
 
 from .errors import KnowledgeError
 
-PRESETS = frozenset({"local_bm25", "fast", "enhanced"})
+PRESETS = frozenset({"fast", "enhanced"})
 
 @dataclass(frozen=True)
 class ClientProfile:
-    allowed_presets: frozenset[str] = frozenset({"local_bm25"})
-    default_preset: str = "local_bm25"
+    allowed_presets: frozenset[str] = frozenset({"fast"})
+    default_preset: str = "fast"
     allow_evidence_cloud: bool = False
 
 DEFAULT_PROFILE = ClientProfile()
@@ -43,6 +43,8 @@ def parse_profiles(raw):
                 or not isinstance(value, dict) or not {"allowed_presets", "default_preset"} <= set(value) or bool(set(value) - {"allowed_presets", "default_preset", "allow_evidence_cloud"})):
             raise ValueError("Invalid MCP client profile")
         allowed, default = value["allowed_presets"], value["default_preset"]
+        if default == "local_bm25" or (isinstance(allowed, list) and "local_bm25" in allowed):
+            raise ValueError("local_bm25 has been removed; configure fast/enhanced and explicitly authorize cloud access")
         if (not isinstance(allowed, list) or not allowed or any(not isinstance(p, str) or p not in PRESETS for p in allowed)
                 or len(set(allowed)) != len(allowed) or not isinstance(default, str) or default not in allowed):
             raise ValueError("Invalid MCP preset permissions")
