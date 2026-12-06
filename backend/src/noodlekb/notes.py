@@ -9,22 +9,49 @@ from .access import OWNER, require_read
 from .errors import KnowledgeError
 from .file_lifecycle import path_key
 from .models import SourceFile
-from .note_contracts import prepare_input, require_owner, validate_source
-from .note_files import inspect_note_file
+from .note_contracts import bounded_string, prepare_input, require_owner, validate_source
+from .note_files import inspect_note_file, require_note_edit_supported
 from .note_models import ACTIVE_OPERATION_STATES, Note, NoteOperation, NoteRevision
 from .note_operations import NoteOperations, now, operation_record, public_operation, same_content
 
 
-def managed_note_paths(service):
+def managed_note_inventory(service):
+    """Recognize paths and owned filesystem objects, including moved notes."""
     with Session(service.engine) as session:
-        published = set(session.scalars(select(Note.path_key)))
-        pending = set(session.scalars(select(NoteOperation.path_key).where(NoteOperation.state.in_(ACTIVE_OPERATION_STATES))))
-        return published | pending
+        published = list(session.execute(select(Note.path_key, NoteRevision.file_identity).outerjoin(
+            NoteRevision, Note.current_revision_id == NoteRevision.revision_id,
+        )))
+        pending = list(session.execute(select(NoteOperation.path_key, NoteOperation.target_identity,
+                                              NoteOperation.payload).where(
+            NoteOperation.state.in_(ACTIVE_OPERATION_STATES),
+        )))
+    paths = {key for key, _ in published} | {key for key, _, _ in pending}
+    identities = {identity for _, identity in published if identity is not None}
+    for _, target_identity, payload in pending:
+        expected_identity = (payload.get("expected") or {}).get("identity")
+        identities.update(identity for identity in (target_identity, expected_identity) if identity is not None)
+    return paths, identities
 
 
-def require_unmanaged_note_path(service, key):
-    if key in managed_note_paths(service):
+def managed_note_paths(service):
+    return managed_note_inventory(service)[0]
+
+
+def require_unmanaged_note_path(service, key, identity=None, *, inventory=None):
+    paths, identities = managed_note_inventory(service) if inventory is None else inventory
+    if key in paths:
         raise KnowledgeError("NOTE_MANAGED_PATH", "该路径由笔记保存操作管理，不能作为原文同步。", 409)
+    if identity is not None and identity in identities:
+        raise KnowledgeError("NOTE_PATH_CHANGED", "该文件是已移动的受管笔记，不能登记为原文；请核对并恢复笔记路径。", 409)
+
+
+def _require_note_read(session, actor, note, revision):
+    try:
+        require_read(session, actor, note.source_file_id, revision.source_revision_id, revision.source_view_id)
+    except KnowledgeError as error:
+        if error.code != "FILE_NOT_FOUND":
+            raise
+        raise KnowledgeError("NOTE_NOT_FOUND", "找不到可读取的笔记或修订。", 404) from None
 
 
 class NoteService:
@@ -62,6 +89,9 @@ class NoteService:
                     operation_id = None
             if operation_id is not None:
                 return self.operations._apply_locked(operation_id)
+            if note_id is not None:
+                # Deterministic capability failures must not reserve the path.
+                require_note_edit_supported()
             validate_source(self.service, payload)
             key = path_key(payload["relative_path"])
             with Session(self.service.engine) as session:
@@ -111,7 +141,7 @@ class NoteService:
             revision = session.get(NoteRevision, target) if target else None
             if note is None or revision is None or revision.note_id != note.note_id:
                 raise KnowledgeError("NOTE_NOT_FOUND", "找不到可读取的笔记或修订。", 404)
-            require_read(session, actor, note.source_file_id, revision.source_revision_id, revision.source_view_id)
+            _require_note_read(session, actor, note, revision)
             if revision_id is None:
                 pending = session.scalar(select(NoteOperation.operation_id).where(
                     NoteOperation.path_key == note.path_key, NoteOperation.state.in_(ACTIVE_OPERATION_STATES),
@@ -121,19 +151,29 @@ class NoteService:
                 observed = inspect_note_file(self.service, note.relative_path)
                 if observed is None or observed["identity"] != revision.file_identity or not same_content(observed, revision):
                     raise KnowledgeError("NOTE_EXTERNAL_CHANGE", "笔记文件存在外部修改，请读取指定历史修订。", 409)
-            content = self.service._decode(self.service._snapshot_bytes(revision))
+            content = self.service._snapshot_bytes(revision).decode("utf-8")
             result = {"note_id": note.note_id, "relative_path": note.relative_path, "revision_id": revision.revision_id,
                       "version": revision.version, "title": revision.title, "markdown": content,
                       "source_file_id": note.source_file_id, "source_revision_id": revision.source_revision_id,
                       "source_view_id": revision.source_view_id, "source_scope": revision.source_scope,
                       "content_sha256": revision.content_sha256}
-            require_read(session, actor, note.source_file_id, revision.source_revision_id, revision.source_view_id)
+            _require_note_read(session, actor, note, revision)
             return result
 
     def get_operation(self, operation_id, *, actor=OWNER):
         require_owner(actor)
         self.service._require_running()
         return public_operation(self.operations.load(operation_id))
+
+    def find_operation(self, idempotency_key, *, actor=OWNER):
+        require_owner(actor)
+        self.service._require_running()
+        bounded_string(idempotency_key, "idempotency_key", 128)
+        with Session(self.service.engine) as session:
+            operation = session.scalar(select(NoteOperation).where(NoteOperation.idempotency_key == idempotency_key))
+            if operation is None:
+                raise KnowledgeError("NOTE_OPERATION_NOT_FOUND", "找不到该笔记操作。", 404)
+            return public_operation(operation_record(operation))
 
     def recover_operation(self, operation_id, *, actor=OWNER):
         require_owner(actor)

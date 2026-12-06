@@ -51,6 +51,13 @@ def install_note_routes(app, require_actor, require_owner):
     ):
         return _response(app.state.notes.read_note(note_id, revision_id=revision_id, actor=actor))
 
+    @router.get("/note-operations", dependencies=[Depends(require_owner)])
+    def find_operation(
+        actor: Annotated[Actor, Depends(require_actor)],
+        idempotency_key: Annotated[str, Query(min_length=1, max_length=128)],
+    ):
+        return _response(app.state.notes.find_operation(idempotency_key, actor=actor))
+
     @router.get("/note-operations/{operation_id}", dependencies=[Depends(require_owner)])
     def get_operation(operation_id: str, actor: Annotated[Actor, Depends(require_actor)]):
         return _response(app.state.notes.get_operation(operation_id, actor=actor))

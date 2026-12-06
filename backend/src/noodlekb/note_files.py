@@ -137,11 +137,16 @@ def _windows_stream(target, *, create, writable):
         raise
 
 
+def require_note_edit_supported():
+    if not _WINDOWS:
+        raise KnowledgeError("NOTE_EDIT_UNSUPPORTED", "当前平台尚不支持受保护的笔记覆盖，请保留候选。", 409)
+
+
 @contextmanager
 def exclusive_note_file(service, relative_path, *, create=False):
     """Yield one binary handle; Windows exclusivity lasts until context exit."""
-    if not _WINDOWS and not create:
-        raise KnowledgeError("NOTE_EDIT_UNSUPPORTED", "当前平台尚不支持受保护的笔记覆盖，请保留候选。", 409)
+    if not create:
+        require_note_edit_supported()
     target = _target(service, relative_path, create_parents=create)
     try:
         stream = _windows_stream(target, create=create, writable=True) if _WINDOWS else target.open("x+b")

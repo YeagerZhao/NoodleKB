@@ -107,3 +107,64 @@ def test_direct_alias_cannot_register_a_published_note_as_source(note_library):
             alias.rmdir()
         else:
             alias.unlink()
+
+@pytest.mark.parametrize("moved_path", ["notes/moved.md", "reference/moved.md"])
+def test_scan_excludes_renamed_published_note_before_reconciliation(note_library, monkeypatch, moved_path):
+    service, notes, source, root = note_library
+    saved = create(notes, source, "notes/first.md", "rename-scan")
+    moved = root / moved_path
+    moved.parent.mkdir(exist_ok=True)
+    (root / "notes/first.md").rename(moved)
+    (root / "notes/unmanaged.md").write_text("# Ordinary source\n", encoding="utf-8")
+    discovered = []
+    reconcile = folder_sync.reconcile_paths
+
+    def record_candidates(service, candidates, *, complete):
+        discovered.extend(Path(path).as_posix() for path in candidates)
+        return reconcile(service, candidates, complete=complete)
+
+    monkeypatch.setattr(folder_sync, "reconcile_paths", record_candidates)
+    result = folder_sync.sync_folder(service)
+    assert moved_path not in discovered
+    assert result["status"] == "partial" and result["failed_count"] == 1
+    assert [(item["relative_path"], item["code"]) for item in result["errors"]] == [(moved_path, "NOTE_PATH_CHANGED")]
+    assert {item["relative_path"] for item in result["files"]} == {"source.md", "notes/unmanaged.md"}
+    assert {item["relative_path"] for item in service.list_files()} == {"source.md", "notes/unmanaged.md"}
+    assert notes.read_note(saved["note_id"], revision_id=saved["revision_id"])["markdown"] == moved.read_bytes().decode("utf-8")
+    assert moved.exists() and not (root / "notes/first.md").exists()
+
+
+@pytest.mark.parametrize("moved_path", ["notes/moved.md", "reference/moved.md"])
+def test_direct_sync_rejects_renamed_published_note(note_library, moved_path):
+    service, notes, source, root = note_library
+    saved = create(notes, source, "notes/first.md", "rename-direct")
+    moved = root / moved_path
+    moved.parent.mkdir(exist_ok=True)
+    (root / "notes/first.md").rename(moved)
+    with pytest.raises(KnowledgeError, check=lambda error: error.code == "NOTE_PATH_CHANGED"):
+        service.sync_markdown(moved_path)
+    assert [item["file_id"] for item in service.list_files()] == [source["file_id"]]
+    assert notes.read_note(saved["note_id"], revision_id=saved["revision_id"])["markdown"] == moved.read_bytes().decode("utf-8")
+
+
+def test_renamed_pending_note_excluded_and_not_directly_ingested(note_library, monkeypatch):
+    service, notes, source, root = note_library
+
+    def interrupted(self, operation_id):
+        raise RuntimeError("Synthetic crash before database publication")
+
+    monkeypatch.setattr(NoteOperations, "_finalize_locked", interrupted)
+    with pytest.raises(RuntimeError, match="Synthetic crash"):
+        create(notes, source, "notes/pending.md", "pending-rename")
+    with Session(service.engine) as session:
+        operation = session.scalar(select(NoteOperation).where(NoteOperation.idempotency_key == "pending-rename"))
+        assert operation is not None and operation.state == "FILE_APPLIED" and operation.target_identity
+    moved = root / "notes/moved-pending.md"
+    (root / "notes/pending.md").rename(moved)
+    before_reconciliation(monkeypatch, {"notes/moved-pending.md"})
+    result = folder_sync.sync_folder(service)
+    assert [(item["relative_path"], item["code"]) for item in result["errors"]] == [("notes/moved-pending.md", "NOTE_PATH_CHANGED")]
+    with pytest.raises(KnowledgeError, check=lambda error: error.code == "NOTE_PATH_CHANGED"):
+        service.sync_markdown("notes/moved-pending.md")
+    assert [item["file_id"] for item in service.list_files()] == [source["file_id"]]
+    assert moved.exists()

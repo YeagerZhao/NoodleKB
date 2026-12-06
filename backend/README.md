@@ -420,6 +420,7 @@ fast不准备不用的BM25词频。enhanced完成许可检查后，由网络work
 | POST /v1/notes | 本人创建；201返回operation_id、note_id、revision_id、version、relative_path及COMPLETED |
 | PUT /v1/notes/{note_id} | 本人提交完整正文和base_revision_id；旧版本不能覆盖新版本 |
 | GET /v1/notes/{note_id}?revision_id=... | 按原文的实际修订及解析视图授权读取；省略版本读取当前，指定版本读取历史 |
+| GET /v1/note-operations?idempotency_key=... | 本人凭原请求幂等键找回操作；未知键404，不返回正文或内部payload |
 | GET /v1/note-operations/{operation_id} | 本人查看状态、错误码及保存回执，不含正文 |
 | POST /v1/note-operations/{operation_id}/recover | 本人继续未完成保存；已完成则返回原回执 |
 | POST /v1/note-operations/{operation_id}/cancel | 本人取消尚未写入候选且仍可确认原状态的操作；已写候选不能假装取消成功 |
@@ -443,10 +444,12 @@ PDF来源用 `{"page_start":1,"page_end":3}`，Markdown用上面的行段；均�
 
 编辑沿用同一note_id、relative_path及source_file_id，提交全量正文、**新**幂等键和读取时的base_revision_id。source_revision_id、source_view_id及范围可明确更新，旧笔记修订保留旧绑定。同键同请求重放原回执；同键改正文返回IDEMPOTENCY_CONFLICT。普通旧base返回NOTE_VERSION_CONFLICT，外部编辑/替换返回NOTE_EXTERNAL_CHANGE，目标已存在返回TARGET_EXISTS。不要为绕过冲突直接换key反复提交，应先读取并处理变更。
 
-GET返回身份、当前或指定revision_id、version、title、markdown、来源三元组、source_scope及content_sha256。非本人只可读其获授权原文修订/视图所派生的笔记，不能因知道note_id而读到其他版本。默认读取发现未完成保存或外部改动时明确报错，指定历史修订仍从快照读取。
+保存失败或首次回执丢失时，保留原idempotency_key，先用上表查询找回operation_id、state和error_code，再按ID查看、recover或在安全条件下cancel。查询只限本人，键长度1–128；同键重试仍有冲突时也能找回这次操作，无需查数据库。未知键返回NOTE_OPERATION_NOT_FOUND。
 
-**首版平台范围：** Windows后端使用同一独占文件句柄核对身份和正文、写入及fsync，并持有至数据库提交完成，避免检查后被编辑器替换。目标被占用时返回NOTE_FILE_BUSY。其他平台可以创建和读取，编辑已有文件及需要重新打开文件的恢复明确返回NOTE_EDIT_UNSUPPORTED；没有验证通用跨平台编辑，不自动降级成覆盖。
+GET返回身份、当前或指定revision_id、version、title、markdown、来源三元组、source_scope及content_sha256。笔记按提交的UTF-8字节保存并解码，保留开头的U+FEFF，因此返回正文重新编码后的SHA应与content_sha256一致。无权读取与笔记/修订不存在统一返回相同的NOTE_NOT_FOUND、message及404；存储故障仍单独报错。非本人只可读其获授权原文修订/视图所派生的笔记，不能因知道note_id而读到其他版本。默认读取发现未完成保存或外部改动时明确报错，指定历史修订仍从快照读取。
+
+**首版平台范围：** Windows后端使用同一独占文件句柄核对身份和正文、写入及fsync，并持有至数据库提交完成，避免检查后被编辑器替换。目标被占用时返回NOTE_FILE_BUSY。其他平台可以创建和读取，新编辑在保存候选或登记操作之前返回NOTE_EDIT_UNSUPPORTED，原当前版仍可读且不占用路径；已完成幂等请求照常回放。需要重新打开文件的恢复仍受平台限制；没有验证通用跨平台编辑，不自动降级成覆盖。
 
 操作依次为PREPARED（已保存候选与意图）→ FILE_APPLIED（文件写好）→ COMPLETED（版本发布）；冲突保留CONFLICT。恢复核对的是同一个文件对象及其字节，不能只因哈希相同认领外部文件。缺失的已拥有目标、半写或外部修改保留现场，不自动删除或回滚。已写候选优先recover；cancel仅在新建目标仍不存在且未认领，或编辑目标仍为原对象原字节时成立。
 
-已发布笔记和未解决操作的具体目标不会被目录同步/单文件接入重新登记为原件；notes目录里未登记的普通Markdown仍可同步。当前不新增MCP工具，原有NoodleKB_Search不变。后续生成工作流和Web会复用本服务；模型发起的风险改写在接入时再绑定具体候选确认。
+已发布笔记和未解决操作按路径及已记录文件身份与原件隔离。笔记在资源管理器改名或移到其他子目录后，扫描先将其排除并给出NOTE_PATH_CHANGED，直接同步也拒绝；当前不自动更新笔记路径，可恢复登记路径后继续使用，历史仍按修订读取。notes目录里未登记的普通Markdown仍可同步。当前不新增MCP工具，原有NoodleKB_Search不变。后续生成工作流和Web会复用本服务；模型发起的风险改写在接入时再绑定具体候选确认。

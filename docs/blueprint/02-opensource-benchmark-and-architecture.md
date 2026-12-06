@@ -260,7 +260,7 @@ read_source、list_files、retrieve_context、ask均不注册MCP。精准read保
 
 MCP使用入口捕获的本次资料权限与版本范围，不重复live鉴权；撤权从新请求生效。HTTP原search/context/ask的参数、诊断输出和实时检查保留，preset仍不能与mode同传；HTTP旧fast/enhanced不会因此自动启用MCP的规划/证据LLM。后台写入不沿用读快照，仍在提交前复核当前授权和版本。
 
-G3-A当前提供OWNER受限HTTP：POST /v1/notes、PUT/GET /v1/notes/{note_id}，以及GET操作状态、POST恢复/取消。请求和响应详见[笔记保存接口](../../backend/README.md#来源笔记保存g3-a)。直接提交完整正文表示本人明确保存，版本/外部修改保护始终生效；没有新增MCP写工具。模型改写人工笔记的候选审批随生成/Agent接入实现。
+G3-A当前提供HTTP：POST /v1/notes、PUT/GET /v1/notes/{note_id}，以及按幂等键/操作ID查询、POST恢复/取消。写入及操作管理限OWNER，GET笔记继承原文授权；首次回执丢失仍可凭原key找回操作。请求和响应详见[笔记保存接口](../../backend/README.md#来源笔记保存g3-a)。直接提交完整正文表示本人明确保存，版本/外部修改保护始终生效；没有新增MCP写工具。模型改写人工笔记的候选审批随生成/Agent接入实现。
 
 以下是后续G3/G4的生成和外部委托能力，尚未注册为工具：
 
@@ -310,7 +310,7 @@ G3-A已实施的笔记文件操作：
 
 - 新建：限定notes下的普通.md；Windows用CREATE_NEW，不覆盖已存在目标，正文从不可变候选快照写入。
 - 编辑：核对基础修订及磁盘文件身份/字节。Windows用同一独占句柄完成核对、写入及flush/fsync，并持有至数据库发布，明确返回占用或冲突。不是“检查一次后os.replace”的覆盖方案。
-- 其他平台：可创建和读取；当前已有文件编辑及需要重新打开的恢复明确返回NOTE_EDIT_UNSUPPORTED，不宣称跨平台写入已验证。
+- 其他平台：可创建和读取；新编辑在候选/操作入账前拒绝，不留下待处理占用，已有完成回执可重放。需要重新打开文件的恢复仍受平台限制，不宣称跨平台写入已验证。
 - 原件移动属于后续整理，不借笔记接口改写原件；同卷、目标不存在、身份保持等原语随G3-E实现。
 
 文件系统和PG不共享事务。先保存候选快照和PREPARED操作，取得可证明的目标身份后写盘，记FILE_APPLIED；同一事务发布Note/NoteRevision、更新当前指针并记COMPLETED。文件写好但版本尚未发布时，不对外宣称已完成或可检索。
@@ -326,7 +326,7 @@ G3-A已实施的笔记文件操作：
 | 已拥有目标消失、半写、外部改动、源/版本条件失效 | 明确冲突，候选与历史保留，不自动删除或覆盖回滚 |
 | 编辑器占用或平台不支持 | 明确返回NOTE_FILE_BUSY或NOTE_EDIT_UNSUPPORTED，保留可恢复操作 |
 
-PREPARED也可能已经落盘，恢复不只看FILE_APPLIED。目录扫描在身份对账前排除已发布笔记和PREPARED/FILE_APPLIED/CONFLICT目标；单文件接入也复核真实解析路径。未登记的普通Markdown仍可同步，不能把整个notes目录一概排除。
+PREPARED也可能已经落盘，恢复不只看FILE_APPLIED。目录扫描在身份对账前按路径和实际文件身份排除已发布笔记及PREPARED/FILE_APPLIED/CONFLICT目标；单文件接入也核对实际打开文件的身份。改名/移位的受管笔记返回NOTE_PATH_CHANGED，不自动更新路径。未登记的普通Markdown仍可同步，不能把整个notes目录一概排除。
 
 OWNER可查看错误及回执；需要先在服务外保留并核对冲突现场，再重试恢复或在上述安全条件下取消。当前没有强制认领/强制回滚接口。COMPLETED操作不能取消；取消不是隐含恢复旧版本。
 

@@ -292,7 +292,7 @@ class FileService:
                 data, identity, source, displayed, key = observed
                 # Manual ingestion can resolve an alias inside the library.
                 # Guard the actual canonical path as well as the request key.
-                require_unmanaged_note_path(self, key)
+                require_unmanaged_note_path(self, key, identity)
                 if b"\0" in data:
                     raise KnowledgeError("INVALID_MARKDOWN_CONTENT", "Markdown 包含无法保存的空字符。", 422)
                 content = self._decode(data)

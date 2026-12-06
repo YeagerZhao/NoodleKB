@@ -4,7 +4,7 @@ from os import scandir
 from pathlib import Path
 
 from .errors import KnowledgeError
-from .file_lifecycle import path_key, reconcile_paths
+from .file_lifecycle import file_identity, path_key, reconcile_paths
 from .service import INTERNAL_PARTS, FileService, check_unlinked_path
 
 _SUPPORTED = {".md", ".pdf"}
@@ -15,8 +15,8 @@ def _error(path: Path, code: str, message: str) -> dict:
 
 
 def _discover(service: FileService, errors: list):
-    from .notes import managed_note_paths
-    managed = managed_note_paths(service)
+    from .notes import managed_note_inventory, require_unmanaged_note_path
+    managed = managed_note_inventory(service)
     root = service.knowledge_root
     pending = [Path(".")]
     candidates = []
@@ -40,12 +40,17 @@ def _discover(service: FileService, errors: list):
                         elif entry.is_file(follow_symlinks=False):
                             # Exclude published/pending notes before identity reconciliation,
                             # not only before final ingestion. Other Markdown stays visible.
-                            if path_key(relative.as_posix()) in managed:
+                            if path_key(relative.as_posix()) in managed[0]:
                                 continue
                             if relative.suffix.lower() in _SUPPORTED:
+                                # Windows DirEntry.stat may omit device/inode/link identity.
+                                require_unmanaged_note_path(service, path_key(relative.as_posix()),
+                                    file_identity(path.stat(follow_symlinks=False)), inventory=managed)
                                 candidates.append(relative)
                             else:
                                 unsupported += 1
+                    except KnowledgeError as error:
+                        errors.append(_error(relative, error.code, error.message))
                     except OSError:
                         errors.append(_error(relative, "FILE_UNREADABLE", "无法检查目录项。"))
         except KnowledgeError as error:
