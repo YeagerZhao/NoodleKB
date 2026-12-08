@@ -3,30 +3,34 @@
   background: var(--canvas);
 }
 .reader-top {
-  display: flex; flex-wrap: wrap; gap: .58rem .78rem; align-items: center;
-  padding: .63rem .78rem; background: var(--paper); border: 1px solid var(--line);
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto auto auto; gap: .45rem; align-items: center;
+  padding: .35rem .55rem; background: var(--paper); border: 1px solid var(--line);
   border-left: 3px solid var(--accent); border-radius: var(--radius-pane);
 }
-.reader-top h1 { font-size: clamp(1.05rem,2vw,1.4rem); margin: 0 auto 0 0; overflow-wrap: anywhere }
-.reader-top label, .reader-status label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .33rem .5rem; color: var(--quiet); font-size: .82rem }
-.reader-top select, .reader-status select { max-width: min(17rem,57vw); font-size: .84rem; }
-.reader-status {
-  display: flex; align-items: center; flex-wrap: wrap; gap: .42rem .76rem; color: var(--quiet); font-size: .81rem;
-  margin: .45rem 0; padding: .3rem .45rem;
+.reader-top h1 { font-size: clamp(.86rem,1.65vw,1.16rem); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.reader-top button { font-size:.82rem; padding: .32rem .55rem; white-space:nowrap }
+.reader-menu { grid-column: 5; }
+.reader-mode { grid-column: 3; }
+.reader-options {
+  display: flex; flex-wrap: wrap; gap: .45rem .8rem; align-items: center; padding: .55rem;
+  margin-top: .35rem; color: var(--quiet); font-size: .82rem; background: var(--paper);
+  border: 1px solid var(--line); border-radius: var(--radius-pane);
 }
-.reader-status button { font-size: inherit }
-.reader-status button:not(.primary) { background: var(--surface) }
-.reader-status button:hover:not(:disabled) { background: var(--accent-soft) }
-.reader-panes { display: grid; grid-template-columns: minmax(0,1fr); gap: .7rem; margin-top: .7rem; min-width: 0 }
-.reader-panes.compare { grid-template-columns: minmax(0,1.15fr) minmax(0,.85fr) }
+.reader-options label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .35rem }
+.reader-options select { max-width: min(17rem,58vw); }
+.reader-status { margin: .35rem 0; font-size: .82rem; color: var(--quiet) }
+.reader-panes { display: grid; grid-template-columns: minmax(0,1fr); gap: .5rem; margin-top: .5rem; min-width: 0 }
+.reader-panes.compare { grid-template-columns: minmax(0,1fr) minmax(0,1fr) }
 .reader-article {
-  display: grid; grid-template-columns: clamp(8rem,13vw,11.5rem) minmax(0,1fr); min-width: 0; background: var(--paper);
+  display: grid; grid-template-columns: clamp(5rem,14vw,11.5rem) minmax(0,1fr); min-width: 0; background: var(--paper);
   border: 1px solid var(--line); border-radius: var(--radius-pane); overflow: hidden;
 }
-.reader-top + .reader-article { margin-top: .7rem }
+.reader-article[hidden] { display: none }
+.reader-panes.compare .reader-article { grid-template-columns: clamp(4rem,8vw,7.4rem) minmax(0,1fr) }
+.reader > .reader-article { margin-top: .5rem }
 .reader-article.no-outline { grid-template-columns: minmax(0,1fr) }
 .reader-article > nav, .markdown-scroll, .pdf-scroll {
-  height: calc(100dvh - 12.8rem); min-height: 19rem; overflow: auto; overscroll-behavior: contain;
+  height: calc(100dvh - 5.3rem); min-height: 17rem; overflow: auto; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: #c3ccdb transparent;
 }
 .reader-article > nav { background: var(--surface); padding: .75rem .43rem; border-right: 1px solid var(--line) }
@@ -53,7 +57,7 @@
 .markdown .image-unavailable { font-size: .9rem; color: var(--quiet) }
 .markdown blockquote { margin-inline: 0; padding-inline: .9rem; border-left: 2px solid var(--accent); color: var(--quiet) }
 .source-reference { display: inline; padding: .16rem .44rem; background: var(--accent-soft); border-color: transparent; font-size: .805em; color: var(--accent-strong) }
-.pdf-scroll { min-width: 0; background: #e4eaf4; border: 1px solid var(--line); border-radius: var(--radius-pane); padding: .65rem .5rem }
+.pdf-scroll { min-width: 0; background: #e4eaf4; padding: .65rem .5rem }
 .pdf-page { max-width: 52rem; margin: 0 auto 1rem; padding-inline: .38rem; scroll-margin-top: .35rem }
 .pdf-page > span { display: block; text-align: center; color: var(--quiet); font-size: .79rem; padding-block: .12rem .22rem }
 .pdf-sheet { position: relative; background: var(--paper); box-shadow: 0 2px 7px #17294a24 }
@@ -61,15 +65,19 @@
 .pdf-sheet p { position: absolute; inset: 1rem }
 @media (max-width: 820px) {
   .reader-panes.compare { grid-template-columns: minmax(0,1fr) }
-  .reader-article { grid-template-columns: minmax(5rem,23vw) minmax(0,1fr) }
-  .reader-article > nav, .markdown-scroll, .pdf-scroll { height: 55dvh; min-height: 15rem }
+  .reader-panes.compare .reader-article { grid-template-columns: minmax(4.6rem,22vw) minmax(0,1fr) }
+  .reader-panes.compare .reader-article > nav, .reader-panes.compare .markdown-scroll, .reader-panes.compare .pdf-scroll {
+    height: calc((100dvh - 6rem) / 2); min-height: 11rem;
+  }
 }
 @media (max-width: 440px) {
-  .reader { padding: .57rem .58rem 1rem }
-  .reader-top { gap: .46rem .52rem; padding: .54rem }
-  .reader-top button, .reader-status button { font-size: .8rem; }
-  .reader-status { padding-inline: .18rem }
-  .reader-article > nav { padding-inline: .24rem; }
-  .reader-article > nav h2 { margin-inline: .31rem; }
-  .reader-article > nav button { font-size: .76rem; }
+  .reader { padding: .42rem .4rem .7rem }
+  .reader-top { gap: .24rem; padding: .25rem }
+  .reader-top button { font-size: .77rem; padding-inline: .29rem }
+  .reader-article > nav { padding-inline: .22rem; }
+  .reader-article > nav h2 { margin-inline: .28rem; }
+  .reader-article > nav button { font-size: .75rem; }
 }
+
+.reader-open-discovery { grid-column:4; flex-shrink:0; min-width:2rem;min-height:2rem;padding:.34rem }
+.reader-panes.compare .reader-article.no-outline { grid-template-columns:minmax(0,1fr) }

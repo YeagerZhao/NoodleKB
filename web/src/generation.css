@@ -1,5 +1,4 @@
 .desk:has(+ div:not([hidden]) .generate-bar) { min-height: calc(100dvh - 4.25rem) }
-div:has(> .generate-bar) { position: sticky; bottom: 0; z-index: 4 }
 .generate-bar {
   background: var(--paper); border-top: 1px solid var(--line);
   padding: .65rem clamp(.78rem,2.45vw,2.2rem) max(.66rem,env(safe-area-inset-bottom));
@@ -53,3 +52,31 @@ div:has(> .generate-bar) { position: sticky; bottom: 0; z-index: 4 }
   .stage-timing { gap: .35rem; }
   .stage-timing div { padding: .23rem .38rem; }
 }
+.generation-dock {
+  position: sticky; inset-block-end: 0; z-index: 4;
+}
+.generation-title,.generate-overview { display: flex; align-items: center; gap: .45rem .65rem; }
+.generate-overview { flex: 1 1 12rem; min-width: 0; flex-wrap: wrap; font-size: .86rem; }
+.generate-overview > span:first-child { font-weight: 650; overflow-wrap: anywhere; }
+.generate-row .generate-hint { flex: 1 1 8rem; padding-inline-start: .3rem; }
+.generate-task { border-top: 1px solid var(--line); padding-top: .65rem; margin-top: .62rem; }
+.generate-task progress { width: min(100%, 13rem); accent-color: var(--accent); }
+.generation-history {
+  max-width: 91rem; margin: .6rem auto 0; border-top: 1px solid var(--line); padding-top: .55rem;
+}
+.generation-history-heading { display:flex; flex-wrap:wrap; gap: .38rem .65rem; align-items: baseline; }
+.generation-history-heading h2 { margin: 0; font-size: .93rem; }
+.generation-history-heading span { color:var(--quiet); font-size:.76rem; }
+.generation-history-item { border-bottom: 1px solid var(--line); padding: .3rem .15rem; }
+.generation-history-item summary { padding: .34rem 0; cursor: pointer; overflow-wrap: anywhere; line-height: 1.4; font-size: .82rem; }
+.generation-history-item summary strong { margin-inline: .28rem .58rem; }
+.generation-history-item summary time { display: inline-block; color:var(--quiet); margin-left: .55rem; font-variant-numeric: tabular-nums; }
+.generation-history-item[open] { padding-bottom: .7rem; }
+@media (max-width:520px) {
+  .generate-row .generate-overview, .generate-row .generate-hint { order:2; flex-basis:100%; }
+  .generate-row .generate-overview span:not(.ui-status) { order:0; flex-basis:auto; }
+  .generate-row button { padding: .33rem .43rem; font-size: .76rem; }
+  .generate-row .generation-title { font-size: .8rem; }
+}
+
+.stage-timing div[data-pending=true] { border-style:dashed;background:transparent }

@@ -41,8 +41,8 @@ function PdfPage({pdf, page, ratio}: {pdf: PDFDocumentProxy; page: number; ratio
     </div>
   </div>
 }
-export function PdfPane({url, jump, onCurrent, onCount}: {
-  url: string; jump?: {page: number; serial: number}; onCurrent(page: number, manual: boolean): void; onCount?(count: number): void
+export function PdfPane({url, hidden = false, showOutline = true, jump, onCurrent, onCount}: {
+  url: string; hidden?: boolean; showOutline?:boolean; jump?: {page: number; serial: number}; onCurrent(page: number, manual: boolean): void; onCount?(count: number): void
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy>()
   const [ratio,setRatio] = useState(.77)
@@ -50,6 +50,10 @@ export function PdfPane({url, jump, onCurrent, onCount}: {
   const area = useRef<HTMLDivElement>(null)
   const suppressed = useRef(false)
   const active = useRef(0)
+  const [currentPage, setCurrentPage] = useState(1)
+  const outline = useRef<HTMLElement>(null)
+  const follow = useRef(true)
+  const lastJump = useRef<number | undefined>(undefined)
   const frame = useRef(0)
   const callback = useRef(onCount); callback.current = onCount
   useEffect(() => {
@@ -72,26 +76,54 @@ export function PdfPane({url, jump, onCurrent, onCount}: {
       controller.abort(); cancelAnimationFrame(frame.current); void close?.().catch(()=>{})
     }
   }, [url])
+  function go(page: number, manual: boolean) {
+    const root = area.current
+    const target = root?.querySelector<HTMLElement>('[data-page="' + page + '"]')
+    if (!root || !target) return
+    jumpWithin(root, target, suppressed)
+    if (active.current !== page || manual) {
+      active.current = page
+      setCurrentPage(page)
+      onCurrent(page, manual)
+    }
+  }
   useLayoutEffect(() => {
-    if (!area.current || !pdf || !jump) return
-    const target = area.current.querySelector<HTMLElement>('[data-page="' + jump.page + '"]')
-    if (target) jumpWithin(area.current, target, suppressed)
-  }, [jump, pdf])
-  const manual = () => {suppressed.current = false}
-  return <div className="pdf-scroll" aria-label="PDF 原文" tabIndex={0} ref={area}
-    onPointerDown={manual} onTouchStart={manual} onWheel={manual} onKeyDown={manual} onScroll={() => {
-      cancelAnimationFrame(frame.current)
-      frame.current = requestAnimationFrame(() => {
-        const root = area.current
-        if (!root) return
-        const current = Number(readingIndex(root,[...root.querySelectorAll<HTMLElement>('[data-page]')])?.dataset.page)
-        if (Number.isInteger(current) && active.current !== current) {
-          active.current = current; onCurrent(current, !suppressed.current)
-        }
-      })
-    }}>
+    if (!area.current || !pdf || hidden || !jump || jump.serial === lastJump.current) return
+    if (jump.page <= pdf.numPages) {
+      lastJump.current = jump.serial
+      go(jump.page, false)
+    }
+  }, [jump, pdf, hidden])
+  useEffect(() => {
+    const nav = outline.current
+    const entry = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!nav || !entry || !follow.current || hidden) return
+    const item = entry.getBoundingClientRect(), area = nav.getBoundingClientRect()
+    if (item.top < area.top || item.bottom > area.bottom) nav.scrollTop += item.top - area.top - area.height * .33
+  }, [currentPage, hidden])
+  const manual = () => {suppressed.current = false; follow.current = true}
+  return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden}>
+    {showOutline && <nav ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
+      <h2>PDF 页码</h2>
+      {pdf && Array.from({length:pdf.numPages}, (_,i) => <button key={i} aria-current={currentPage === i+1 ? 'page' : undefined} onClick={() => {
+        follow.current = true; go(i+1, true)
+      }}>第 {i+1} 页</button>)}
+    </nav>}
+    <div className="pdf-scroll" aria-label="PDF 原文" tabIndex={0} ref={area}
+      onPointerDown={manual} onTouchStart={manual} onWheel={manual} onKeyDown={manual} onScroll={() => {
+        cancelAnimationFrame(frame.current)
+        frame.current = requestAnimationFrame(() => {
+          const root = area.current
+          if (!root?.clientHeight || suppressed.current) return
+          const current = Number(readingIndex(root,[...root.querySelectorAll<HTMLElement>('[data-page]')])?.dataset.page)
+          if (Number.isInteger(current) && active.current !== current) {
+            active.current = current; setCurrentPage(current); onCurrent(current, true)
+          }
+        })
+      }}>
     {error ? <p role="alert">无法读取固定版本 PDF。请确认权限和原文版本。</p>
       : pdf ? Array.from({length:pdf.numPages}, (_,index) => <PdfPage key={index} pdf={pdf} page={index + 1} ratio={ratio}/>)
       : <p role="status">正在加载固定 PDF…</p>}
+    </div>
   </div>
 }

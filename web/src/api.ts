@@ -5,6 +5,7 @@ export type SourceFile = {
   relative_path: string
   observed_revision_id: string | null
   status: string
+  last_sync_at?:string
 }
 export type FixedRead = FixedSource & {text:string; page_count?:number}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
