@@ -11,7 +11,7 @@ from .generation_contracts import canonical_hash
 from .generation_material import read_pdf_material
 from .generation_models import GenerationJob
 from .generation_page_image import RENDER_PROFILE, render_page_png
-from .generation_vision_material import VisualPage, checked_visual_page, visual_page_input_hash
+from .generation_vision_material import VisualPage, checked_visual_page, local_screened_pages, visual_page_input_hash
 from .models import FileRevision
 from .note_contracts import bounded_string
 from .note_operations import now
@@ -42,21 +42,72 @@ def _material(app, actor, fixed):
 def start(app, actor, source_ref, pages, request_key):
     authorize(app,actor)
     bounded_string(request_key,"request_key",128)
-    limit = (MAX_CANDIDATE_PAGES if actor.client_id in app.state.mcp_host_candidate_clients
-             else MAX_PROBE_PAGES)
-    if (not isinstance(pages,list) or not 1<=len(pages)<=limit
+    candidate_client = actor.client_id in app.state.mcp_host_candidate_clients
+    limit = MAX_CANDIDATE_PAGES if candidate_client else MAX_PROBE_PAGES
+    auto_select = pages is None
+    if auto_select:
+        if not candidate_client:
+            raise KnowledgeError("HOST_PROBE_RANGE_INVALID", f"此客户端需显式指定 1 到 {limit} 个固定 PDF 页码。", 422)
+    elif (not isinstance(pages,list) or not 1<=len(pages)<=limit
             or any(type(x) is not int or x<1 for x in pages) or len(set(pages))!=len(pages)):
         raise KnowledgeError("HOST_PROBE_RANGE_INVALID", f"\u4e00\u4e2a\u89c6\u89c9\u4efb\u52a1\u53ef\u9886\u53d6 1 \u5230 {limit} \u4e2a\u4e0d\u91cd\u590d\u7684\u56fa\u5b9a PDF \u9875\u7801\u3002", 422)
     ref=parse_source_ref(source_ref)
     if "page" not in ref:
         raise KnowledgeError("HOST_PROBE_RANGE_INVALID","只接受固定 PDF 来源。",422)
-    fixed={k:ref[k] for k in ("file_id","revision_id","view_id")} | {"pages":sorted(pages)}
-    source=_material(app,actor,fixed)
+    base_ref = {k: ref[k] for k in ("file_id", "revision_id", "view_id")}
+    screened = {}
+    if auto_select:
+        # _material enforces visual_inventory_known=True (rejects unknown inventory with GENERATION_VISUAL_INVENTORY_UNKNOWN).
+        base_source = _material(app, actor, base_ref | {"pages": []})
+        ordered = sorted({v["page"] for v in base_source.get("visuals", []) if v.get("type") != "page_verification"})
+        if len(ordered) > limit:
+            raise KnowledgeError(
+                "HOST_PROBE_RANGE_INVALID",
+                f"该文档已登记图页共 {len(ordered)} 页，超过单任务 {limit} 页上限，不能自动选页。",
+                422,
+            )
+        if ordered and base_source.get("units"):
+            eligible = local_screened_pages(base_source)
+            screened = {str(p): eligible[str(p)] for p in ordered if str(p) in eligible}
+        active_pages = [p for p in ordered if str(p) not in screened]
+        fixed = base_ref | {"pages": active_pages}
+        source = _material(app, actor, fixed) if active_pages else base_source
+    else:
+        ordered = sorted(pages)
+        fixed = base_ref | {"pages": ordered}
+        source = _material(app, actor, fixed)
+        if candidate_client and source.get("visuals") and source.get("units"):
+            # Screen complete single-table HTML pages locally (ignoring synthetic page_verification visuals).
+            raw_base = dict(source) | {
+                "verification_pages": [],
+                "visuals": [v for v in source["visuals"] if v.get("type") != "page_verification"],
+            }
+            eligible = local_screened_pages(raw_base)
+            screened = {str(p): eligible[str(p)] for p in ordered if str(p) in eligible}
+        active_pages = [p for p in ordered if str(p) not in screened]
+        if screened:
+            fixed = base_ref | {"pages": active_pages}
+            source = _material(app, actor, fixed)
     inputs=fixed | {"kind":HOST_PROBE,"client_id":actor.client_id,"material_hash":source["material_hash"]}
+    if screened:
+        inputs["requested_pages"] = ordered
+        inputs["screened_pages"] = screened
     digest=canonical_hash(inputs)
     key="host-probe:"+canonical_hash([actor.client_id,request_key])
     job=app.state.generation.jobs.create(key,digest,inputs)
-    return {"job_id":job["job_id"],"state":job["state"],"mode":HOST_PROBE}
+    if not active_pages and job["state"] != "COMPLETED":
+        with app.state.service.job_transaction() as session:
+            row = session.get(GenerationJob, job["job_id"], with_for_update=True)
+            row.progress = dict(row.progress or {}) | {"accepted": {}, **({"screened_pages": screened} if screened else {})}
+            row.state = "COMPLETED"
+            row.updated_at = now()
+            job = dict(job) | {"state": "COMPLETED"}
+    out = {"job_id":job["job_id"],"state":job["state"],"mode":HOST_PROBE}
+    if screened or auto_select:
+        out["active_pages"] = active_pages
+    if screened:
+        out["screened_pages"] = sorted(map(int, screened))
+    return out
 
 
 def _locked(app,actor,session,job_id):

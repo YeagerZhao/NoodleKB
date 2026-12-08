@@ -59,10 +59,22 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         from .mcp_knowledge import search_evidence
         return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))
 
-    async def host_start(ctx: Context, source_ref: str, pages: list[int], request_key: str) -> dict:
-        """Start fixed PDF vision (up to 2 pages, or 24 for enabled candidate clients).
+    async def host_start(ctx: Context, source_ref: str, request_key: str,
+                         pages: list[int] | None = None) -> dict:
+        """Start fixed PDF vision for note generation (cannot publish a note).
 
-        Each claim carries one page only. This tool cannot publish a note.
+        Workflow to generate a study note from a library PDF:
+        1. Call NoodleKB_Search first to locate the target PDF's fixed source_ref.
+           If nothing matches, tell the user; if multiple similar documents match,
+           ask the user to choose rather than guessing.
+        2. Call NoodleKB_HostVisionStart with that source_ref and a unique request_key,
+           omitting pages (pages=None) so the server automatically selects all registered
+           visual pages (up to 24 before local table screening) and skips complete pure-table
+           HTML pages. Confirmed 0-figure text PDFs complete immediately (state='COMPLETED').
+        3. If state is not COMPLETED, loop NoodleKB_HostVisionClaimBatch (max_pages=2..4)
+           or NoodleKB_HostVisionClaim and submit each page with NoodleKB_HostVisionSubmit
+           based on actual returned PNG pixels.
+        4. Proceed to NoodleKB_HostCandidateStart with protocol_version='host-note-candidate-v2'.
         """
         from . import generation_host_probe as host
         return await call_service(ctx, lambda *, actor: host.start(app, actor, source_ref, pages, request_key))
@@ -98,7 +110,13 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
     async def candidate_start(ctx: Context, evidence_job_id: str, request_key: str,
                               protocol_version: str = "host-note-candidate-v1",
                               document_kind: str | None = None) -> dict:
-        """Start a draft-only host note from accepted same-source visual evidence."""
+        """Start a draft-only host note from a completed visual evidence_job_id.
+
+        For new note generation, pass protocol_version='host-note-candidate-v2' and
+        document_kind='lecture' or 'paper'. Then loop NoodleKB_HostCandidateClaim
+        and NoodleKB_HostCandidateSubmit until Claim returns state='candidate_ready'.
+        Stop at candidate_ready when publish tools are not enabled; do not claim to have published.
+        """
         from . import generation_host_candidate_ledger as host
         return await call_service(ctx, lambda *, actor: host.start(app,actor,evidence_job_id,request_key,protocol_version,document_kind))
 

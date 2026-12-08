@@ -332,3 +332,197 @@ def test_host_batch_partial_replay_expiry_permission_and_hash(database,roots,mon
             assert result(call(reconnect,h,"ClaimBatch",req))=={"state":"complete","receipt_count":2}
         finally:
             reconnect.close()
+
+
+def test_host_p0_table_screening_and_closeout_delivery_parity(database, roots):
+    from PIL import Image
+    from noodlekb.generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
+    from noodlekb.generation_models import GenerationJob
+    from noodlekb.generation_reading_export import CLEAN_READER_POLICY
+    from sqlalchemy.orm import Session as SqlSession
+    from test_pdf_ingest import FakeParser, complete
+
+    root, data = roots
+    Image.new("RGB", (200, 200), "white").save(
+        root / "p0_tables.pdf", save_all=True, append_images=[Image.new("RGB", (200, 200), "white")]
+    )
+
+    class TableAndImageParser(FakeParser):
+        def download(self, url, page_count, policy):
+            assert page_count == 2
+            return {
+                "page_count": 2,
+                "title": "Table Screening Sample",
+                "headings": [],
+                "blocks": [
+                    {"block_id": "p1-b1", "page": 1, "type": "text", "text": "Page 1 prose describing the figure."},
+                    {"block_id": "p2-b1", "page": 2, "type": "text", "text": "Page 2 prose introducing Table 1."},
+                    {"block_id": "p2-b2", "page": 2, "type": "table",
+                     "text": "<table><tr><th>Model</th><th>BLEU</th></tr><tr><td>Base</td><td>27.3</td></tr></table>"},
+                ],
+                "visuals": [
+                    {"visual_id": "p1-v1", "page": 1, "type": "image", "caption": "Figure 1: Model overview", "bbox_candidate": [100, 100, 500, 500]},
+                    {"visual_id": "p2-v1", "page": 2, "type": "table", "caption": "Table 1: BLEU scores", "bbox_candidate": [100, 100, 500, 500]},
+                ],
+            }
+
+    settings = Settings(
+        database.url.render_as_string(hide_password=False),
+        root,
+        data,
+        OWNER_KEY,
+        mcp_host_vision_clients=frozenset({"host-p0"}),
+        mcp_host_candidate_clients=frozenset({"host-p0"}),
+        mcp_host_publish_clients=frozenset({"host-p0"}),
+    )
+
+    def unwrap(res):
+        assert not res.get("isError"), res
+        return res.get("structuredContent") or json.loads(res["content"][0]["text"])
+
+    with TestClient(create_app(settings)) as c:
+        h = create_client(c, "host-p0")
+        source = complete(c.app.state.service, TableAndImageParser(), c.app.state.service.sync_pdf("p0_tables.pdf", allow_cloud=True)["job_id"])
+        grant(c, "host-p0", source)
+        ref = make_source_ref(*(source[k] for k in ("file_id", "revision_id", "view_id")), {"page": 1})
+
+        # P0-2: Page 2 (complete single-table HTML) is screened locally; host only reads Page 1 PNG!
+        started = unwrap(call(c, h, "Start", {"source_ref": ref, "pages": [1, 2], "request_key": "p0-vis"}))
+        assert started["screened_pages"] == [2]
+        assert started["active_pages"] == [1]
+
+        claimed = call(c, h, "Claim", {"job_id": started["job_id"], "claim_key": "claim-p1"})
+        payload = json.loads(claimed["content"][0]["text"])
+        assert payload["page"] == 1
+        items = [{"visual_id": v["visual_id"], "status": "interpreted", "description": "Figure 1 architecture.", "reason": ""}
+                 for v in payload["visuals"]]
+        receipt = unwrap(call(c, h, "Submit", {
+            "job_id": started["job_id"], "lease_id": payload["lease_id"],
+            "input_sha256": payload["input_sha256"], "submit_key": "sub-p1",
+            "result": {"page": 1, "items": items},
+        }))
+        assert receipt["complete"] is True
+
+        # Candidate start accepts accepted={1} ∪ screened={2} and STILL keeps Table 1 visual in material!
+        cand_start = unwrap(rpc(c, h, "tools/call", {"name": "NoodleKB_HostCandidateStart", "arguments": {
+            "evidence_job_id": started["job_id"], "request_key": "p0-cand",
+            "protocol_version": "host-note-candidate-v2", "document_kind": "paper",
+        }}).json()["result"])
+        plan_step = unwrap(rpc(c, h, "tools/call", {"name": "NoodleKB_HostCandidateClaim", "arguments": {
+            "job_id": cand_start["job_id"], "claim_key": "c-plan",
+        }}).json()["result"])
+        assert plan_step["kind"] == "plan"
+        visual_ids = {v["visual_id"] for v in plan_step["input"]["material"]["visuals"]}
+        assert "p2-v1" in visual_ids  # Screened table visual is preserved for final note placement!
+
+        # P0-1: Frozen delivery_policy and reader_policy stored on the H2 v4 job.
+        with SqlSession(c.app.state.service.engine) as se:
+            row = se.get(GenerationJob, cand_start["job_id"])
+            assert row.input["delivery_policy"] == CLOSEOUT_DELIVERY_POLICY
+            assert row.input["reader_policy"] == CLEAN_READER_POLICY
+
+
+def test_host_vision_auto_select_four_branches(database, roots, monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+    import pytest
+    from noodlekb.access import Actor
+    from noodlekb.errors import KnowledgeError
+    from test_pdf_ingest import FakeParser, complete
+
+    root, data = roots
+    Image.new("RGB", (200, 200), "white").save(root / "text_only.pdf")
+    Image.new("RGB", (200, 200), "white").save(root / "table_only.pdf")
+
+    class TextOnlyParser(FakeParser):
+        def download(self, url, page_count, policy):
+            return {
+                "page_count": 1, "title": "Pure Text Lecture", "headings": [],
+                "blocks": [{"block_id": "p1-b1", "page": 1, "type": "text", "text": "Pure text content without figures."}],
+                "visuals": [],
+            }
+
+    class TableOnlyParser(FakeParser):
+        def download(self, url, page_count, policy):
+            return {
+                "page_count": 1, "title": "Pure Table Lecture", "headings": [],
+                "blocks": [
+                    {"block_id": "p1-b1", "page": 1, "type": "text", "text": "Table summary."},
+                    {"block_id": "p1-b2", "page": 1, "type": "table",
+                     "text": "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>"},
+                ],
+                "visuals": [{"visual_id": "p1-v1", "page": 1, "type": "table", "caption": "Table 1", "bbox_candidate": [10, 10, 500, 500]}],
+            }
+
+    settings = Settings(
+        database.url.render_as_string(hide_password=False), root, data, OWNER_KEY,
+        mcp_host_vision_clients=frozenset({"host-auto", "probe-only"}),
+        mcp_host_candidate_clients=frozenset({"host-auto"}),
+    )
+
+    def unwrap(res):
+        assert not res.get("isError"), res
+        return res.get("structuredContent") or json.loads(res["content"][0]["text"])
+
+    with TestClient(create_app(settings)) as c:
+        h = create_client(c, "host-auto")
+        probe = create_client(c, "probe-only")
+
+        # Branch 1: Confirmed 0-figure text-only PDF -> 0 image reads, immediate COMPLETED, enters v2 candidate!
+        s_txt = complete(c.app.state.service, TextOnlyParser(), c.app.state.service.sync_pdf("text_only.pdf", allow_cloud=True)["job_id"])
+        grant(c, "host-auto", s_txt)
+        grant(c, "probe-only", s_txt)
+        ref_txt = make_source_ref(*(s_txt[k] for k in ("file_id", "revision_id", "view_id")), {"page": 1})
+        # H1 probe-only client cannot omit pages
+        assert call(c, probe, "Start", {"source_ref": ref_txt, "request_key": "probe-no-pages"})["isError"]
+        v_txt = unwrap(call(c, h, "Start", {"source_ref": ref_txt, "request_key": "auto-txt"}))
+        assert v_txt["state"] == "COMPLETED" and v_txt["active_pages"] == []
+        c_txt = unwrap(rpc(c, h, "tools/call", {"name": "NoodleKB_HostCandidateStart", "arguments": {
+            "evidence_job_id": v_txt["job_id"], "request_key": "cand-txt",
+            "protocol_version": "host-note-candidate-v2", "document_kind": "lecture",
+        }}).json()["result"])
+        assert c_txt["state"] == "QUEUED"
+
+        # Branch 2: All-pure-table PDF -> 0 image reads, screened_pages=[1], table visual preserved!
+        s_tbl = complete(c.app.state.service, TableOnlyParser(), c.app.state.service.sync_pdf("table_only.pdf", allow_cloud=True)["job_id"])
+        grant(c, "host-auto", s_tbl)
+        ref_tbl = make_source_ref(*(s_tbl[k] for k in ("file_id", "revision_id", "view_id")), {"page": 1})
+        v_tbl = unwrap(call(c, h, "Start", {"source_ref": ref_tbl, "request_key": "auto-tbl"}))
+        assert v_tbl["state"] == "COMPLETED" and v_tbl["active_pages"] == [] and v_tbl["screened_pages"] == [1]
+        c_tbl = unwrap(rpc(c, h, "tools/call", {"name": "NoodleKB_HostCandidateStart", "arguments": {
+            "evidence_job_id": v_tbl["job_id"], "request_key": "cand-tbl",
+            "protocol_version": "host-note-candidate-v2", "document_kind": "paper",
+        }}).json()["result"])
+        plan_tbl = unwrap(rpc(c, h, "tools/call", {"name": "NoodleKB_HostCandidateClaim", "arguments": {
+            "job_id": c_tbl["job_id"], "claim_key": "claim-tbl",
+        }}).json()["result"])
+        assert any(v["visual_id"] == "p1-v1" for v in plan_tbl["input"]["material"]["visuals"])
+
+        # Branch 3: Unknown visual inventory -> explicitly rejected with GENERATION_VISUAL_INVENTORY_UNKNOWN!
+        Image.new("RGB", (200, 200), "white").save(root / "unknown_inv.pdf")
+        class UnknownInventoryParser(FakeParser):
+            def download(self, url, page_count, policy):
+                return {
+                    "page_count": 1, "title": "Legacy Unknown Inventory", "headings": [],
+                    "blocks": [{"block_id": "p1-b1", "page": 1, "type": "text", "text": "Legacy parse without visual inventory."}],
+                }
+        s_unk = complete(c.app.state.service, UnknownInventoryParser(), c.app.state.service.sync_pdf("unknown_inv.pdf", allow_cloud=True)["job_id"])
+        grant(c, "host-auto", s_unk)
+        ref_unk = make_source_ref(*(s_unk[k] for k in ("file_id", "revision_id", "view_id")), {"page": 1})
+        err_unk = call(c, h, "Start", {"source_ref": ref_unk, "request_key": "auto-unk"})
+        assert err_unk["isError"] and "GENERATION_VISUAL_INVENTORY_UNKNOWN" in err_unk["content"][0]["text"]
+
+    # Branch 4: >24 registered visual pages -> rejected with exact count (never silently truncated!)
+    monkeypatch.setattr(generation_host_probe, "parse_source_ref",
+                        lambda r: {"file_id": "f", "revision_id": "r", "view_id": "v", "page": 1})
+    monkeypatch.setattr(generation_host_probe, "_material", lambda a, act, fx: {
+        "material_hash": "m",
+        "visuals": [{"visual_id": f"p{i}-v1", "page": i, "type": "image"} for i in range(1, 26)],
+        "units": [],
+    })
+    fake_app = SimpleNamespace(state=SimpleNamespace(
+        mcp_host_vision_clients={"host-auto"}, mcp_host_candidate_clients={"host-auto"},
+    ))
+    with pytest.raises(KnowledgeError) as exc:
+        generation_host_probe.start(fake_app, Actor(client_id="host-auto"), "ref", None, "over-24")
+    assert exc.value.code == "HOST_PROBE_RANGE_INVALID" and "25" in exc.value.message

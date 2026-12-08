@@ -5,11 +5,13 @@ from uuid import uuid4
 
 from .errors import KnowledgeError
 from .generation_contracts import canonical_hash
+from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
 from .generation_host_candidate import (H2_VERSION, H2_VERSION_V4, adopt_candidate_step,
                                          freeze_host_delivery, next_candidate_step)
 from .generation_host_probe import LEASE_SECONDS, _locked, _material, authorize
 from .generation_models import GenerationJob
 from .generation_page_image import RENDER_PROFILE
+from .generation_reading_export import CLEAN_READER_POLICY
 from .generation_vision_material import enrich_visual_material, visual_page_input_hash
 from .generation_workflow_v4 import COMPARISON_POLICY, LECTURE_FIGURE_POLICY
 from .note_contracts import bounded_string
@@ -27,8 +29,11 @@ def _candidate_material(app,actor,session,host_job_id):
     if probe.state!="COMPLETED":
         raise KnowledgeError("HOST_PROBE_REQUIRED","完整候选需要先完成图证步骤。",409)
     accepted=probe.progress.get("accepted",{})
-    if {str(v["page"]) for v in source.get("visuals",[])}!=set(accepted):
-        raise KnowledgeError("HOST_PROBE_REQUIRED","现有图证回执不覆盖该文档所有已登记图页。",409)
+    screened=probe.input.get("screened_pages") or {}
+    if set(accepted) & set(screened):
+        raise KnowledgeError("HOST_PROBE_REQUIRED","已读图页与本地筛除表页不得重叠。",409)
+    if {str(v["page"]) for v in source.get("visuals",[])} != (set(accepted) | set(screened)):
+        raise KnowledgeError("HOST_PROBE_REQUIRED","现有图证回执与本地筛除记录未覆盖该文档所有已登记图页。",409)
     profile=canonical_hash(RENDER_PROFILE)
     records={}
     for key,entry in accepted.items():
@@ -38,7 +43,7 @@ def _candidate_material(app,actor,session,host_job_id):
         records[key]={"image_sha256":image["sha256"],"image_byte_size":image["size"],
                       "image_ref":"host-sha:"+image["sha256"],"input_sha256":entry["receipt"]["input_sha256"],
                       "payload":entry["result"],"payload_sha256":entry["receipt"]["result_sha256"]}
-    return enrich_visual_material(source,records,profile)
+    return enrich_visual_material(source,records,profile,local_screened=screened or None)
 
 
 def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION, document_kind=None):
@@ -60,6 +65,8 @@ def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION,
     if protocol_version == H2_VERSION_V4:
         inputs["comparison_policy"] = COMPARISON_POLICY
         inputs["scoped_output_contract"] = "scoped-output-v1"
+        inputs["delivery_policy"] = CLOSEOUT_DELIVERY_POLICY
+        inputs["reader_policy"] = CLEAN_READER_POLICY
         if document_kind == "lecture" and material.get("visuals"):
             inputs["lecture_figure_policy"] = LECTURE_FIGURE_POLICY
     job=app.state.generation.jobs.create(key,digest,inputs)

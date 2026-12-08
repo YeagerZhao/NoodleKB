@@ -1,6 +1,7 @@
 """Versioned Phase C host delivery: candidate, local review, delegated create."""
 from .access import Actor
 from .errors import KnowledgeError
+from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
 from .generation_figure_delivery import stage_managed_assets
 from .generation_host_candidate import H2_VERSION_V4, _bodies
 from .generation_host_candidate_ledger import _bound_job
@@ -8,7 +9,7 @@ from .generation_host_publication import _app
 from .generation_managed_figures import (figure_result, public_inspection, inspection_bytes,
     prepare_managed_note, replay_managed, reconcile_inventory, body_issues)
 from .generation_models import GenerationJob
-from .generation_reading_export import READER_POLICY
+from .generation_reading_export import CLEAN_READER_POLICY, READER_POLICY
 from .generation_render import render_note
 from .note_contracts import require_owner
 from .note_files import normalize_note_path
@@ -38,6 +39,17 @@ def _checked(app, actor, session, job_id):
 INPUTS = {"reader_policy": READER_POLICY}
 
 
+def _delivery_inputs(row):
+    policy = (row.input or {}).get("delivery_policy")
+    reader = (row.input or {}).get("reader_policy") or (
+        CLEAN_READER_POLICY if policy == CLOSEOUT_DELIVERY_POLICY else READER_POLICY
+    )
+    out = {"reader_policy": reader}
+    if policy:
+        out["delivery_policy"] = policy
+    return out
+
+
 def prepare(app,actor,job_id,target):
     service = app.state.service
     path = _allowed(service,actor,target)
@@ -49,7 +61,7 @@ def prepare(app,actor,job_id,target):
                 raise KnowledgeError("FIGURE_DELIVERY_CHANGED","该候选已绑定其它目标。",409)
             return status(row)
         token=state["candidate_sha256"]
-        inputs=INPUTS|{"document_kind":row.input.get("document_kind"),"grouped_figure_displays":True}
+        inputs=_delivery_inputs(row)|{"document_kind":row.input.get("document_kind"),"grouped_figure_displays":True}
     atoms = _bodies(state,state["plan"])
     rendered = render_note(state["plan"],atoms,material,advisory=True)
     # This is a distinct explicit step, never invoked in H2 submit or in G3-A.
@@ -161,9 +173,10 @@ def publish(app,actor,job_id,token,target):
     with service.job_transaction() as session:
         row,material,state=_checked(app,actor,session,job_id)
         final=_ready(service,actor,row,state,token,target)
+        delivery_inputs=_delivery_inputs(row)
     stage_managed_assets(service,final)
     base=render_note(state["plan"],_bodies(state,state["plan"]),material,advisory=True)
-    result=replay_managed(service,base,INPUTS,final,target=final["target"],material=material)
+    result=replay_managed(service,base,delivery_inputs,final,target=final["target"],material=material)
     saved = NoteService(service).create_generated_note(idempotency_key="host-v4:"+job_id,
         relative_path=final["target"],title=state["plan"]["title"],markdown=result["markdown"],
         source_file_id=material["file_id"],source_revision_id=material["revision_id"],
@@ -188,7 +201,7 @@ def validate_host_managed(service,session,job,payload):
     token=(manifest.get("figure_delivery") or {}).get("delivery_sha256")
     final=_ready(service,actor,row,state,token,payload["relative_path"])
     base=render_note(state["plan"],_bodies(state,state["plan"]),material,advisory=True)
-    result=replay_managed(service,base,INPUTS,final,target=final["target"],material=material)
+    result=replay_managed(service,base,_delivery_inputs(row),final,target=final["target"],material=material)
     if (manifest!=result["manifest"]|{"executor":H2_VERSION_V4}
             or payload["content_sha256"]!=final["markdown_sha256"] or payload["title"]!=state["plan"]["title"]
             or payload.get("generation_publication_key")!="host-v4:"+job.job_id
