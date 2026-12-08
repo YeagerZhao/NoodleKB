@@ -295,9 +295,12 @@ def test_dimension_validation_belongs_to_adapter_and_preserves_previous(setup):
 def test_provider_failure_isolated_per_file(setup):
     service, _, calls, _, responses = setup
     service.add_file("second", count=1)
-    responses.append(httpx.Response(503, text="synthetic secret provider body"))
+    # Exhaust both sends for the first file; the next file still gets a fresh request.
+    responses.extend(httpx.Response(503, text="synthetic secret provider body") for _ in range(2))
     result = vector_index.index_embeddings(service, allow_cloud=True)
-    assert result["indexed_count"] == 1 and len(calls) == 2
+    assert result["indexed_count"] == 1 and len(calls) == 3
+    assert calls[0] == calls[1]
+    assert len(calls[2]["input"]) == 1
     assert result["errors"] == [{"file_id": "file", "code": "embedding_provider_http_error"}]
     assert "synthetic secret" not in repr(result)
     assert not result["usage_complete"] and result["known_usage"] == {"total_tokens": 1}

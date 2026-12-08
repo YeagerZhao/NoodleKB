@@ -91,7 +91,7 @@ def test_native_roles_distinct_and_denied_egress_zero_calls(tmp_path):
     assert budget.summary()["embedding"]["document_inputs"] == 1
 
 
-def test_provider_failure_no_retry_and_exhausted_budget_no_request(tmp_path):
+def test_provider_rate_limit_retries_once_and_exhausted_budget_blocks_send(tmp_path):
     budget = ledger(tmp_path)
     calls = []
     def fail(request):
@@ -100,13 +100,15 @@ def test_provider_failure_no_retry_and_exhausted_budget_no_request(tmp_path):
     provider = ExperimentEmbedding(config(), protocol="compatible", budget=budget, price=.5, transport=httpx.MockTransport(fail))
     with pytest.raises(EmbeddingError, match="http_error"):
         provider.embed(["synthetic"], purpose="document", authorize=lambda: None)
-    assert len(calls) == 1 and budget.summary()["embedding"]["attempts"] == 1
+    assert len(calls) == 2
+    assert budget.summary()["embedding"]["attempts"] == 2
     state = read_json(budget.path)
     state["events"][0]["estimated_yuan"] = 5
     atomic_json(budget.path, state)
     with pytest.raises(EmbeddingError, match="not_authorized"):
         provider.embed(["synthetic"], purpose="document", authorize=lambda: None)
-    assert len(calls) == 1
+    assert len(calls) == 2
+    assert budget.summary()["embedding"]["attempts"] == 2
 
 
 def test_true_cosine_and_finite_rrf_weight_experiment():
