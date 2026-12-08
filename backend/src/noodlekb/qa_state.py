@@ -3,10 +3,11 @@ from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
 from .models import ChunkEmbedding, KnowledgeChunk, SourceFile
-from .retrieval import _candidate_is_current, _current_conditions, _joined_query
+from .retrieval import _candidate_is_current, _current_conditions, _joined_query, check_retrieval_scope
 
 
 def verify_current(service, matches, actor, prefix, kind, search_result):
+    check_retrieval_scope(service, actor)
     from .search_presets import verify_preset_current
     verify_preset_current(service, search_result)
     from .rerank_retrieval import verify_rerank_current

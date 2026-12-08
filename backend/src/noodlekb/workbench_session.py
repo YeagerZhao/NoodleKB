@@ -19,6 +19,9 @@ MAX_SESSIONS = 128
 COOKIE_ROUTES = frozenset({
     ("GET", "/v1/files"),
     ("GET", "/v1/workbench/capabilities"),
+    ("POST", "/v1/workbench/search"),
+    ("GET", "/v1/workbench/generation-history"),
+    ("POST", "/v1/workbench/ask"),
     ("GET", "/v1/files/{file_id}/read"),
     ("GET", "/v1/notes/{note_id}"),
     ("GET", "/v1/workbench/sources/{file_id}/pdf-bytes"),

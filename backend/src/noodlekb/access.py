@@ -18,6 +18,9 @@ from .models import ClientGrant, FileRevision, ParsedView, ReadClient, SourceFil
 @dataclass(frozen=True)
 class Actor:
     client_id: str | None = None
+    # Request-only retrieval restrictions, never stored as a grant.
+    fixed_retrieval: tuple[str, str, str] | None = None
+    folder_retrieval: str | None = None
 
     @property
     def is_owner(self):

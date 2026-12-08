@@ -10,6 +10,52 @@ from .lexical import query_expression
 from .models import ClientGrant, FileRevision, KnowledgeChunk, ParsedView, ReadClient, SourceFile
 
 
+def _scope_conditions(actor):
+    if actor.fixed_retrieval:
+        file_id, revision_id, view_id = actor.fixed_retrieval
+        return [SourceFile.file_id == file_id, FileRevision.revision_id == revision_id, ParsedView.view_id == view_id]
+    if actor.folder_retrieval:
+        return [SourceFile.path_key.startswith(actor.folder_retrieval + "/", autoescape=True)]
+    return []
+
+
+def check_retrieval_scope(service, actor, *, need_index=True):
+    # Detect an obsolete selection even if it finds no hits. Never broaden it.
+    if not actor.fixed_retrieval and not actor.folder_retrieval:
+        return
+    from .access import require_read
+    stale = KnowledgeError("WORKBENCH_SCOPE_CHANGED", "资料范围已经变化或不可访问，请重新选择。", 409)
+    with Session(service.engine) as session:
+        if actor.fixed_retrieval:
+            file_id, revision_id, view_id = actor.fixed_retrieval
+            row = session.get(SourceFile, file_id)
+            if (row is None or row.withdrawn_at or row.observation_error
+                    or row.observed_revision_id != revision_id or row.status not in {"PARSED", "READY"}):
+                raise stale
+            try:
+                require_read(session, actor, file_id, revision_id, view_id)
+                view = service._default_parsed_view(session, revision_id, row.kind)
+            except KnowledgeError:
+                raise stale from None
+            if view.view_id != view_id or view.status != "PARSED":
+                raise stale
+            if need_index and (row.indexed_view_id != view_id or row.indexed_profile_hash != service.index_profile.hash):
+                raise KnowledgeError("WORKBENCH_INDEX_NOT_READY", "选定版本未建立检索索引，请先完成索引。", 409)
+            return
+        # Folder scope must still contain an authorized current source; a deleted
+        # directory replaced by a same-name file does not become that file.
+        files = select(SourceFile.file_id).where(*_scope_conditions(actor),
+            SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None))
+        if not actor.is_owner:
+            files = files.where(select(ClientGrant.file_id).join(ReadClient).where(
+                ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
+                ClientGrant.file_id == SourceFile.file_id,
+                ClientGrant.revision_id == SourceFile.observed_revision_id,
+            ).exists())
+        if session.scalar(files.limit(1)) is None:
+            raise stale
+
+
 def _current_conditions(actor, prefix, kind, profile_hash=INDEX_PROFILE_HASH):
     conditions = [
         SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None),
@@ -22,6 +68,7 @@ def _current_conditions(actor, prefix, kind, profile_hash=INDEX_PROFILE_HASH):
         FileRevision.file_id == SourceFile.file_id,
         SourceFile.observed_revision_id == FileRevision.revision_id,
     ]
+    conditions.extend(_scope_conditions(actor))
     if prefix:
         conditions.append(prefix_filter(prefix))
     if kind:
@@ -104,6 +151,7 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise KnowledgeError("INVALID_RANGE", "top_k 须为1至20。", 422)
     prefix = normalize_prefix(prefix)
+    check_retrieval_scope(service, actor)
     if kind is not None and kind not in {"MARKDOWN", "PDF"}:
         raise KnowledgeError("INVALID_FILTER", "kind 仅支持 MARKDOWN 或 PDF。", 422)
     if type(allow_cloud) is not bool:
@@ -212,4 +260,5 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
         verify_rerank_current(service, result, actor, prefix, kind)
     from .search_presets import verify_preset_current
     verify_preset_current(service, result)
+    check_retrieval_scope(service, actor)
     return result

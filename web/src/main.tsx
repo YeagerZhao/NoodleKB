@@ -6,6 +6,9 @@ import type { Session, SourceFile } from './api'
 import { GenerateBar, clearGenerationTracking } from './GenerateBar'
 import type { NoteDigest } from './api'
 import type { FixedSource } from './readerModel'
+import { Discovery } from './Discovery'
+import type { Evidence, Locator } from './discoveryTransport'
+import { Icon, Status } from './ui'
 import './style.css'
 import './generation.css'
 import './reader.css'
@@ -51,6 +54,11 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [selectedId, setSelectedId] = useState('')
   const [reading,setReading] = useState<SourceFile>()
   const [opened,setOpened] = useState<{note:NoteDigest; source:FixedSource}>()
+  const [reference,setReference] = useState<{source:FixedSource; locator?:Locator; serial:number}>()
+  const [discovery,setDiscovery] = useState(false)
+  const [openFailure,setOpenFailure] = useState('')
+  const [editing,setEditing] = useState(false)
+  const jumpSequence=useRef(0)
   const [local,setLocal] = useState<{name:string; markdown:string}>()
   const picker = useRef<HTMLInputElement>(null)
   const localRead = useRef(0)
@@ -94,6 +102,23 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     return () => { controller.current?.abort(); controller.current = null }
   }, [])
   function openFolder(next: string) { setFolder(next); setSelectedId('') }
+  function openEvidence(item:Evidence) {
+    if (editing) { setOpenFailure('先保存或退出笔记编辑，再打开出处。');return }
+    if (!item.file_id || !item.revision_id || !item.view_id) {
+      setOpenFailure('这条结果没有可打开的固定版本。');return
+    }
+    const fixed={file_id:item.file_id,revision_id:item.revision_id,view_id:item.view_id}
+    const match=files.find(file=>file.file_id===item.file_id)
+    const path=match?.relative_path || item.relative_path ||
+      (item.kind==='PDF' || item.locator?.page ? '引用原文.pdf' : '引用原文.md')
+    setOpenFailure('');++localRead.current
+    setLocal(undefined)
+    setReading({file_id:fixed.file_id,relative_path:path,observed_revision_id:fixed.revision_id,status:'READY'})
+    setOpened(item.note_id && item.note_revision_id ? {note:{note_id:item.note_id,
+      revision_id:item.note_revision_id,title:item.title || ''},source:fixed}:undefined)
+    setReference({source:fixed,locator:item.locator,serial:++jumpSequence.current})
+    setDiscovery(false)
+  }
   async function signOut() {
     setSigningOut(true)
     try { await api.signOut(); clearGenerationTracking(); controller.current?.abort(); onEnd() }
@@ -101,15 +126,22 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     finally { setSigningOut(false) }
   }
 
-  return <>
+  return <div className={'workbench-app'+(discovery?' with-discovery':'')}>
+  <div className="workbench-canvas">
+  {(reading || local) && <div className="reader-tools">
+    <span className="wordmark"><Icon name="book" />NoodleKB</span>
+    <button type="button" aria-controls="workbench-discovery" aria-expanded={discovery}
+      onClick={()=>{setOpenFailure('');setDiscovery(x=>!x)}}><Icon name="search" />检索与问答</button>
+  </div>}
   {(reading || local) && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
-    key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '')} file={reading} local={local}
-    owner={session.role==='owner'} preferred={opened}
-    close={() => {setReading(undefined);setLocal(undefined);setOpened(undefined)}} /></Suspense>}
+    key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '') + (reference?.serial || '')} file={reading} local={local}
+    owner={session.role==='owner'} preferred={opened} fixed={reference?.source} locator={reference?.locator} onEditing={setEditing}
+    close={() => {setReading(undefined);setLocal(undefined);setOpened(undefined);setReference(undefined)}} /></Suspense>}
   {!(reading || local) && <div className="desk">
     <header className="top">
-      <div className="wordmark"><span aria-hidden="true" className="mark">N</span>NoodleKB</div>
-      <div className="account"><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
+      <div className="wordmark"><span aria-hidden="true" className="mark"><Icon name="book" /></span>NoodleKB</div>
+      <div className="account"><button type="button" aria-expanded={discovery} aria-controls="workbench-discovery"
+        onClick={()=>{setOpenFailure('');setDiscovery(x=>!x)}}><Icon name="search" />检索与问答</button><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
         onChange={async event => {
           const input = event.currentTarget, file = input.files?.[0]
           input.value = ''
@@ -125,7 +157,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{session.role === 'owner' ? '本人' : '只读'}</span>
         <button onClick={signOut} disabled={signingOut}>{signingOut ? '正在退出…' : '退出'}</button></div>
     </header>
-    <aside className="rail"><div className="rail-label">资料库</div>
+    <aside className="rail"><div className="rail-label"><Icon name="folder"/>资料库</div>
       <button className="rail-home" onClick={() => openFolder('')}>全部资料</button>
       <p>按资料在本机的实际目录浏览。只显示当前会话有权查看的文件。</p>
     </aside>
@@ -139,12 +171,13 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       {error && <p className="error" role="alert">{error}</p>}
       <div className="file-list" aria-busy={busy}>
         {folders.map(name => <button key={name} className="row" onClick={() => openFolder(prefix + name)}>
-          <span className="badge" aria-hidden="true">目录</span><span>{name}</span><span aria-hidden="true">›</span>
+          <span className="badge" aria-hidden="true"><Icon name="folder" /></span><span>{name}</span><span aria-hidden="true">›</span>
         </button>)}
         {visible.map(file => <button key={file.file_id} className={'row' + (selectedId === file.file_id ? ' selected' : '')}
           aria-pressed={selectedId === file.file_id} onClick={() => setSelectedId(file.file_id)}>
           <span className="badge">{file.relative_path.toLowerCase().endsWith('.pdf') ? 'PDF' : 'MD'}</span>
-          <span className="row-name">{fileName(file.relative_path)}</span><span>{file.status}</span>
+          <span className="row-name">{fileName(file.relative_path)}</span><Status tone={['READY','PARSED'].includes(file.status)?'success':'plain'}>
+            {{READY:'已就绪',PARSED:'已解析',OBSERVATION_FAILED:'无法读取'}[file.status] || file.status}</Status>
         </button>)}
         {!visible.length && !folders.length && !busy && !error && <p className="muted">{more ? '已加载资料中没有这一层的文件。' : '这里暂时没有可查看的资料。'}</p>}
       </div>
@@ -156,8 +189,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     <aside className="details" aria-label="资料详情">
       <h2>资料详情</h2>
       {selected ? <><h3>{fileName(selected.relative_path)}</h3>
-        <p>{selected.relative_path}</p><p>状态：{selected.status}</p>
-        {selected.observed_revision_id && <><p className="revision">已观测修订：{selected.observed_revision_id}</p><button onClick={() => {++localRead.current;setReading(selected)}}>阅读资料</button></>}
+        <p>{selected.relative_path}</p>
+        {selected.observed_revision_id && <><p className="revision">修订 {selected.observed_revision_id.slice(0,8)}</p><button onClick={() => {++localRead.current;setReading(selected)}}>阅读资料</button></>}
       </> : <p>选择一份资料，查看路径和当前修订。</p>}
       <p className="boundary">可以打开固定版本的原文和已保存的关联笔记。</p>
     </aside>
@@ -165,11 +198,16 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   {session.role==='owner' && <div hidden={Boolean(reading || local)}>
     <GenerateBar file={selected} openSaved={(source,label,note)=>{
       ++localRead.current
+      setReference(undefined)
       setOpened({source,note})
       setReading({file_id:source.file_id,relative_path:label,observed_revision_id:source.revision_id,status:'READY'})
     }}/>
   </div>}
-  </>
+  </div>
+  {openFailure && <p className="open-failure" role="alert">{openFailure}</p>}
+  <Discovery hidden={!discovery} owner={session.role==='owner'} close={()=>setDiscovery(false)}
+    source={reading || (!local ? selected : undefined)} folder={folder} open={openEvidence}/>
+  </div>
 }
 
 function App() {

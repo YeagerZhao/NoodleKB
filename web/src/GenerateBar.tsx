@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Generation, GenerationRequest, Kind, NoteDigest, Preview, SourceFile } from './api'
+import type { Generation, GenerationSummary, GenerationRequest, Kind, NoteDigest, Preview, SourceFile } from './api'
+import { Icon,Status } from './ui'
 import { sameSource } from './readerModel'
 import type { FixedSource } from './readerModel'
 const ArticlePane = lazy(()=>import('./ArticlePane').then(module=>({default:module.ArticlePane})))
@@ -53,6 +54,9 @@ export function GenerateBar({file, openSaved}: {
   const [unknown,setUnknown] = useState(false)
   const [busy,setBusy] = useState(false)
   const [draft,setDraft] = useState<string>()
+  const [historyOpen,setHistoryOpen]=useState(false)
+  const [history,setHistory]=useState<GenerationSummary[]>()
+  const [historyError,setHistoryError]=useState('')
   const [watch,setWatch] = useState(0)
   const [reconnected,setReconnected] = useState(false)
   const interrupted = useRef(false)
@@ -130,6 +134,25 @@ export function GenerateBar({file, openSaved}: {
     return () => { c.abort(); clearTimeout(timer) }
   }, [tracked,jobId,stopped,watch])
 
+  useEffect(()=>{
+    if(!historyOpen)return
+    const abort=new AbortController()
+    let timer:ReturnType<typeof setTimeout>
+    async function load() {
+      try {
+        const rows=await api.generationHistory(abort.signal)
+        if(abort.signal.aborted)return
+        setHistory(rows);setHistoryError('')
+      } catch(err) {
+        if(abort.signal.aborted)return
+        setHistoryError('暂时读不到最新任务记录。')
+      }
+      timer=setTimeout(load,4500)
+    }
+    void load()
+    return ()=>{abort.abort();clearTimeout(timer)}
+  },[historyOpen,job?.state])
+
   async function perform(fn:()=>Promise<void>) {
     if (lock.current) return
     lock.current = true; setBusy(true); setError('')
@@ -174,8 +197,12 @@ export function GenerateBar({file, openSaved}: {
   const saved = job?.state === 'COMPLETED' && Boolean(result?.note_id && result.revision_id)
   const figurePending = job?.error_code === 'FIGURE_REVIEW_REQUIRED' || job?.error_code === 'FIGURE_REVIEW_UNRESOLVED' ||
     job?.diagnostics?.reasons.some(reason => reason.kind === 'figure_review_pending' || reason.kind === 'hard_boundary')
+  const actualStages=job?.timing?.stages || []
+  const running=job?.state==='RUNNING' && Boolean(job.timing?.active)
+  const shownStages=running ? Object.keys(stages).filter(key=>key!=='visual' || actualStages.some(stage=>stage.key===key)).map(key=>
+    ({key,seconds:actualStages.find(stage=>stage.key===key)?.seconds})) : actualStages
   return <section className="generate-bar" aria-label="笔记生成栏">
-    {!tracked && <div className="generate-row"><strong>生成学习笔记</strong>
+    {!tracked && <div className="generate-row"><strong className="generation-title"><Icon name="spark" />生成学习笔记</strong>
       <span>{eligible ? file!.relative_path : '先选一份已解析的 PDF。'}</span>
       <button className="primary" disabled={!eligible} aria-expanded={expanded}
         onClick={() => {setError('');setExpanded(!expanded)}}>{expanded ? '收起设置' : '设置生成'}</button>
@@ -200,17 +227,19 @@ export function GenerateBar({file, openSaved}: {
     </form>}
     {tracked && <div className="generate-task">
       <strong>{tracked.label}</strong>
-      <div role="status">{saved ? '笔记已保存' : job?.state === 'COMPLETED' ? '任务结束，但未取得笔记保存回执' :
+      <div role="status"><Status tone={saved?'success':job?.state==='FAILED'?'warning':'active'}>{saved ? '笔记已保存' : job?.state === 'COMPLETED' ? '任务结束，但未取得笔记保存回执' :
         job?.state === 'FAILED' ? figurePending ? '任务暂停，未保存' : '任务未完成，未确认保存' :
         job?.state === 'CANCELLED' ? '任务已取消' :
         job?.state === 'QUEUED' ? '任务已排队' : job ? (job.timing?.active ? '正在处理 · '+stages[job.timing.active] : '正在生成') : '正在核对提交回执'}
-        {job?.atomic_progress && !stopped && ' · '+job.atomic_progress.completed+' / '+job.atomic_progress.total+' 节'}
+        {job?.atomic_progress && !stopped && ' · '+job.atomic_progress.completed+' / '+job.atomic_progress.total+' 节'}</Status>
       </div>
       {watchError && <p className="error" role="alert">{watchError}</p>}
       {reconnected && !watchError && <span role="status">连接已恢复</span>}
-      {job?.timing?.stages.length ? <dl className="stage-timing" aria-label="阶段用时">
-        {job.timing.stages.map(stage=><div key={stage.key}><dt>{stages[stage.key]}</dt>
-          <dd>{stage.seconds.toFixed(1)} 秒{job.timing?.active===stage.key ? '（进行中）' : ''}</dd></div>)}
+      {shownStages.length ? <dl className="stage-timing" aria-label="阶段用时">
+        {shownStages.map(stage=><div key={stage.key} data-active={job?.timing?.active===stage.key}
+          data-pending={stage.seconds===undefined}><dt>{stages[stage.key]}</dt>
+          <dd>{stage.seconds===undefined ? '待开始' : stage.seconds.toFixed(1)+' 秒'+
+            (job?.timing?.active===stage.key?'（进行中）':'')}</dd></div>)}
       </dl>:null}
       {job?.error_code && <p className="error">{errorReason(job.error_code)} <small>{job.error_code}</small></p>}
       {job?.diagnostics?.feedback.length ? <ul>{job.diagnostics.feedback.map((line,i)=><li key={i}>{line}</li>)}</ul>:null}
@@ -225,6 +254,26 @@ export function GenerateBar({file, openSaved}: {
         <button disabled={busy} onClick={()=>void perform(async()=>setDraft(await api.draft(job.job_id)))}>查看未保存草稿</button>}
       {stopped && <button disabled={busy} onClick={forget}>关闭任务卡</button>}
     </div>}
+    <div className="generation-recent-tools">
+      <button type="button" className="quiet-button" aria-expanded={historyOpen}
+        onClick={()=>setHistoryOpen(x=>!x)}>{historyOpen?'收起任务记录':'最近生成任务'}</button>
+    </div>
+    {historyOpen && <section className="generation-history" aria-label="最近生成任务">
+      {historyError && <p className="error" role="alert">{historyError}</p>}
+      {!history && !historyError && <p role="status">正在读取任务记录…</p>}
+      {history?.length===0 && <p>还没有生成任务。选择一份已解析 PDF 开始。</p>}
+      {history?.map(entry=><details key={entry.job_id} className="generation-history-item">
+        <summary><strong>{entry.label}</strong><Status tone={entry.note_id?'success':entry.state==='FAILED'?'warning':'active'}>
+          {entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='RUNNING' ? '生成中' : '排队中'}
+        </Status><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
+        {entry.timing?.stages.length ? <dl className="stage-timing">
+          {entry.timing.stages.map(stage=><div key={stage.key} data-active={entry.timing?.active===stage.key}>
+            <dt>{stages[stage.key]}</dt><dd>{stage.seconds.toFixed(1)} 秒</dd></div>)}</dl>:
+          <p>这条任务没有可用的阶段用时。</p>}
+        {entry.note_id&&entry.revision_id&&<button type="button" onClick={()=>openSaved(entry.source,entry.label,
+          {note_id:entry.note_id!,revision_id:entry.revision_id!,title:''})}>从记录打开笔记</button>}
+      </details>)}
+    </section>}
     {error && <p role="alert" className="error">{error}</p>}
     {draft !== undefined && <section className="draft-preview"><h2>未保存草稿，不会出现在正式笔记里</h2>
       <button onClick={()=>setDraft(undefined)}>关闭草稿</button><Suspense fallback={<p role="status">正在打开草稿…</p>}><ArticlePane label="待处理草稿正文" markdown={draft}/></Suspense></section>}

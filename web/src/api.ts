@@ -21,6 +21,9 @@ export type Generation = {job_id:string; source:FixedSource; state:string; stage
   diagnostics?:{body:string; save:string; feedback:string[]; reasons:{kind:string}[]};
   timing?:{active:string|null; stages:{key:string; seconds:number}[]};
   save_state?:string; atomic_progress?:{completed:number; total:number}}
+export type GenerationSummary = Pick<Generation,'job_id'|'state'|'source'|'timing'> & {
+  label:string; updated_at:string; note_id?:string|null; revision_id?:string|null
+}
 export type Revision = Omit<NoteDigest,'note_id'> & {version:number}
 const generation = '/v1/note-generation'
 const task = (id:string) => generation+'/'+encodeURIComponent(id)
@@ -33,7 +36,7 @@ export class ApiError extends Error {
 function json(method:string, data:unknown):RequestInit {
   return {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}
 }
-async function request<T>(path: string, options?: RequestInit, asText = false): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit, asText = false): Promise<T> {
   const response = await fetch(path, {...options, credentials: 'same-origin', cache: 'no-store'})
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
@@ -54,6 +57,10 @@ export const api = {
   source: (id:string, revision:string, pdf:boolean, signal:AbortSignal, view?:string) => request<FixedRead>(
     '/v1/files/' + encodeURIComponent(id) + '/read?' +
     new URLSearchParams({revision_id:revision,...(pdf?{page:'1'}:{}),...(view?{view_id:view}:{})}), {signal}),
+  sourceLines: (source:FixedSource, start:number,end:number,signal:AbortSignal) => request<FixedRead>(
+    '/v1/files/'+encodeURIComponent(source.file_id)+'/read?'+new URLSearchParams({
+      revision_id:source.revision_id,view_id:source.view_id,line_start:String(start),line_end:String(end)
+    }),{signal}),
   sourceNotes: (source:FixedSource, signal:AbortSignal) => request<NoteDigest[]>(
     sourceBase(source)+'/notes?'+fixedParams(source), {signal}),
   savedNote: (note:NoteDigest, signal:AbortSignal) => request<SavedNote>(
@@ -63,6 +70,7 @@ export const api = {
   generate: (body:GenerationRequest) => request<Generation>(generation,{...json('POST',body),signal:AbortSignal.timeout(15000)}),
   generationByKey: (key:string, signal:AbortSignal) => request<Generation>(
     generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
+  generationHistory: (signal:AbortSignal) => request<GenerationSummary[]>('/v1/workbench/generation-history',{signal}),
   generation: (id:string, signal:AbortSignal) => request<Generation>(task(id),{signal:pollSignal(signal)}),
   resume: (id:string) => request<Generation>(task(id)+'/resume',{method:'POST'}),
   draft: (id:string) => request<string>(task(id)+'/draft',undefined,true),

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .workbench_reading import install_workbench_reading
+from .workbench_discovery import install_workbench_discovery
 from .workbench_session import BrowserSessions, COOKIE, COOKIE_ROUTES, install_workbench_sessions
 from .access_logging import install_access_log_filter
 from .errors import KnowledgeError
@@ -330,6 +331,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_generation_routes(app, require_actor, require_owner)
     install_workbench_sessions(app, sessions)
     install_workbench_reading(app, require_actor)
+    install_workbench_discovery(app, require_actor)
     mcp, mcp_app = create_mcp_app(app, enable_host_vision=bool(settings.mcp_host_vision_clients),
                                  enable_host_candidate=bool(settings.mcp_host_candidate_clients),
                                  enable_host_publish=bool(settings.mcp_host_publish_clients))
