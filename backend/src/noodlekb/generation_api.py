@@ -11,7 +11,7 @@ from .workbench_session import COOKIE
 from .generation_document_plan import service_document_output_preview
 from .generation_book_runner import submit_book
 from .generation_material import read_pdf_material
-from .generation_timing import public_timing
+from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
 from .note_contracts import require_owner as require_owner_actor
 
@@ -98,7 +98,11 @@ def response(job, status=200):
     # Private Atom text and prompts are not a task-list response.
     visible = {k: job[k] for k in ("job_id", "state", "result", "error_code")}
     visible["stage"] = (job["progress"].get("active_call") or {}).get("stage")
-    if timing := public_timing(job, now()):
+    at = now()
+    elapsed = public_elapsed_seconds(job, at)
+    if elapsed is not None:
+        visible["elapsed_seconds"] = elapsed
+    if timing := public_timing(job, at):
         visible["timing"] = timing
     if "diagnostics" in job:
         visible["diagnostics"] = job["diagnostics"]

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from .access import Actor
 from .errors import KnowledgeError
 from .generation_models import GenerationJob
-from .generation_timing import public_timing
+from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
 from .indexing import normalize_prefix
 from .models import ClientGrant, FileRevision, ParsedView, ReadClient, SourceFile
@@ -102,7 +102,7 @@ def install_workbench_discovery(app, require_actor):
         ids = ("file_id", "revision_id", "view_id")
         with Session(service.engine) as session:
             rows = session.execute(select(GenerationJob.job_id,GenerationJob.input,
-                GenerationJob.progress,GenerationJob.result,GenerationJob.state,GenerationJob.updated_at,
+                GenerationJob.progress,GenerationJob.result,GenerationJob.state,GenerationJob.created_at,GenerationJob.updated_at,
                 SourceFile.relative_path.label("source_path")).select_from(GenerationJob)
                 .outerjoin(SourceFile,SourceFile.file_id==GenerationJob.input["file_id"].as_string())
                 .where(GenerationJob.input["kind"].as_string().is_(None) |
@@ -117,6 +117,7 @@ def install_workbench_discovery(app, require_actor):
                 data.append({"job_id":row["job_id"],"state":row["state"],"source":{k:inputs[k] for k in ids},
                     "label":row["source_path"] or inputs.get("title") or "原资料",
                     "timing":public_timing(row,now()),"updated_at":row["updated_at"].isoformat(),
+                    "elapsed_seconds":public_elapsed_seconds(row,now()),
                     "note_id":result.get("note_id"),"revision_id":result.get("revision_id")})
             return JSONResponse(data,headers=HEADERS)
 

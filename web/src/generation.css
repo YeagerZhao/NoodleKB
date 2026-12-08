@@ -74,3 +74,6 @@
   .generation-stages { grid-auto-flow:row; grid-auto-columns:auto; gap:0 }
   .generation-stages li { grid-template-columns:minmax(0,1fr) auto; background:transparent; border-top:0; border-bottom:1px solid var(--line) }
 }
+
+.generation-total { color:var(--quiet); font-size:.79rem; white-space:nowrap; font-variant-numeric:tabular-nums }
+.generation-history-item .generation-total { margin-inline-start:.55rem }

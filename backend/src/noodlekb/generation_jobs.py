@@ -13,8 +13,9 @@ from .note_operations import now
 
 
 def record(row):
-    return {name: deepcopy(getattr(row, name)) for name in (
+    result = {name: deepcopy(getattr(row, name)) for name in (
         "job_id", "idempotency_key", "request_digest", "state", "input", "progress", "result", "error_code")}
+    return result | {"created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 
 class GenerationJobs:

@@ -27,6 +27,19 @@ def change_clock(old, *, new_stage, state, previous_update, at):
     return clock
 
 
+def public_elapsed_seconds(job, at):
+    """Elapsed wall time since durable submission, including pauses and retries."""
+    start = job.get("created_at")
+    end = job.get("updated_at") if job["state"] in {"COMPLETED", "FAILED", "CANCELLED"} else at
+    if start is None or end is None:
+        return None
+    if isinstance(start, str):
+        start = datetime.fromisoformat(start)
+    if isinstance(end, str):
+        end = datetime.fromisoformat(end)
+    return round(max(0, (end - start).total_seconds()), 1)
+
+
 def public_timing(job, at):
     clock = job["progress"].get("workbench_clock")
     if not clock:

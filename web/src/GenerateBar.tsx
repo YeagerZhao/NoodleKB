@@ -21,7 +21,12 @@ function message(error:unknown) {
 }
 const stages:Record<string,string> = {source:'检查原文',visual:'视觉理解',plan:'结构规划',
   writing:'正文撰写',review:'审阅与局部返修',figures:'图文组装',save:'保存'}
-const duration=(n:number)=>n.toFixed(1)+' 秒'
+const duration=(n:number)=>n<60?n.toFixed(1)+' 秒':Math.floor(n/60)+' 分 '+(n%60).toFixed(1)+' 秒'
+function TotalTime({seconds,stale}: {seconds?:number|null;stale?:boolean}) {
+  if(typeof seconds!=='number'||!Number.isFinite(seconds))return null
+  return <small className="generation-total" title="从服务接收任务起计时，含排队与重试等待">
+    {stale?'上次总耗时':'总耗时'} {duration(seconds)}</small>
+}
 function GenerationStages({timing,state,stale,sections}:{
   timing?:Generation['timing'];state:string;stale?:boolean;sections?:Generation['atomic_progress']
 }) {
@@ -248,8 +253,9 @@ export function GenerateBar({file, requestSerial=0, openSaved}: {
       {tracked ? <div className="generate-overview" role="status">
         <span title={tracked.label}>{fileName(tracked.label)}</span>
         <Status tone={saved?'success':job?.state==='FAILED'||watchError?'warning':'active'}>
-          {watchError ? (unknown?'回执待核对':'状态暂未更新 · 上次：'+summary) : summary}{!watchError && measured!==undefined && ' · '+duration(measured)}
+          {watchError ? (unknown?'回执待核对':'状态暂未更新 · 上次：'+summary) : summary}{!watchError && measured!==undefined && ' · 本阶段 '+duration(measured)}
         </Status>
+        <TotalTime seconds={job?.elapsed_seconds} stale={Boolean(watchError)}/>
       </div> : <span className="generate-hint">{eligible ? fileName(file!.relative_path) : '从资料列表选择已解析的 PDF。'}</span>}
       {tracked ? <button type="button" aria-controls="current-generation" aria-expanded={detailsOpen}
         onClick={()=>setDetailsOpen(x=>!x)}>{detailsOpen?'收起详情':'任务详情'}</button>:
@@ -303,7 +309,7 @@ export function GenerateBar({file, requestSerial=0, openSaved}: {
       {history?.map(entry=><details key={entry.job_id} className="generation-history-item">
         <summary><strong title={entry.label}>{fileName(entry.label)}</strong><Status tone={entry.note_id?'success':entry.state==='FAILED'?'warning':'active'}>
           {entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
-        </Status><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
+        </Status><TotalTime seconds={entry.elapsed_seconds}/><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
         <GenerationStages timing={entry.timing} state={entry.state}/>
         {entry.note_id&&entry.revision_id&&<button type="button" onClick={()=>openSaved(entry.source,entry.label,
           {note_id:entry.note_id!,revision_id:entry.revision_id!,title:''})}>从记录打开笔记</button>}

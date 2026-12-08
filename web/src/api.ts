@@ -21,8 +21,9 @@ export type Generation = {job_id:string; source:FixedSource; state:string; stage
   result:{note_id?:string; revision_id?:string; save_state?:string; draft_available?:boolean}|null;
   diagnostics?:{body:string; save:string; feedback:string[]; reasons:{kind:string}[]};
   timing?:{active:string|null; stages:{key:string; seconds:number}[]};
+  elapsed_seconds?:number|null;
   save_state?:string; atomic_progress?:{completed:number; total:number}}
-export type GenerationSummary = Pick<Generation,'job_id'|'state'|'source'|'timing'> & {
+export type GenerationSummary = Pick<Generation,'job_id'|'state'|'source'|'timing'|'elapsed_seconds'> & {
   label:string; updated_at:string; note_id?:string|null; revision_id?:string|null
 }
 export type Revision = Omit<NoteDigest,'note_id'> & {version:number}
