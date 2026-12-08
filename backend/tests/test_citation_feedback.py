@@ -1,12 +1,7 @@
-import base64
-from io import BytesIO
 import json
-
-from PIL import Image
 
 from noodlekb.generation_model import GenerationModel
 from noodlekb.generation_planning import SECTION_PLAN_VERSION
-from noodlekb.generation_portable import portable_markdown
 from noodlekb.generation_reading_export import LEGACY_READER_POLICY, READER_POLICY, apply_reader_policy
 from test_section_model import CapturingClient
 
@@ -40,14 +35,3 @@ def test_reader_v2_keeps_meaningful_status_in_section_without_title_noise():
     assert "## 二章\n\n> 本节有内容未能生成。" in after["markdown"]
     assert "摘录" not in after["markdown"]
     assert after["manifest"]["delivery"] == note["manifest"]["delivery"]
-
-
-def test_portable_export_only_externalizes_real_inline_jpeg_not_fenced_example():
-    with BytesIO() as out:
-        Image.new("RGB", (8, 9), "white").save(out, format="JPEG")
-        original = out.getvalue()
-    tag = "![配图](data:image/jpeg;base64," + base64.b64encode(original).decode() + ")"
-    md, assets = portable_markdown(tag + "\n\n```md\n" + tag + "\n```\n")
-    path, data = next(iter(assets.items()))
-    assert md.startswith("![配图](assets/" + path + ")")
-    assert md.count(tag) == 1 and data == original

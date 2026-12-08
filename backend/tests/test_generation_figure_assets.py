@@ -1,3 +1,5 @@
+import base64
+import re
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -7,7 +9,6 @@ import pytest
 
 from noodlekb import generation_figure_assets as figures
 from noodlekb.generation_illustrations import attach_illustrations
-from noodlekb.generation_portable import portable_markdown
 from noodlekb.errors import KnowledgeError
 
 
@@ -71,7 +72,7 @@ An unscoped image.
     return material, atoms, {"markdown": md, "manifest": {}}
 
 
-def test_fixed_crops_anchor_and_export_without_fetch_on_replay(monkeypatch):
+def test_fixed_crops_anchor_without_fetch_on_replay(monkeypatch):
     material, atoms, original = fixture()
     calls = []
     def crop(service, parser, file_id, view_id, visual_id):
@@ -92,9 +93,8 @@ def test_fixed_crops_anchor_and_export_without_fetch_on_replay(monkeypatch):
     assert result["markdown"].index("The first diagram.") < result["markdown"].index("data:image") < result["markdown"].index("The second diagram.")
     assert [e["visual_id"] for e in result["manifest"]["illustrations"]] == ["v1", "v2"]
     assert result["manifest"]["markdown_sha256"] == hashlib.sha256(result["markdown"].encode()).hexdigest()
-    md, assets = portable_markdown(result["markdown"])
-    assert all(k.endswith(".png") and "assets/" + k in md for k in assets)
-    assert set(assets.values()) == {images("red"), images("blue")}
+    encoded = re.findall(r"data:image/png;base64,([A-Za-z0-9+/=]+)", result["markdown"])
+    assert {base64.b64decode(payload, validate=True) for payload in encoded} == {images("red"), images("blue")}
 
 
 def test_explicit_page_only_deduplicates_independently(monkeypatch):
@@ -235,7 +235,7 @@ def test_consecutive_panels_deliver_together_or_not_at_all(monkeypatch, availabl
     assert [item["visual_id"] for item in old["manifest"]["illustrations"]] == ["v1"]
 
 
-def test_literal_ids_are_scoped_preserve_panel_groups_and_export_portably(monkeypatch):
+def test_literal_ids_are_scoped_and_preserve_panel_groups(monkeypatch):
     material, atoms, original = fixture()
     original["markdown"] = (
         "<!-- noodlekb-block:s/atom/body -->\nPanel pair.\n\n"
@@ -259,8 +259,8 @@ def test_literal_ids_are_scoped_preserve_panel_groups_and_export_portably(monkey
     result = figures.render_anchored(service, {"illustration_assets": assets}, original, material, atoms, 8)
     assert calls == ["v1", "v2"]
     assert [x["visual_id"] for x in result["manifest"]["illustrations"]] == ["v1", "v2"]
-    md, portable = portable_markdown(result["markdown"])
-    assert "data:image" not in md and len(portable) == 2
+    md = result["markdown"]
+    assert md.count("data:image/png;base64,") == 2
     assert "![literal code](v1)" in md
     for rejected in ("![remote]", "![bad]", "![uncited]", "![unknown]", "![outside]"):
         assert rejected not in md
