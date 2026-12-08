@@ -73,7 +73,9 @@ class AccessService:
             raise KnowledgeError("AUTH_REQUIRED", "需要有效的访问凭证。", 401)
         if hmac.compare_digest(token.encode(), self.owner_key.encode()):
             return OWNER
-        digest = hashlib.sha256(token.encode()).hexdigest()
+        return self.authenticate_client_digest(hashlib.sha256(token.encode()).hexdigest())
+
+    def authenticate_client_digest(self, digest):
         with Session(self.service.engine) as session:
             client = session.scalar(select(ReadClient).where(
                 ReadClient.token_sha256 == digest, ReadClient.enabled.is_(True),

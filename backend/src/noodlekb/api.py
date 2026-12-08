@@ -5,13 +5,14 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Query
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
+from .workbench_session import BrowserSessions, COOKIE, COOKIE_ROUTES, install_workbench_sessions
 from .access_logging import install_access_log_filter
 from .errors import KnowledgeError
 from .access import AccessService, Actor
@@ -190,10 +191,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     bearer = HTTPBearer(auto_error=False)
+    sessions = BrowserSessions()
 
     def require_actor(
+        request: Request,
+        response: Response,
         credential: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> Actor:
+        route = getattr(request.scope.get("route"), "path", None)
+        if ("authorization" not in request.headers and COOKIE in request.cookies
+                and (request.method, route) in COOKIE_ROUTES):
+            response.headers["Cache-Control"] = "no-store"
+            return sessions.authenticate(request, app.state.access)
         return app.state.access.authenticate(credential.credentials if credential else None)
 
     def require_owner(actor: Annotated[Actor, Depends(require_actor)]) -> None:
@@ -318,6 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(private)
     install_note_routes(app, require_actor, require_owner)
     install_generation_routes(app, require_actor, require_owner)
+    install_workbench_sessions(app, sessions)
     mcp, mcp_app = create_mcp_app(app, enable_host_vision=bool(settings.mcp_host_vision_clients),
                                  enable_host_candidate=bool(settings.mcp_host_candidate_clients),
                                  enable_host_publish=bool(settings.mcp_host_publish_clients))
