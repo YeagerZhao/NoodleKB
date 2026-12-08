@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError } from './api'
 import type { Session, SourceFile } from './api'
 import './style.css'
+import './reader.css'
 
+const Reader = lazy(() => import('./Reader').then(module => ({default:module.Reader})))
 const PAGE_SIZE = 50
 const fileName = (path: string) => path.split('/').at(-1) || path
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试。'
@@ -43,6 +45,10 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [files, setFiles] = useState<SourceFile[]>([])
   const [folder, setFolder] = useState('')
   const [selectedId, setSelectedId] = useState('')
+  const [reading,setReading] = useState<SourceFile>()
+  const [local,setLocal] = useState<{name:string; markdown:string}>()
+  const picker = useRef<HTMLInputElement>(null)
+  const localRead = useRef(0)
   const [busy, setBusy] = useState(false)
   const [more, setMore] = useState(true)
   const [error, setError] = useState('')
@@ -90,10 +96,25 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     finally { setSigningOut(false) }
   }
 
+  if (reading || local) return <Suspense fallback={<p role="status">Loading reader...</p>}><Reader key={reading?.file_id || local?.name} file={reading} local={local}
+    close={() => {setReading(undefined);setLocal(undefined)}} /></Suspense>
   return <div className="desk">
     <header className="top">
       <div className="wordmark"><span aria-hidden="true" className="mark">N</span>NoodleKB</div>
-      <div className="account"><span>{session.role === 'owner' ? '本人' : '只读'}</span>
+      <div className="account"><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
+        onChange={async event => {
+          const input = event.currentTarget, file = input.files?.[0]
+          input.value = ''
+          if (!file) return
+          const token = ++localRead.current
+          if (!/\.m(?:d|arkdown)$/i.test(file.name) || file.size > 5 * 1024 * 1024) {
+            setError('请选择 5 MiB 以内的 Markdown 文件。'); return
+          }
+          try {
+            const markdown = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+            if (token === localRead.current) setLocal({name:file.name,markdown})
+          } catch { if (token === localRead.current) setError('无法读取此文件，请使用 UTF-8 Markdown。') }
+        }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{session.role === 'owner' ? '本人' : '只读'}</span>
         <button onClick={signOut} disabled={signingOut}>{signingOut ? '正在退出…' : '退出'}</button></div>
     </header>
     <aside className="rail"><div className="rail-label">资料库</div>
@@ -128,9 +149,9 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <h2>资料详情</h2>
       {selected ? <><h3>{fileName(selected.relative_path)}</h3>
         <p>{selected.relative_path}</p><p>状态：{selected.status}</p>
-        {selected.observed_revision_id && <p className="revision">已观测修订：{selected.observed_revision_id}</p>}
+        {selected.observed_revision_id && <><p className="revision">已观测修订：{selected.observed_revision_id}</p><button onClick={() => {++localRead.current;setReading(selected)}}>阅读资料</button></>}
       </> : <p>选择一份资料，查看路径和当前修订。</p>}
-      <p className="boundary">当前为工作台第一轮。原 PDF 和笔记对读将在下一轮接入。</p>
+      <p className="boundary">可以打开固定版本的原文和已保存的关联笔记。</p>
     </aside>
   </div>
 }

@@ -7,10 +7,18 @@ owner or read-client credential. To use a second local backend, set
 `NOODLE_WEB_API_TARGET` to its HTTP loopback origin before starting Vite.
 The proxy forwards the browser request and never injects an Owner token.
 
-C0 implements same-origin browser sessions and authorized directory browsing.
-Files are projected from the loaded pages of the existing list API. The
-next slice adds fixed-revision PDF bytes, saved-note figures and ref jumps.
-There are no simulated generate or chat routes.
+C0 implements local sessions and authorized directory browsing; folders are
+projected from the loaded pages. C1 adds safe Markdown reading, local
+file-only preview and a fixed-revision PDF/notes reader. Open a source
+from its details, then choose a saved note from the association list.
+Reading never navigates to a download URL: the same-origin byte endpoint
+has a dedicated MIME type, no attachment header, and PDF.js draws to
+Canvas. Byte-range requests are checked against the fixed ETag; a first
+range yielding 204 may use the previous workbench's full-fetch mode.
+Original links with fixed page or heading-line anchors can drive sync;
+you can also bind the active note heading to the current source position
+for the current reading session. An ambiguous reverse mapping is skipped.
+There is no generated-note submission or chat UI in C1.
 
 The server session expires after eight hours or on process restart. Browser
 credentials are not persisted by the frontend. Only explicitly listed

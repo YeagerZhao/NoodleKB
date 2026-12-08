@@ -20,6 +20,9 @@ COOKIE_ROUTES = frozenset({
     ("GET", "/v1/files"),
     ("GET", "/v1/files/{file_id}/read"),
     ("GET", "/v1/notes/{note_id}"),
+    ("GET", "/v1/workbench/sources/{file_id}/pdf-bytes"),
+    ("GET", "/v1/workbench/sources/{file_id}/notes"),
+    ("GET", "/v1/workbench/notes/{note_id}/revisions/{note_revision_id}/image"),
     ("POST", "/v1/note-generation/preview"),
 })
 
