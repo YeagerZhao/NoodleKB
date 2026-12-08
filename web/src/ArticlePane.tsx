@@ -1,3 +1,5 @@
+import { OutlineControls } from './OutlineControls'
+import { useId, type CSSProperties } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from './markdown'
 import { jumpWithin, readingIndex, readRef } from './readerModel'
@@ -21,6 +23,10 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
   const pinned = useRef('')
   const lastJump = useRef<number | undefined>(undefined)
   const [active, setActive] = useState('')
+  const navId=useId()
+  const [navOpen,setNavOpen]=useState(()=>window.innerWidth>820)
+  const [navWidth,setNavWidth]=useState(208)
+  const [folded,setFolded]=useState<Record<string,boolean>>({})
   const [headings, setHeadings] = useState<Heading[]>([])
   const {html, headingLines} = useMemo(() => renderMarkdown(markdown, imageUrl), [markdown, imageUrl])
   const payload = useMemo(() => ({__html: html}), [html])
@@ -93,20 +99,40 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
     if (!nav || !current || !follow.current) return
     const item = current.getBoundingClientRect(), area = nav.getBoundingClientRect()
     if (item.top < area.top || item.bottom > area.bottom) nav.scrollTop += item.top - area.top - area.height * .33
-  }, [active])
-  return <div hidden={hidden} className={'reader-article' + (showOutline ? '' : ' no-outline')}>
-    {showOutline && <nav aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
+  }, [active,navOpen])
+  const chain:Heading[]=[]
+  const rows=headings.map((h,i)=>{
+    while(chain.length && chain.at(-1)!.depth>=h.depth) chain.pop()
+    const parents=chain.map(item=>item.id), depth=chain.length
+    chain.push(h)
+    return {h,parents,depth,hasChildren:Boolean(headings[i+1] && headings[i+1].depth>h.depth)}
+  })
+  const activeParents=rows.find(({h})=>h.id===active)?.parents||[]
+  const isOpen=(id:string,depth:number)=>activeParents.includes(id) || (folded[id]??depth<2)
+  const openRows=new Set(rows.filter(({h,depth})=>isOpen(h.id,depth)).map(({h})=>h.id))
+  return <div hidden={hidden} data-outline-open={navOpen} className={'reader-article' + (showOutline ? '' : ' no-outline')}
+    style={{'--outline-width':navWidth+'px'} as CSSProperties}>
+    {showOutline && <OutlineControls id={navId} open={navOpen} width={navWidth} resize={setNavWidth} onToggle={()=>setNavOpen(!navOpen)}/>}
+    {showOutline && <nav hidden={!navOpen} id={navId} aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
       onTouchStart={() => {follow.current = false}} onPointerDown={() => {follow.current = false}} onKeyDown={() => {follow.current = false}}>
       <h2>目录</h2>{!headings.length && <p>没有可定位的标题。</p>}
-      {headings.map(h => <button key={h.id} aria-current={active === h.id ? 'location' : undefined}
-        style={{paddingInlineStart: Math.max(0, h.depth - 1) * 9 + 6}} onClick={() => {
-          const node = selectors().find(el => el.dataset.heading === h.id)
-          if (!node || !body.current) return
-          follow.current = true
-          pinned.current = h.id; last.current = h.id; setActive(h.id)
-          jumpWithin(body.current, node, suppress)
-          refs.current.onCurrent?.(h, true)
-        }}>{h.title}</button>)}
+      <ul className="outline-list">{rows.filter(({parents})=>parents.every(id=>openRows.has(id))).map(({h,depth,hasChildren})=>
+        <li key={h.id} className="outline-entry" data-level={depth===0?'chapter':'section'}
+          style={{paddingInlineStart:Math.min(depth,4)*9}}>
+          {hasChildren && !activeParents.includes(h.id) ? <button className="outline-branch" type="button"
+            aria-expanded={openRows.has(h.id)} aria-label={(openRows.has(h.id)?'折叠 ':'展开 ')+h.title}
+            onClick={()=>setFolded(previous=>({...previous,[h.id]:!openRows.has(h.id)}))}>{openRows.has(h.id)?'⌄':'›'}</button>
+          : <span className="outline-branch-spacer" aria-hidden="true">{hasChildren?'⌄':''}</span>}
+          <button type="button" className="outline-link" aria-current={active===h.id?'location':undefined} onClick={()=>{
+            const node=selectors().find(el=>el.dataset.heading===h.id)
+            if(!node||!body.current)return
+            follow.current=true
+            pinned.current=h.id;last.current=h.id;setActive(h.id)
+            jumpWithin(body.current,node,suppress)
+            refs.current.onCurrent?.(h,true)
+            if(window.innerWidth<=820)setNavOpen(false)
+          }}>{h.title}</button>
+        </li>)}</ul>
     </nav>}
     <div className="markdown-scroll" aria-label={label} tabIndex={0} ref={body} onClick={event => {
       const element = (event.target as Element).closest<HTMLElement>('button[data-source]')

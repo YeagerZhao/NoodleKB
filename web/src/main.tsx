@@ -1,3 +1,5 @@
+import { ResizeHandle } from './ResizeHandle'
+import type { CSSProperties } from 'react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -52,6 +54,10 @@ function Login({ onLogin }: { onLogin(session: Session): void }) {
 function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [files, setFiles] = useState<SourceFile[]>([])
   const [folder, setFolder] = useState('')
+  const [recursive,setRecursive] = useState(false)
+  const [foldersOpen,setFoldersOpen] = useState(()=>window.innerWidth>820)
+  const [folderWidth,setFolderWidth] = useState(240)
+  const [chatWidth,setChatWidth] = useState(378)
   const [sort,setSort]=useState<'name'|'recent'>('name')
   const [selectedId, setSelectedId] = useState('')
   const [generationRequest, setGenerationRequest] = useState(0)
@@ -78,7 +84,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const inFolder = files.filter(file => file.relative_path.startsWith(prefix))
   const folders = Array.from(new Set(inFolder.map(file => file.relative_path.slice(prefix.length))
     .filter(relative => relative.includes('/')).map(relative => relative.split('/')[0]))).sort((a,b)=>a.localeCompare(b,'zh-CN'))
-  const visible = inFolder.filter(file => !file.relative_path.slice(prefix.length).includes('/')).sort((a,b)=>
+  const visible = inFolder.filter(file => recursive || !file.relative_path.slice(prefix.length).includes('/')).sort((a,b)=>
     (sort==='recent'?(b.last_sync_at || '').localeCompare(a.last_sync_at || ''):0) ||
     a.relative_path.localeCompare(b.relative_path,'zh-CN'))
   const owner = session.role === 'owner'
@@ -111,7 +117,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     return () => { controller.current?.abort(); controller.current = null }
   }, [])
   function openFolder(next: string) {
-    setFolder(next);setSelectedId('');setOpenFailure('')
+    if(window.innerWidth<=820)setFoldersOpen(false);setFolder(next);setSelectedId('');setOpenFailure('')
     if (!next) return
     const parts=next.split('/')
     setFolderExpanded(previous=>new Set([...previous,...parts.map((_,i)=>parts.slice(0,i+1).join('/'))]))
@@ -153,7 +159,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     finally { setSigningOut(false) }
   }
 
-  return <div className={'workbench-app'+(discovery?' with-discovery':'')}>
+  return <div className={'workbench-app'+(discovery?' with-discovery':'')}
+    style={{'--folder-width':folderWidth+'px','--chat-width':chatWidth+'px'} as CSSProperties}>
   <div className="workbench-canvas">
   {(reading || local) && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
     key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '') + (reference?.serial || '')} file={reading} local={local}
@@ -179,7 +186,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{session.role === 'owner' ? '本人' : '只读'}</span>
         <button onClick={signOut} disabled={signingOut}>{signingOut ? '正在退出…' : '退出'}</button></div>
     </header>
-    <FolderRail files={files} current={folder} expanded={folderExpanded} partial={more && files.length>0}
+    <FolderRail expandedRail={foldersOpen} toggleRail={()=>setFoldersOpen(v=>!v)} width={folderWidth} resize={setFolderWidth} files={files} current={folder} expanded={folderExpanded} partial={more && files.length>0}
       open={openFolder} toggle={toggleFolder}/>
     <main className="library">
       <nav aria-label="当前目录" className="crumbs">
@@ -189,7 +196,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       </nav>
       <div className="library-heading">
         <div><h1>{pathParts.at(-1) || '资料库'}</h1>
-        <p>{visible.length} 份资料 · {folders.length} 个文件夹</p></div>
+        <p>当前显示 {visible.length} 份资料 · {folders.length} 个子文件夹</p></div>
+        <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
         <label>排序 <select value={sort} onChange={e=>setSort(e.target.value as typeof sort)}>
           <option value="name">按名称</option><option value="recent">最近同步</option>
         </select></label>
@@ -197,7 +205,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       {error && <p className="error" role="alert">{error}</p>}
       <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
-        openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest(n=>n+1)}}/>
+        showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest(n=>n+1)}}/>
       {!visible.length && !folders.length && !error && <p className="empty-state" role="status">{busy
         ? '正在读取资料…' : more ? '已加载资料中没有这一层的文件。' : '这里暂时没有可查看的资料。'}</p>}
       {(more || error) && <div className="paging">
@@ -216,8 +224,11 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   </div>}
   </div>
   {openFailure && <p className="open-failure" role="alert">{openFailure}</p>}
+  <div className="discovery-shell" hidden={!discovery}>
+  <ResizeHandle label="调整右侧问答栏宽度" value={chatWidth} min={318} max={460} onChange={setChatWidth} reverse/>
   <Discovery hidden={!discovery} owner={owner} close={()=>setDiscovery(false)}
     source={reading || (!local ? selected : undefined)} folder={folder} open={openEvidence}/>
+  </div>
   </div>
 }
 

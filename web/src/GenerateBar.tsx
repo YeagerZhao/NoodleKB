@@ -21,6 +21,28 @@ function message(error:unknown) {
 }
 const stages:Record<string,string> = {source:'检查原文',visual:'视觉理解',plan:'结构规划',
   writing:'正文撰写',review:'审阅与局部返修',figures:'图文组装',save:'保存'}
+const duration=(n:number)=>n.toFixed(1)+' 秒'
+function GenerationStages({timing,state,stale,sections}:{
+  timing?:Generation['timing'];state:string;stale?:boolean;sections?:Generation['atomic_progress']
+}) {
+  if(!timing) return <p>还没有可用的阶段记录。</p>
+  const active=state==='RUNNING'?timing.active:null
+  const observed=new Map(timing.stages.map(({key,seconds})=>[key,seconds]))
+  const order=[...new Set([...Object.keys(stages),...observed.keys(),...(active?[active]:[])])]
+  const keys=order.filter((key,index)=>observed.has(key)||key===active||
+    Boolean(active&&key!=='visual'&&index>order.indexOf(active)))
+  return <ol className="generation-stages" aria-label="生成阶段">{keys.map(key=>{
+    const seconds=observed.get(key), current=key===active
+    return <li key={key} data-state={current?(stale?'stale':'active'):seconds===undefined?'pending':'recorded'}
+      aria-current={current&&!stale?'step':undefined}>
+      <strong>{stages[key]||'其他阶段'}</strong>
+      <span>{current?(stale?'最后确认':'进行中'):seconds===undefined?'待开始':
+        state==='COMPLETED'||(active&&order.indexOf(key)<order.indexOf(active))?'已结束':'有用时记录'}{seconds!==undefined && <> · {duration(seconds)}</>}</span>
+      {key==='writing' && sections && sections.total>0 && <small>已写 {sections.completed}/{sections.total} 节</small>}
+    </li>
+  })}</ol>
+}
+
 function errorReason(code:string) {
   const common:Record<string,string> = {
     GENERATION_MODEL_UNAVAILABLE:'服务尚未配置笔记生成模型。',
@@ -215,22 +237,18 @@ export function GenerateBar({file, requestSerial=0, openSaved}: {
   const saved = job?.state === 'COMPLETED' && Boolean(result?.note_id && result.revision_id)
   const figurePending = job?.error_code === 'FIGURE_REVIEW_REQUIRED' || job?.error_code === 'FIGURE_REVIEW_UNRESOLVED' ||
     job?.diagnostics?.reasons.some(reason => reason.kind === 'figure_review_pending' || reason.kind === 'hard_boundary')
-  const actualStages=job?.timing?.stages || []
-  const running=job?.state==='RUNNING' && Boolean(job.timing?.active)
-  const shownStages=running ? Object.keys(stages).filter(key=>key!=='visual' || actualStages.some(stage=>stage.key===key)).map(key=>
-    ({key,seconds:actualStages.find(stage=>stage.key===key)?.seconds})) : actualStages
   const summary= saved ? '笔记已保存' : job?.state === 'COMPLETED' ? '已结束，未取得保存回执' :
     job?.state === 'FAILED' ? figurePending ? '待检查配图，未保存' : '任务未完成，未确认保存' :
     job?.state === 'CANCELLED' ? '任务已取消' : job?.state === 'QUEUED' ? '已排队' :
     job ? (job.timing?.active ? '正在处理 · '+(stages[job.timing.active]||job.timing.active) : '正在生成') : '正在核对提交回执'
-  const progress = job?.atomic_progress
+  const measured=job?.timing?.stages.find(s=>s.key===job.timing?.active)?.seconds
   return <section className="generate-bar" aria-label="笔记生成栏">
     <div className="generate-row">
       <strong className="generation-title"><Icon name="spark" />生成学习笔记</strong>
       {tracked ? <div className="generate-overview" role="status">
         <span title={tracked.label}>{fileName(tracked.label)}</span>
         <Status tone={saved?'success':job?.state==='FAILED'||watchError?'warning':'active'}>
-          {watchError?'进度暂不可用 · ':''}{summary}{progress && !stopped ? ' · '+progress.completed+' / '+progress.total+' 节':''}
+          {watchError ? (unknown?'回执待核对':'状态暂未更新 · 上次：'+summary) : summary}{!watchError && measured!==undefined && ' · '+duration(measured)}
         </Status>
       </div> : <span className="generate-hint">{eligible ? fileName(file!.relative_path) : '从资料列表选择已解析的 PDF。'}</span>}
       {tracked ? <button type="button" aria-controls="current-generation" aria-expanded={detailsOpen}
@@ -261,15 +279,9 @@ export function GenerateBar({file, requestSerial=0, openSaved}: {
     </form>}
     {tracked && <div id="current-generation" className="generate-task" hidden={!detailsOpen}>
       <strong title={tracked.label}>{tracked.label}</strong>
-      {progress && progress.total>0 && <progress aria-label="笔记小节进度" value={Math.min(progress.completed,progress.total)} max={progress.total}/>}
       {watchError && <p className="error" role="alert">{watchError}</p>}
       {reconnected && !watchError && <span role="status">连接已恢复</span>}
-      {shownStages.length ? <dl className="stage-timing" aria-label="阶段用时">
-        {shownStages.map(stage=><div key={stage.key} data-active={job?.timing?.active===stage.key}
-          data-pending={stage.seconds===undefined}><dt>{stages[stage.key]||stage.key}</dt>
-          <dd>{stage.seconds===undefined ? '待开始' : stage.seconds.toFixed(1)+' 秒'+
-            (job?.timing?.active===stage.key?'（进行中）':'')}</dd></div>)}
-      </dl>:null}
+      {job && <GenerationStages timing={job.timing} state={job.state} stale={Boolean(watchError)} sections={job.atomic_progress}/>}
       {job?.error_code && <p className="error">{errorReason(job.error_code)} <small>{job.error_code}</small></p>}
       {job?.diagnostics?.feedback.length ? <ul>{job.diagnostics.feedback.map((line,i)=><li key={i}>{line}</li>)}</ul>:null}
       {saved && <button className="primary" onClick={()=>openSaved(tracked.source,tracked.label,
@@ -292,10 +304,7 @@ export function GenerateBar({file, requestSerial=0, openSaved}: {
         <summary><strong title={entry.label}>{fileName(entry.label)}</strong><Status tone={entry.note_id?'success':entry.state==='FAILED'?'warning':'active'}>
           {entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
         </Status><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
-        {entry.timing?.stages.length ? <dl className="stage-timing">
-          {entry.timing.stages.map(stage=><div key={stage.key} data-active={entry.timing?.active===stage.key}>
-            <dt>{stages[stage.key]||stage.key}</dt><dd>{stage.seconds.toFixed(1)} 秒</dd></div>)}</dl>:
-          <p>这条任务没有可用的阶段用时。</p>}
+        <GenerationStages timing={entry.timing} state={entry.state}/>
         {entry.note_id&&entry.revision_id&&<button type="button" onClick={()=>openSaved(entry.source,entry.label,
           {note_id:entry.note_id!,revision_id:entry.revision_id!,title:''})}>从记录打开笔记</button>}
       </details>)}

@@ -1,3 +1,5 @@
+import { OutlineControls } from './OutlineControls'
+import { useId, type CSSProperties } from 'react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
@@ -52,6 +54,9 @@ export function PdfPane({url, hidden = false, showOutline = true, jump, onCurren
   const active = useRef(0)
   const [currentPage, setCurrentPage] = useState(1)
   const outline = useRef<HTMLElement>(null)
+  const navId=useId()
+  const [navOpen,setNavOpen]=useState(()=>window.innerWidth>820)
+  const [navWidth,setNavWidth]=useState(188)
   const follow = useRef(true)
   const lastJump = useRef<number | undefined>(undefined)
   const frame = useRef(0)
@@ -100,13 +105,15 @@ export function PdfPane({url, hidden = false, showOutline = true, jump, onCurren
     if (!nav || !entry || !follow.current || hidden) return
     const item = entry.getBoundingClientRect(), area = nav.getBoundingClientRect()
     if (item.top < area.top || item.bottom > area.bottom) nav.scrollTop += item.top - area.top - area.height * .33
-  }, [currentPage, hidden])
+  }, [currentPage, hidden, navOpen])
   const manual = () => {suppressed.current = false; follow.current = true}
-  return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden}>
-    {showOutline && <nav ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
+  return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden} data-outline-open={navOpen}
+      style={{'--outline-width':navWidth+'px'} as CSSProperties}>
+    {showOutline && <OutlineControls id={navId} open={navOpen} width={navWidth} resize={setNavWidth} onToggle={()=>setNavOpen(!navOpen)} label="页码"/>}
+    {showOutline && <nav hidden={!navOpen} id={navId} ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
       <h2>PDF 页码</h2>
       {pdf && Array.from({length:pdf.numPages}, (_,i) => <button key={i} aria-current={currentPage === i+1 ? 'page' : undefined} onClick={() => {
-        follow.current = true; go(i+1, true)
+        follow.current = true; go(i+1, true); if(window.innerWidth<=820)setNavOpen(false)
       }}>第 {i+1} 页</button>)}
     </nav>}
     <div className="pdf-scroll" aria-label="PDF 原文" tabIndex={0} ref={area}

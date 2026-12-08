@@ -1,3 +1,4 @@
+import { ResizeHandle } from './ResizeHandle'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 import type { NoteDigest, SourceFile } from './api'
@@ -22,7 +23,8 @@ export function folderTree(files:SourceFile[]) {
   return root
 }
 
-export function FolderRail({files,current,expanded,partial,open,toggle}:{
+export function FolderRail({files,current,expanded,partial,open,toggle,expandedRail,toggleRail,width,resize}:{
+  expandedRail:boolean;toggleRail():void;width:number;resize(value:number):void;
   files:SourceFile[];current:string;expanded:Set<string>;partial:boolean;open(path:string):void;toggle(path:string):void
 }) {
   const root=useMemo(()=>folderTree(files),[files])
@@ -44,14 +46,16 @@ export function FolderRail({files,current,expanded,partial,open,toggle}:{
       </li>
     })}</ul>
   }
-  return <aside className="rail" aria-label="资料目录">
-    <div className="rail-label"><Icon name="folder"/>资料目录</div>
-    <nav className="folder-rail" aria-label="资料文件夹">
+  return <aside className="rail" aria-label="资料目录" data-open={expandedRail}>
+    <button className="folder-rail-toggle" type="button" aria-label={expandedRail?'收起文件夹栏':'展开文件夹栏'} aria-controls="folder-rail-nav" aria-expanded={expandedRail}
+      onClick={toggleRail}><Icon name="folder"/>文件夹<span aria-hidden="true">⌄</span></button>
+    <ResizeHandle label="调整左侧文件夹栏宽度" value={width} min={176} max={350} onChange={resize}/>
+    <nav id="folder-rail-nav" className="folder-rail" aria-label="资料文件夹">
       <button type="button" className="rail-home" aria-current={!current?'location':undefined} onClick={()=>open('')}>
         <Icon name="book" size={16}/>全部资料</button>
       {branch(root)}
     </nav>
-    {partial && <p>显示已加载资料的目录。</p>}
+    {expandedRail && partial && <p>显示已加载资料的目录。</p>}
   </aside>
 }
 
@@ -59,8 +63,8 @@ const stateLabel:Record<string,string>={READY:'已就绪',PARSED:'已解析',OBS
   PENDING:'待处理',QUEUED:'排队中',FAILED:'处理失败',PARSING:'解析中',UNPARSED:'待解析'}
 type Preference={source:FixedSource;note:NoteDigest}
 type NoteState={key:string;source?:FixedSource;notes?:NoteDigest[];error?:string}
-export function LibraryRows({files,folders,selected,owner,busy,select,openFolder,openFile,generate}:{
-  files:SourceFile[];folders:string[];selected:string;owner:boolean;busy:boolean;select(id:string):void;
+export function LibraryRows({files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath}:{
+  files:SourceFile[];folders:string[];showPath:boolean;selected:string;owner:boolean;busy:boolean;select(id:string):void;
   openFolder(name:string):void;openFile(file:SourceFile,preference?:Preference):void;generate(file:SourceFile):void
 }) {
   const [expanded,setExpanded]=useState('')
@@ -106,7 +110,7 @@ export function LibraryRows({files,folders,selected,owner,busy,select,openFolder
             <th scope="row"><button type="button" className="library-name" aria-pressed={selected===row.file_id}
               title={row.relative_path} onClick={()=>select(row.file_id)}>
               <span aria-hidden="true" className="library-type">{isPdf(row)?'PDF':'MD'}</span>
-              <span>{name}{selected===row.file_id && row.observed_revision_id &&
+              <span>{name}{showPath && row.relative_path.includes('/') && <small>{row.relative_path.split('/').slice(0,-1).join('/')}</small>}{selected===row.file_id && row.observed_revision_id &&
                 <small>修订 {row.observed_revision_id.slice(0,8)}</small>}</span>
             </button></th>
             <td><Status tone={readable?'success':/FAILED/.test(row.status)?'warning':'plain'}>
