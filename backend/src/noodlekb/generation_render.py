@@ -210,34 +210,6 @@ def _render_sections(plan, atoms, material, failures, advisory):
     return {"markdown": markdown, "manifest": manifest, "refs": refs,
             "source_scope": material.get("source_scope") or {"page_start": 1, "page_end": material["page_count"]}}
 
-def _append_gap_notes(lines, refs, gap, atom, material, units):
-    details = []
-    if gap["missing_unit_ids"]:
-        details.append(f"{len(gap['missing_unit_ids'])} 个主原文块未纳入正文")
-    if gap["reported_gap_count"]:
-        details.append(f"初稿记录 {gap['reported_gap_count']} 项待核对")
-    lines.extend(["> 待补：" + "；".join(details) + "。", ""])
-    pages = sorted({units[key]["page"] for key in gap["missing_unit_ids"]})
-    citations = []
-    for page in pages:
-        ref = make_source_ref(material["file_id"], material["revision_id"], material["view_id"], {"page": page})
-        if ref not in refs:
-            refs.append(ref)
-        citations.append(f"[待补原文 PDF 第 {page} 页]({ref})")
-    if citations:
-        lines.extend([" ".join(citations), ""])
-    remaining = 1200
-    for text in atom.get("gaps", []):
-        if not text.strip():
-            continue
-        excerpt = text[:remaining] + ("…" if len(text) > remaining else "")
-        lines.extend("    " + line for line in excerpt.splitlines())
-        lines.append("")
-        remaining -= len(text)
-        if remaining <= 0:
-            break
-
-
 def _append_primary_excerpts(lines, failure, tasks, units):
     primary = {unit_id for key in failure["atom_keys"] for unit_id in tasks[key]["primary_unit_ids"]}
     # Keep a useful, bounded slice of literal original text and link all
