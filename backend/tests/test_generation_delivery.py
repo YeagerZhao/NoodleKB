@@ -261,8 +261,9 @@ def test_advisory_initial_draft_keeps_real_body_with_missing_evidence(source):
     rendered = render_note(plan, atoms, source, advisory=True)
     assert raw == frozen
     assert raw["blocks"][1]["markdown"] in rendered["markdown"]
-    assert "部分覆盖" in rendered["markdown"] and "待补原文 PDF 第 2 页" in rendered["markdown"]
-    assert "    原文没有说明这个结论的用途。" in rendered["markdown"]
+    assert "部分覆盖" in rendered["markdown"]
+    assert "待补原文 PDF 第 2 页" not in rendered["markdown"]
+    assert raw["gaps"][0] not in rendered["markdown"]
     assert rendered["manifest"]["atoms"][1]["evidence_ids"] == ["u2", "u1"]
     assert rendered["manifest"]["delivery"] == {"status": "partial", "placeholders": [], "unresolved": [
         {"section_key": "reading", "atom_key": "argument", "missing_unit_ids": ["u3"], "reported_gap_count": 1}]}
