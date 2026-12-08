@@ -31,6 +31,17 @@ class Settings:
     answer_max_output_tokens: int = 1200
     answer_timeout_seconds: float = 45.0
     answer_allow_generation_cloud: bool = False
+    note_generation_input_token_limit: int = 262144
+    note_generation_max_output_tokens: int = 8000
+    note_generation_timeout_seconds: float = 120.0
+    vision_api_key: str = field(default="", repr=False)
+    vision_base_url: str = field(default="", repr=False)
+    vision_model: str = ""
+    vision_provider_id: str = "doubao"
+    vision_input_token_limit: int = 16384
+    vision_max_output_tokens: int = 4000
+    vision_timeout_seconds: float = 90.0
+    vision_allow_cloud: bool = False
     rerank_api_key: str = field(default="", repr=False)
     rerank_endpoint: str = field(default="", repr=False)
     rerank_model: str = "qwen3-rerank"
@@ -41,15 +52,44 @@ class Settings:
     translation_provider_id: str = "openai-compatible"
     translation_allow_cloud: bool = False
     mcp_client_profiles: object = field(default_factory=dict, repr=False)
+    mcp_host_vision_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
+    mcp_host_candidate_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
+    mcp_host_publish_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
     fast_min_score: float | None = None
     enhanced_min_score: float | None = None
+    vision_concurrency: int = 2
+    vision_page_fragment_guidance: bool = True
+    generation_delivery_policy: str | None = None
 
     def __post_init__(self) -> None:
+        if type(self.vision_concurrency) is not int or not 1 <= self.vision_concurrency <= 4:
+            raise ValueError("NOODLE_VISION_CONCURRENCY must be between 1 and 4")
+        if self.generation_delivery_policy not in {None, "graceful-closeout-v1"}:
+            raise ValueError("NOODLE_GENERATION_DELIVERY_POLICY must be empty or 'graceful-closeout-v1'")
         from .evidence_selection import parse_threshold
         object.__setattr__(self, "fast_min_score", parse_threshold(self.fast_min_score, "NOODLE_FAST_MIN_SCORE"))
         object.__setattr__(self, "enhanced_min_score", parse_threshold(self.enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE"))
         from .mcp_policy import parse_profiles
         object.__setattr__(self, "mcp_client_profiles", parse_profiles(self.mcp_client_profiles))
+        import re
+        if (not isinstance(self.mcp_host_vision_clients, frozenset)
+                or any(not isinstance(x,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",x)
+                       for x in self.mcp_host_vision_clients)):
+            raise ValueError("Invalid MCP host vision allow-list")
+        if (not isinstance(self.mcp_host_candidate_clients,frozenset)
+                or not self.mcp_host_candidate_clients <= self.mcp_host_vision_clients):
+            raise ValueError("Host candidate clients also require host vision opt-in")
+        if (not isinstance(self.mcp_host_publish_clients,frozenset)
+                or not self.mcp_host_publish_clients <= self.mcp_host_candidate_clients):
+            raise ValueError("Host publish clients require separate candidate opt-in")
+        if bool(self.vision_api_key) != bool(self.vision_base_url):
+            raise ValueError("Vision key and endpoint must be configured together")
+        if self.vision_api_key:
+            from .generation_vision_client import VisionConfig
+            VisionConfig(self.vision_api_key, self.vision_base_url, self.vision_model,
+                provider_id=self.vision_provider_id, input_token_limit=self.vision_input_token_limit,
+                max_output_tokens=self.vision_max_output_tokens, timeout_seconds=self.vision_timeout_seconds,
+                page_fragment_guidance=self.vision_page_fragment_guidance)
         if bool(self.translation_api_key) != bool(self.translation_base_url):
             raise ValueError("Translation key and endpoint must be configured together")
         if self.translation_api_key:
@@ -65,6 +105,10 @@ class Settings:
             raise ValueError("Answer key and endpoint must be configured together")
         if self.answer_api_key:
             from .answers import AnswerConfig
+            AnswerConfig(self.answer_api_key, self.answer_base_url, model=self.answer_model,
+                         provider_id=self.answer_provider_id, input_token_limit=self.note_generation_input_token_limit,
+                         max_output_tokens=self.note_generation_max_output_tokens,
+                         timeout_seconds=self.note_generation_timeout_seconds)
             AnswerConfig(self.answer_api_key, self.answer_base_url, model=self.answer_model,
                          provider_id=self.answer_provider_id, input_token_limit=self.answer_input_token_limit,
                          max_output_tokens=self.answer_max_output_tokens, timeout_seconds=self.answer_timeout_seconds)
@@ -118,6 +162,20 @@ class Settings:
             answer_max_output_tokens=int(os.environ.get("ANSWER_MAX_OUTPUT_TOKENS", "1200")),
             answer_timeout_seconds=float(os.environ.get("ANSWER_TIMEOUT_SECONDS", "45")),
             answer_allow_generation_cloud=os.environ.get("NOODLE_ANSWER_ALLOW_GENERATION_CLOUD", "false").casefold() == "true",
+            note_generation_input_token_limit=int(os.environ.get("NOTE_GENERATION_INPUT_TOKEN_LIMIT", "262144")),
+            note_generation_max_output_tokens=int(os.environ.get("NOTE_GENERATION_MAX_OUTPUT_TOKENS", "8000")),
+            note_generation_timeout_seconds=float(os.environ.get("NOTE_GENERATION_TIMEOUT_SECONDS", "120")),
+            vision_api_key=os.environ.get("VISION_API_KEY", "").strip(),
+            vision_base_url=os.environ.get("VISION_BASE_URL", "").strip(),
+            vision_model=os.environ.get("VISION_MODEL", "").strip(),
+            vision_provider_id=os.environ.get("VISION_PROVIDER_ID", "doubao").strip(),
+            vision_input_token_limit=int(os.environ.get("VISION_INPUT_TOKEN_LIMIT", "16384")),
+            vision_max_output_tokens=int(os.environ.get("VISION_MAX_OUTPUT_TOKENS", "4000")),
+            vision_timeout_seconds=float(os.environ.get("VISION_TIMEOUT_SECONDS", "90")),
+            vision_allow_cloud=os.environ.get("NOODLE_VISION_ALLOW_CLOUD", "false").casefold() == "true",
+            vision_concurrency=int(os.environ.get("NOODLE_VISION_CONCURRENCY", "2")),
+            vision_page_fragment_guidance=os.environ.get("NOODLE_VISION_PAGE_FRAGMENT_GUIDANCE", "true").casefold() == "true",
+            generation_delivery_policy=os.environ.get("NOODLE_GENERATION_DELIVERY_POLICY", "graceful-closeout-v1").strip() or None,
             rerank_api_key=os.environ.get("RERANK_API_KEY", "").strip(),
             rerank_endpoint=os.environ.get("RERANK_ENDPOINT", "").strip(),
             rerank_model=os.environ.get("RERANK_MODEL", "qwen3-rerank").strip(),
@@ -128,6 +186,12 @@ class Settings:
             translation_provider_id=os.environ.get("QUERY_TRANSLATION_PROVIDER_ID", "openai-compatible").strip(),
             translation_allow_cloud=os.environ.get("NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD", "false").casefold() == "true",
             mcp_client_profiles=os.environ.get("NOODLE_MCP_CLIENT_PROFILES", "{}"),
+            mcp_host_vision_clients=frozenset(x.strip() for x in os.environ.get(
+                "NOODLE_MCP_HOST_VISION_CLIENTS", "").split(",") if x.strip()),
+            mcp_host_candidate_clients=frozenset(x.strip() for x in os.environ.get(
+                "NOODLE_MCP_HOST_CANDIDATE_CLIENTS","").split(",") if x.strip()),
+            mcp_host_publish_clients=frozenset(x.strip() for x in os.environ.get(
+                "NOODLE_MCP_HOST_PUBLISH_CLIENTS","").split(",") if x.strip()),
             fast_min_score=os.environ.get("NOODLE_FAST_MIN_SCORE", ""),
             enhanced_min_score=os.environ.get("NOODLE_ENHANCED_MIN_SCORE", ""),
         )

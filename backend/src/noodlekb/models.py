@@ -177,3 +177,5 @@ class ChunkEmbedding(Base):
 
 # Register separate note tables after Base and all source models are defined.
 from . import note_models as _note_models  # noqa: E402,F401
+
+from . import generation_models as _generation_models  # noqa: E402,F401

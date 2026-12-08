@@ -24,6 +24,7 @@ MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_REMOTE_ARCHIVE_BYTES = 1024 * 1024 * 1024
 MAX_CONTENT_LIST_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+BATCH_CROP_PREFETCH_BYTES = 2 * 1024 * 1024
 SOCKET_TIMEOUT = 20
 BODY_DEADLINE = 60
 DOWNLOAD_RETRY = "MINERU_DOWNLOAD_RETRY"
@@ -221,7 +222,7 @@ class MinerUParser:
             return {"state": "done", "remote_state": state, "result_url": url}
         raise _protocol()
 
-    def _from_result(self, result_url, policy, read):
+    def _from_result(self, result_url, policy, read, *, prefetch_small=0):
         host, path = _signed_target(result_url, RESULT_HOSTS)
 
         def ranged(headers, validate):
@@ -232,8 +233,11 @@ class MinerUParser:
                 with ZipRangeReader(
                     ranged, limit=MAX_ARCHIVE_BYTES, object_limit=MAX_REMOTE_ARCHIVE_BYTES, protocol_error=_protocol,
                     network_error=lambda: _transport_error("GET"), limit_error=_result_limit,
-                ) as reader, zipfile.ZipFile(reader) as archive:
-                    return read(archive)
+                ) as reader:
+                    if prefetch_small:
+                        reader.prefetch_small(prefetch_small)
+                    with zipfile.ZipFile(reader) as archive:
+                        return read(archive)
             except RangeUnsupported:
                 raw = _request("GET", host, path, policy, limit=MAX_ARCHIVE_BYTES,
                                headers={"Accept-Encoding": "identity"})
@@ -262,3 +266,29 @@ class MinerUParser:
             return _read_member(archive, members[member_name], MAX_IMAGE_BYTES)
 
         return self._from_result(result_url, policy, read)
+
+    def download_images(self, result_url, member_names, manifest_sha256, policy):
+        """Verify the fixed manifest once and extract selected members in one transfer."""
+        names = set(member_names)
+        if not 1 <= len(names) <= 16:
+            raise _protocol()
+
+        def read(archive):
+            members, manifest = _members(archive)
+            raw = _read_member(archive, manifest, MAX_CONTENT_LIST_BYTES)
+            if hashlib.sha256(raw).hexdigest() != manifest_sha256:
+                raise _protocol()
+            out, size = {}, 0
+            for name in sorted(names):
+                if name not in members:
+                    continue
+                try:
+                    data = _read_member(archive, members[name], MAX_IMAGE_BYTES)
+                except KnowledgeError:
+                    continue
+                if size + len(data) <= 24 * 1024 * 1024:
+                    out[name] = data
+                    size += len(data)
+            return out
+
+        return self._from_result(result_url, policy, read, prefetch_small=BATCH_CROP_PREFETCH_BYTES)

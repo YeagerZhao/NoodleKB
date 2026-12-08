@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
+from .generated_publication import validate_generated_publication
 from .models import SourceFile
 from .note_contracts import MAX_NOTE_BYTES, validate_source
 from .note_files import exclusive_note_file, identity_of, inspect_note_file, write_note_bytes
@@ -104,6 +105,7 @@ class NoteOperations:
         payload, operation_id = operation["payload"], operation["operation_id"]
         self._verify_base_locked(operation)
         validate_source(self.service, payload)
+        validate_generated_publication(self.service, payload)
         data = self.service._snapshot_bytes(SimpleNamespace(**payload))
         observed = inspect_note_file(self.service, payload["relative_path"])
         if observed is None and (not payload["is_create"] or operation["target_identity"] is not None):
@@ -141,6 +143,7 @@ class NoteOperations:
                 raise KnowledgeError("NOTE_OPERATION_PENDING", "笔记文件尚未完成，不能发布。", 409)
             self._assert_base(session, operation)
             payload = row.payload
+            validate_generated_publication(self.service, payload, session)
             note = session.get(Note, row.note_id)
             if note is None:
                 note = Note(note_id=row.note_id, relative_path=payload["relative_path"], path_key=row.path_key,
@@ -154,6 +157,7 @@ class NoteOperations:
                 source_view_id=payload["source_view_id"], source_scope=payload["source_scope"],
                 snapshot_ref=payload["snapshot_ref"], content_sha256=payload["content_sha256"],
                 byte_size=payload["byte_size"], file_identity=row.target_identity, created_at=now(),
+                body_origin=payload.get("body_origin"), assembly_manifest=payload.get("assembly_manifest"),
             )
             session.add(revision)
             session.flush()

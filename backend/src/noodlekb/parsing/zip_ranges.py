@@ -69,6 +69,11 @@ class ZipRangeReader(io.RawIOBase):
         self._bytes += len(body)
         self._window = body
 
+    def prefetch_small(self, threshold):
+        """Avoid spending the request budget on ZIP headers in a small pinned result."""
+        if self._start and self._total <= min(threshold, self._limit - self._bytes):
+            self._fetch(0, self._total - 1)
+
     def readable(self):
         return True
 

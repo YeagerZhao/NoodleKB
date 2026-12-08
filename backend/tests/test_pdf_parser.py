@@ -234,3 +234,31 @@ def test_truncated_full_fallback_is_a_retryable_transport_error(monkeypatch):
     with pytest.raises(KnowledgeError) as error:
         mineru.MinerUParser("test").download(RESULT_URL, 4, lambda: None)
     assert error.value.code == "MINERU_NETWORK" and len(events) == 2
+
+
+def test_batch_crops_do_not_spend_range_budget_on_small_zip_headers(monkeypatch):
+    raw = b'[{"type":"text","text":"Indexed","page_idx":0}]'
+    expected = {f"images/{i:02d}.png": bytes([i]) * 10_000 for i in range(11)}
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("report_content_list.json", raw)
+        for name, crop in expected.items():
+            archive.writestr(name, crop)
+        archive.writestr("padding", b"x" * 70_000)
+    data, events = buffer.getvalue(), []
+
+    def ranged(headers):
+        match = re.fullmatch(r"bytes=(\d*)-(\d+)", headers["Range"])
+        start = int(match[1]) if match[1] else max(0, len(data) - int(match[2]))
+        end = int(match[2]) if match[1] else len(data) - 1
+        assert headers.get("If-Match") == ('"pinned"' if match[1] else None)
+        return 206, data[start:end + 1], {
+            "Content-Range": f"bytes {start}-{end}/{len(data)}", "ETag": '"pinned"'
+        }
+
+    _mock_connection(monkeypatch, [ranged] * 2, events)
+    actual = mineru.MinerUParser("test").download_images(
+        RESULT_URL, expected, hashlib.sha256(raw).hexdigest(), lambda: None
+    )
+    assert actual == expected
+    assert len(events) == 2

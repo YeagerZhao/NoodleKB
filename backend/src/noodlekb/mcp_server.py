@@ -1,5 +1,7 @@
 """Expose the shared reading service through local Streamable HTTP MCP."""
 
+import base64
+import json
 from typing import Literal
 
 from fastapi import FastAPI
@@ -7,16 +9,17 @@ from fastapi.security.utils import get_authorization_scheme_param
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.tools.base import Tool
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .errors import KnowledgeError
+from .generation_vision_material import VisualPage
 
 
-def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
+def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candidate=False, enable_host_publish=False) -> tuple[FastMCP, ASGIApp]:
 
     async def call_service(ctx: Context, method, **kwargs):
         request = ctx.request_context.request
@@ -56,11 +59,97 @@ def create_mcp_app(app: FastAPI) -> tuple[FastMCP, ASGIApp]:
         from .mcp_knowledge import search_evidence
         return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))
 
+    async def host_start(ctx: Context, source_ref: str, pages: list[int], request_key: str) -> dict:
+        """Start fixed PDF vision (up to 2 pages, or 24 for enabled candidate clients).
+
+        Each claim carries one page only. This tool cannot publish a note.
+        """
+        from . import generation_host_probe as host
+        return await call_service(ctx, lambda *, actor: host.start(app, actor, source_ref, pages, request_key))
+
+    async def host_claim(ctx: Context, job_id: str, claim_key: str) -> list[TextContent | ImageContent]:
+        """Claim one fixed page and receive its actual PNG plus a structured observation schema."""
+        from . import generation_host_probe as host
+        details, image = await call_service(ctx, lambda *, actor: host.claim(app, actor, job_id, claim_key))
+        result = [TextContent(type="text", text=json.dumps(details, ensure_ascii=False))]
+        if image is not None:
+            result.append(ImageContent(type="image", mimeType="image/png",
+                                       data=base64.b64encode(image).decode("ascii")))
+        return result
+
+    async def host_claim_batch(ctx: Context, job_id: str, claim_key: str,
+                               max_pages: int = 2) -> list[TextContent | ImageContent]:
+        """Claim up to four fixed PNGs; submit each page with its own lease and key."""
+        from . import generation_host_probe as host
+        details, images = await call_service(ctx, lambda *, actor: host.claim_batch(
+            app, actor, job_id, claim_key, max_pages))
+        return [TextContent(type="text", text=json.dumps(details, ensure_ascii=False)),
+                *[ImageContent(type="image", mimeType="image/png",data=base64.b64encode(i).decode("ascii"))
+                  for i in images]]
+
+    async def host_submit(ctx: Context, job_id: str, lease_id: str, input_sha256: str,
+                          submit_key: str, result: VisualPage) -> dict:
+        """Submit one validated page observation. Replaying accepted content is idempotent."""
+        from . import generation_host_probe as host
+        return await call_service(ctx, lambda *, actor: host.submit(app, actor, job_id, lease_id,
+                                      input_sha256, submit_key, result.model_dump()))
+
+
+    async def candidate_start(ctx: Context, evidence_job_id: str, request_key: str,
+                              protocol_version: str = "host-note-candidate-v1",
+                              document_kind: str | None = None) -> dict:
+        """Start a draft-only host note from accepted same-source visual evidence."""
+        from . import generation_host_candidate_ledger as host
+        return await call_service(ctx, lambda *, actor: host.start(app,actor,evidence_job_id,request_key,protocol_version,document_kind))
+
+    async def candidate_claim(ctx: Context, job_id: str, claim_key: str) -> dict:
+        """Claim a single stage. Returns only the fixed evidence needed for it."""
+        from . import generation_host_candidate_ledger as host
+        return await call_service(ctx, lambda *, actor: host.claim(app,actor,job_id,claim_key))
+
+    async def candidate_submit(ctx: Context, job_id: str, lease_id: str, input_sha256: str,
+                               submit_key: str, result: dict) -> dict:
+        """Submit structured output for the current stage. Cannot publish.
+
+        For a review blocker, set atom_key and location to an exact
+        (atom_key, block_key) pair from the claimed input.blocks. Do not use
+        a heading, page number, or prose summary as the block location.
+        Evidence IDs identify source data, not the affected draft block.
+        """
+        from . import generation_host_candidate_ledger as host
+        return await call_service(ctx, lambda *, actor: host.submit(app,actor,job_id,lease_id,input_sha256,submit_key,result))
+
+    async def candidate_prepare(ctx: Context, job_id: str, relative_path: str) -> dict:
+        """Prepare reviewed figure delivery outside the candidate submit transaction."""
+        from . import generation_host_managed as host
+        return await call_service(ctx, lambda *, actor: host.prepare(app,actor,job_id,relative_path))
+
+    async def candidate_publish(ctx: Context, job_id: str, delivery_sha256: str, relative_path: str) -> dict:
+        """Create the exact frozen note only with scoped publish authorization."""
+        from . import generation_host_managed as host
+        return await call_service(ctx, lambda *, actor: host.publish(app,actor,job_id,delivery_sha256,relative_path))
+
     # The pinned SDK ignores extra arguments by default. Reject removed options
     # rather than silently treating an old/cloud-enabled call as a local search.
     tools = []
-    for fn, annotation in ((search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)),):
-        tool = Tool.from_function(fn, name="NoodleKB_Search", annotations=annotation)
+    descriptions = [("NoodleKB_Search", search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))]
+    if enable_host_vision:
+        stateful = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+        descriptions.extend([("NoodleKB_HostVisionStart", host_start, stateful),
+                             ("NoodleKB_HostVisionClaim", host_claim, stateful),
+                             ("NoodleKB_HostVisionClaimBatch", host_claim_batch, stateful),
+                             ("NoodleKB_HostVisionSubmit", host_submit, stateful)])
+    if enable_host_candidate:
+        stateful = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+        descriptions.extend([("NoodleKB_HostCandidateStart",candidate_start,stateful),
+                             ("NoodleKB_HostCandidateClaim",candidate_claim,stateful),
+                             ("NoodleKB_HostCandidateSubmit",candidate_submit,stateful)])
+    if enable_host_publish:
+        stateful = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+        descriptions.extend([("NoodleKB_HostCandidatePrepare",candidate_prepare,stateful),
+                             ("NoodleKB_HostCandidatePublish",candidate_publish,stateful)])
+    for name, fn, annotation in descriptions:
+        tool = Tool.from_function(fn, name=name, annotations=annotation)
         tool.fn_metadata.arg_model.model_config = tool.fn_metadata.arg_model.model_config | {"extra": "forbid"}
         tool.fn_metadata.arg_model.model_rebuild(force=True)
         tool.parameters = tool.fn_metadata.arg_model.model_json_schema(by_alias=True)

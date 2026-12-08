@@ -72,6 +72,10 @@ def save_image(service, parser, file_id, view_id, visual_id):
     def permit():
         service.require_pdf_permission(job_id)
 
+    # The batched internal adapter resolves member paths only from this fixed artifact.
+    # Public readback and model inputs do not expose provider archive paths.
+    if hasattr(parser, "select_members"):
+        parser.select_members(artifact["visuals"])
     try:
         result = parser.poll(batch_id, job_id, permit)
         if result["state"] != "done":

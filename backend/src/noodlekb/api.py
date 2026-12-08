@@ -25,6 +25,12 @@ from .settings import Settings
 from .qa_api import install_qa_routes
 from .note_api import install_note_routes
 from .notes import NoteService
+from .generation import GenerationService
+from .generation_api import install_generation_routes
+from .generation_model import GenerationModel
+from .generation_vision_client import VisionConfig, VisionClient
+from .generation_planning import SECTION_PLAN_VERSION
+from .jobs.note_generation import NoteGenerationWorker
 
 
 class SyncMarkdownRequest(BaseModel):
@@ -118,27 +124,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         service.rerank_token_counter = tokenizer.count if tokenizer is not None else reference_count
         app.state.service = service
         app.state.mcp_profiles = settings.mcp_client_profiles
+        app.state.mcp_host_vision_clients = settings.mcp_host_vision_clients
+        app.state.mcp_host_candidate_clients = settings.mcp_host_candidate_clients
+        app.state.mcp_host_publish_clients = settings.mcp_host_publish_clients
+        service.mcp_host_publish_policy = lambda: app.state.mcp_host_publish_clients
+        service.mcp_host_approval_policy = lambda: (app.state.mcp_host_vision_clients,app.state.mcp_host_candidate_clients)
         app.state.access = AccessService(service, settings.owner_key)
         parser = MinerUParser(settings.mineru_api_token) if settings.mineru_api_token else None
         app.state.pdf_parser = parser
         worker = PdfWorker(service, parser) if parser is not None else None
+        note_worker = None
+        note_answer = AnswerClient(AnswerConfig(settings.answer_api_key, settings.answer_base_url,
+            model=settings.answer_model, provider_id=settings.answer_provider_id,
+            input_token_limit=settings.note_generation_input_token_limit,
+            max_output_tokens=settings.note_generation_max_output_tokens,
+            timeout_seconds=settings.note_generation_timeout_seconds)) if settings.answer_api_key else None
+        vision = VisionClient(VisionConfig(settings.vision_api_key, settings.vision_base_url, settings.vision_model,
+            provider_id=settings.vision_provider_id, input_token_limit=settings.vision_input_token_limit, max_output_tokens=settings.vision_max_output_tokens,
+            timeout_seconds=settings.vision_timeout_seconds,
+            page_fragment_guidance=settings.vision_page_fragment_guidance)) if settings.vision_api_key else None
         try:
             # 迁移需要事先执行；应用只启动服务，不悄悄创建数据库表。
             service.start()
             app.state.notes = NoteService(service)
+            app.state.generation = GenerationService(service,
+                GenerationModel(note_answer, plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
+                if note_answer is not None else None,
+                vision_client=vision, allow_vision_cloud=settings.vision_allow_cloud, pdf_parser=parser,
+                vision_concurrency=settings.vision_concurrency,
+                default_delivery_policy=settings.generation_delivery_policy)
+            if answer is not None and service.allow_generation_cloud:
+                note_worker = NoteGenerationWorker(app.state.generation)
+                note_worker.start()
             if worker is not None:
                 worker.start()
             async with mcp.session_manager.run():
                 yield
         finally:
             try:
+                if note_worker is not None:
+                    # Let the bounded current call finish before closing its DB/pool.
+                    while not await asyncio.to_thread(note_worker.stop, 1):
+                        await asyncio.sleep(0)
                 if worker is not None and not await asyncio.to_thread(worker.stop):
                     logging.getLogger(__name__).warning("PDF worker is still closing a bounded provider request")
             finally:
                 try:
                     service.close()
                 finally:
-                    engine.dispose()
+                    try:
+                        try:
+                            if vision is not None:
+                                vision.close()
+                        finally:
+                            if note_answer is not None:
+                                note_answer.close()
+                    finally:
+                        engine.dispose()
 
     app = FastAPI(
         title="NoodleKB",
@@ -275,6 +317,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_qa_routes(private, app, require_actor)
     app.include_router(private)
     install_note_routes(app, require_actor, require_owner)
-    mcp, mcp_app = create_mcp_app(app)
+    install_generation_routes(app, require_actor, require_owner)
+    mcp, mcp_app = create_mcp_app(app, enable_host_vision=bool(settings.mcp_host_vision_clients),
+                                 enable_host_candidate=bool(settings.mcp_host_candidate_clients),
+                                 enable_host_publish=bool(settings.mcp_host_publish_clients))
     app.mount("/mcp", mcp_app)
     return app

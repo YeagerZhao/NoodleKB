@@ -176,4 +176,7 @@ def read_pdf(service, session, file, revision, view, page):
         "content_sha256": revision.content_sha256, "text": "\n\n".join(block["text"] for block in blocks),
         "headings": artifact["headings"], "page_count": artifact["page_count"], "page": page, "blocks": blocks,
         "visuals": visuals,
+        # Legacy views omit the inventory entirely. Preserve that distinction
+        # before projecting their backward-compatible empty list or page filter.
+        "visual_inventory_known": "visuals" in artifact,
     }

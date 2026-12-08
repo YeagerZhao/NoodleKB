@@ -26,7 +26,7 @@ PARSE_PROFILE_HASH = hashlib.sha256(
     b"markdown-atx-v2;utf8-sig;fenced-code;valid-backtick-info;one-based-lines"
 ).hexdigest()
 MAX_MARKDOWN_BYTES = 10 * 1024 * 1024
-INTERNAL_PARTS = {".git", ".noodle", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
+INTERNAL_PARTS = {".git", ".noodle", ".noodle-assets", ".local", ".local-only", ".venv", "node_modules", "__pycache__"}
 _OBSERVATION_ERRORS = {
     "FILE_UNREADABLE", "FILE_TOO_LARGE", "INVALID_MARKDOWN_CONTENT", "INVALID_ENCODING",
     "PDF_INVALID", "PDF_ENCRYPTED", "PDF_TOO_MANY_PAGES", "PDF_EMPTY",

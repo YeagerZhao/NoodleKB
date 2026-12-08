@@ -15,7 +15,7 @@
 
 - G3按笔记保存基础 → 笔记生成工作流 → Web工作台 → LangGraph个人Agent → 自主整理推进。先通过OWNER受限接口或最小开发脚本验工作流，再接前端；不把固定生成流程当作Agent自主能力，不提前扩充MCP工具。
 
-- G1 资料身份/修订/解析/同步和 G2 BM25、向量、RRF、重排及兼容 HTTP 问答已交付。Web、内置 LangGraph、笔记生成和图谱仍待 G3/G4，不把后端可用写成完整 MVP。
+- G1 资料身份/修订/解析/同步和 G2 BM25、向量、RRF、重排及兼容 HTTP 问答已交付。G3-B首轮已交付完整短课件的Atom/Markdown生成纵切片；Web、内置LangGraph、全书生成和图谱仍待后续，不把后端可用写成完整MVP。
 - MCP 当前契约仅 NoodleKB_Search(query,prefix?,preset?)；不注册 read_source、list_files、retrieve_context 或 ask。内部/HTTP 精准历史回读继续保留。外部宿主用自己的文件工具打开当前原件，不等于历史版本回读。
 - MCP两档统一preset/status/questions/results字段；fast仅matched（分数粗筛有结果）/no_results；enhanced保留matched（模型判断本次问题均有支持）/partial（部分支持）/no_results。不把格式统一扩大为状态二值化，语义状态仍是模型判断而非证明。fast原问关联[1]，增强保留子问与程序绑定/去重的question_ids。空结果保留preset/questions，不输出supports、内部selected_ids、missing、分数或答案。
 - fast：原query向量Top5，先核固定来源、严格score>可信fast_min_score（未设置时MCP默认0.60），有界补齐后直接返回0～5段，不补足、不调用生成LLM。enhanced保持一次规划≤3子问及双语、每问BM25 L20＋合并向量V20、2:3/k10 RRF20、重排5、最多3路语义筛选；内部partial等状态保留，最终题号关联/去重最多15段。不缺证补搜。

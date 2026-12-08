@@ -31,6 +31,11 @@ class NoteRevision(Base):
     __table_args__ = (
         UniqueConstraint("note_id", "version", name="uq_note_revisions_version"),
         CheckConstraint("version > 0 AND byte_size >= 0", name="ck_note_revision_counts"),
+        CheckConstraint("body_origin IS NULL OR body_origin IN ('USER_AUTHORED','USER_EDITED','INTERNAL_GENERATED')",
+                        name="ck_note_revision_body_origin"),
+        CheckConstraint("(body_origin IS NOT DISTINCT FROM 'INTERNAL_GENERATED' AND assembly_manifest IS NOT NULL) OR "
+                        "(body_origin IS DISTINCT FROM 'INTERNAL_GENERATED' AND assembly_manifest IS NULL)",
+                        name="ck_note_revision_generated_manifest"),
     )
 
     revision_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -44,6 +49,8 @@ class NoteRevision(Base):
     content_sha256: Mapped[str] = mapped_column(String(64))
     byte_size: Mapped[int] = mapped_column(BigInteger)
     file_identity: Mapped[str] = mapped_column(Text)
+    body_origin: Mapped[str | None] = mapped_column(String(32))
+    assembly_manifest: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

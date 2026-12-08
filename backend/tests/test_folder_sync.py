@@ -99,6 +99,9 @@ def test_unsupported_excluded_and_partial_scan(database, roots, monkeypatch):
         (knowledge / "doc.docx").touch()
         (knowledge / ".git").mkdir()
         (knowledge / ".git" / "internal.txt").touch()
+        reserved = knowledge / "notes" / ".noodle-assets"
+        reserved.mkdir(parents=True)
+        (reserved / "not-a-public-note.md").write_text("# Not a source", encoding="utf-8")
         (data / "internal.md").write_text("# Internal", encoding="utf-8")
         blocked = knowledge / "blocked"
         blocked.mkdir()

@@ -453,3 +453,104 @@ GET返回身份、当前或指定revision_id、version、title、markdown、来�
 操作依次为PREPARED（已保存候选与意图）→ FILE_APPLIED（文件写好）→ COMPLETED（版本发布）；冲突保留CONFLICT。恢复核对的是同一个文件对象及其字节，不能只因哈希相同认领外部文件。缺失的已拥有目标、半写或外部修改保留现场，不自动删除或回滚。已写候选优先recover；cancel仅在新建目标仍不存在且未认领，或编辑目标仍为原对象原字节时成立。
 
 已发布笔记和未解决操作按路径及已记录文件身份与原件隔离。笔记在资源管理器改名或移到其他子目录后，扫描先将其排除并给出NOTE_PATH_CHANGED，直接同步也拒绝；当前不自动更新笔记路径，可恢复登记路径后继续使用，历史仍按修订读取。notes目录里未登记的普通Markdown仍可同步。当前不新增MCP工具，原有NoodleKB_Search不变。后续生成工作流和Web会复用本服务；模型发起的风险改写在接入时再绑定具体候选确认。
+
+## 完整课件生成（G3-B首轮）
+
+本步只做“已有完整PDF解析视图 → 一篇笔记”，不从Top-K检索结果冒充读完整课件。先通过G1显式接入并解析；生成提交时固定原文修订、解析视图、物理页、模型及模板配置。每个实质原文块必须归属到一个Atom，必要前提可以作为多个Atom共享的证据；仅明确的页码/页眉等结构块可说明理由后排除。未核对图表、缺页和超预算明确报错。
+
+| OWNER接口 | 输入与返回 |
+| --- | --- |
+| POST /v1/note-generation | source_file_id、notes内的relative_path、idempotency_key；返回202及job_id/state/source |
+| GET /v1/note-generation/{job_id} | 查询状态、活动阶段、错误码和完成后的笔记回执；不返回内部Atom正文 |
+| GET /v1/note-generation?idempotency_key=... | 首次请求响应丢失时，用原幂等键找回任务 |
+| POST /v1/note-generation/{job_id}/resume | 复核固定输入后排队续跑，或找回已经完成的G3-A回执 |
+
+配置现有ANSWER_API_KEY/BASE_URL/MODEL及明确的NOODLE_ANSWER_ALLOW_GENERATION_CLOUD后，单daemon内一个生成消费者负责推进；普通Python函数和Pydantic负责业务，PG负责记录任务和不可变成功Atom，没有引入LangGraph或第二套任务框架。首轮逐Atom顺序生成，FAILED不会自动无限重试。模型返回未知可重复调用；已验证成功Atom按同输入指纹复用，不承诺模型恰好调用一次。
+
+0008_note_generation新增任务/Atom结果表，并给note_revisions增加服务端生成来源与采用清单。保存仍使用G3-A同一操作记录与文件写入流程；发布后丢回执只回查并核对任务归属，不重复发布。公开笔记保存接口不能自称INTERNAL_GENERATED，人工编辑新修订清空旧生成清单。迁移前需自行按开发库流程备份；本轮只迁移临时测试schema，未升级日常库或重启常驻服务。
+
+生成适配器默认沿用现有AnswerClient配置和发送前输入/输出预算检查。真实短课件演示单独使用32000输入参考预算、6000输出预留、90秒超时，不改仓库默认RAG配置；该样例最大单次输出904个提供方token，不证明长课件也能使用同样预算。
+
+实现入口：generation.py（阶段推进）、generation_jobs.py（持久结果）、generation_contracts.py（覆盖/引用校验）、generation_model.py（现有模型适配）、generation_render.py（Markdown和固定页引用）、generated_publication.py（发布归属），最终进入notes.py/note_operations.py。
+
+本轮尚无取消、局部自动返修、预览审批、全书分章、笔记检索或新MCP工具。Web后置，内置LangGraph个人Agent仍属于后续阶段。
+
+### G3-B可靠性修补与恢复边界
+
+图表回读增加visual_inventory_known：它表示原解析产物包含合法清单，不能用返回的空数组推断旧视图已检查过图。旧视图页回读继续兼容；完整课件生成对未知清单明确报错。
+
+生成服务启动时向同一FileService注入可信运行配置检查；生成续跑与G3-A准备/最终提交共用它。仅未完成的INTERNAL_GENERATED发布需要当前模型/配置和外发许可仍有效，公开人工笔记保存不因此依赖模型。已完成操作验归属后重放回执，不因换模型而抹掉历史。
+
+候选一旦冻结，续跑直接读取原快照，不能重新生成后沿用旧发布键。新候选按原文顺序渲染；旧候选仅允许可证明的排除说明尾序差异，其余正文、采用清单与来源必须精确匹配。不能复验则保留现场并报冲突。
+
+后台消费者将单任务失败与服务不可用分开；调用记录在换attempt/新调用/完成前保留历史。当前调用的usage与Atom采用同一份已绑定记录，未知保持unknown。没有新增数据库表或迁移，不增加自动重试层。
+
+### Section优先规划与版本（Round 02-B）
+
+新任务的内置适配器显式采用section-first-v2：先规划读者要解决的学习问题（Section），再决定每节的写作任务；一次任务可包含多个有稳定编号的正文块。任务逐个执行，成功结果仍保存为不可变Atom。没有固定小节或Atom数量，没有新增并行调度和数据库表。
+
+每个原文Unit有唯一主归属或合法结构排除；shared_unit_ids只是其他任务提供的原文前提，不要求重复写进正文。程序检查引用身份、块编号和覆盖声明，语义是否真正支持结论仍由原文Review和后续质量对照判断。requires_sections表示阅读顺序，不表示要多调用模型或等待前节生成。
+
+原始sections计划保存一次；generation_planning.compiled_atoms只在执行和发布时派生任务。原完整计划仍进入Atom输入指纹，修改计划需新任务，不承诺旧Atom跨计划复用。组装按Section生成导航和标题，按Section/任务/block放入程序定位标记；generation-v2采用清单记录Section与实际Atom的关系。清单中的evidence_ids是该任务允许使用的原文输入集合，实际引用以正文block的evidence_ids为准。
+
+旧无version计划仍按v1执行，旧适配器和profile保持原语义；v1/v2适配器分别拒绝另一版本响应。新模板使运行配置指纹改变，未完成旧任务会明确拒绝续跑，不静默升级；已完成历史回执仍可读取。v2候选必须携带section-first-render-v1，不使用旧候选的尾序兼容。
+
+实现入口新增generation_planning.py，并接入generation_model.py、generation.py、generation_render.py及generated_publication.py；OWNER接口、G3-A发布路径与MCP不变。本轮只通过替身模型、隔离PG和真实材料离线检查，真实新提示的正文质量、视觉理解和自动返修尚未验证，常驻服务未加载本轮代码。
+
+### 图文笔记与阶段恢复（Round 02 C/D）
+
+完整PDF仍是默认入口。MinerU的固定视图提供文字、图块和页码；本地从不可变原PDF渲染整页后，豆包逐图返回interpreted、reference_only或failed。已解释的内容带“视觉模型解释”标记，作为补充证据进入Section规划、写作和Review，不能冒充原文逐字文本。图像判定与后续自审都可能出错，真实质量和已知限制见evals；成功发布不等于所有图意都正确。
+
+图文流程为：固定来源/授权 → 逐页视觉证据 → 学习Section与写作任务 → Atom硬校验及必要的条件复核 → 按Section组装 → 审阅实际Markdown → 至多一次语义定点返修 → 同一G3-A保存服务。范围、计划和配置变化不静默续用旧结果；完成回执仍可历史重放。
+
+配置在进程环境加载。使用VISION_API_KEY/BASE_URL/MODEL及NOODLE_VISION_ALLOW_CLOUD=true启用已配置视觉服务；默认示例不授权。OWNER的POST /v1/note-generation在原三个字段外增加：
+
+| 可选字段 | 默认值与用途 |
+| --- | --- |
+| allow_visual_cloud | false；本次允许发送固定PDF页图，仍需本机视觉开关为true |
+| verification_pages | null；高级物理页核对列表，最多32页，用于补核OCR缺失；不是要求用户选章 |
+
+verification_pages加入生成材料的程序核对项，不改写G1图表清单。必须得到实质解读，不能用reference_only冒充核对成功。来源、页集和许可进入任务输入及幂等校验，改变同键页集会冲突。
+
+写作沿用ANSWER同一端点和模型，但用独立NOTE_GENERATION_INPUT_TOKEN_LIMIT、NOTE_GENERATION_MAX_OUTPUT_TOKENS、NOTE_GENERATION_TIMEOUT_SECONDS，默认262144/8000/120；RAG原预算不变。262144是当前参考计数准入值，不是提供方精确token或上下文规格，仍需按所配模型调整，超限报错而不截断整PDF。视觉有8MiB与2000像素长边等独立限制，图片预留也是参考估计。
+
+新依赖pypdfium2与Pillow随后端锁文件安装，用于本地跨平台渲染。生产取图不依赖本机Poppler，不为每图重复下载MinerU ZIP。复用现有ProviderHTTPClient的连接池、一次瞬时重试与每次发送前许可复核，不叠加SDK默认重试。
+
+**恢复数据。** job.input.material_hash保持基础指纹。视觉成功页存入progress.visual_pages，图片快照读回验证真实字节和SHA；固定材料与这些记录重建effective_material_hash。计划、Atom、候选采用同一有效材料。冻结后缺记录或哈希不符会停止，不重新识别后替换旧含义。无图旧任务保留原材料形状。
+
+计划草稿、最多一轮漏项分配补丁、原Atom草稿、主覆盖修补、逐项缺证判定、Review和发布键均在既有JSONB进度里留账，没有新增表或迁移。成功Atom仍在note_atom_results，不回灌原件索引。缺证复核只选“已有支持/非必要或范围外/必要未解”，不编辑正文；必要未解拒绝。主覆盖修补与全稿语义修补的旧稿、回包、预算各自保留，无法解码的已知坏响应不重复购买，超时等未知结果仍如实留账。
+
+本轮仅新增后端与隔离验收。MCP仍只有NoodleKB_Search，未开放生成写入工具；Web、整书分章、取消、用户预览和笔记索引仍未交付。当前常驻服务未重启，日常库未执行0008，本地代码完成不能等同于用户服务已升级。
+
+
+### Section默认写作与检查点
+
+Section适配器现在默认先把同一阅读小节的Task合并，内部小标题和block位置保留，主/共享证据去重。只有实际请求输入或必要输出结构超预算才沿原任务边界拆，并把预算原因、旧新block映射与最终plan一并持久化；原文长度不能直接预测笔记输出长度。实际输出截断/坏结构仍明确失败。
+
+接口请求字段没有新增。内部GenerationModel可显式writing_granularity="task"复现实验基线；默认"section"进入独立配置指纹，不混用旧检查点。复用现有成功Atom表，默认一Section对应一个结果，预算拆分后按真实分组恢复。无新迁移、调度器或保存通路。
+
+机制回归通过；真实长课件Task对照完成，Section组第6节漏主证据后被阻断，尚未整份验收通过。服务未自动重启或部署，详见[评测边界](../evals/README.md#g3-b-section默认写作同证据真实对照2026-12-07)。
+
+
+### 笔记生成当前策略
+
+普通新任务仍默认Section：按阅读小节起草，内部小标题和block保留。全部小节后只做一次建议性内容Review，必要时最多对一个有明确位置的任务修订一次，之后直接输出，不做二次Review。修订失败保初稿；内容覆盖和模型审阅结论不作为交付门槛。初稿仍须具有合法身份、结构和真实来源ID，非法来源正文不会采用。
+
+没有可用初稿的小节，用其固定原文和页码作有界摘录并标待补，后续小节继续；保留所有规划标题。原稿有遗漏/gaps或审阅仍有未解决项，Markdown及manifest明确标注部分覆盖/待核验，不假装完整。COMPLETED只表示已保存。PDF损坏、无合法可读解析、权限或来源版本失效仍明确报错，不编造。
+
+继续使用OWNER授权的已有入口：先由G1登记并完成PDF解析，再提交：
+
+~~~json
+{"source_file_id":"已解析PDF的file_id","relative_path":"notes/lecture.md","idempotency_key":"reading-note-unique-key"}
+~~~
+
+POST /v1/note-generation返回job_id；GET /v1/note-generation/{job_id}查询，完成后用result.note_id调用GET /v1/notes/{note_id}读取Markdown。图文任务仍需本次allow_visual_cloud=true和本机视觉配置许可。相同输入重用同一idempotency_key不会新增任务或笔记修订；模型、源修订或目标路径改变时不要复用旧键。外部MCP工具没有增加。
+
+新策略版本为single-review-best-effort-v1；旧严格审阅版本保留用于历史兼容，不自动改旧任务或检查点。本轮仅代码和隔离验证完成，常驻服务未重启、日常库未迁移。
+
+
+### Phase D 视觉并发与 MCP 批量领取
+
+内置视觉用 NOODLE_VISION_CONCURRENCY=1–4 控制，默认 1。完成页单独入检查点，失败或中断只重跑未持久化的页；发出但未持久化的调用可能重复计费。
+
+本地 MCP 有权客户端可以用 NoodleKB_HostVisionClaimBatch（max_pages=2–4）领取同一 H1 任务的下一批固定 PNG。第 0 个响应块是 JSON，其中 pages 的 content_index 指向对应图片。仍用 NoodleKB_HostVisionSubmit 逐页提交各自的 lease_id、input_sha256 和 submit_key；按任意顺序提交，重发采用原回执。用相同 claim_key 和 max_pages 重连只返回尚未提交的图页；租约过期可重新领取未完成页。旧单页接口保留；同一任务不同时占用两种领取方式。单批实际图片原始字节不超过 12 MiB，可能少于请求页数。服务端批量领图不会替宿主并行推理。

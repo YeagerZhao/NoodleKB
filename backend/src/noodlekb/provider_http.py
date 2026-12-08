@@ -31,10 +31,12 @@ def _identifier(value):
 
 class ProviderFailure(RuntimeError):
     """Safe metadata only: never retain provider messages, responses or requests."""
-    def __init__(self, category, *, provider_id, model, status=None, attempts=0):
+    def __init__(self, category, *, provider_id, model, status=None, attempts=0, request_id=None):
         self.category = category if category in _LABELS else "unknown"
         self.provider_id, self.model = _identifier(provider_id), _identifier(model)
         self.status, self.attempts = status, attempts
+        self.request_id = (request_id if isinstance(request_id, str) and
+                           re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", request_id) else None)
         super().__init__(self.category)
 
     @property
@@ -46,7 +48,8 @@ class ProviderFailure(RuntimeError):
 
 def response_failure(response, *, provider_id, model, attempts, category="invalid_response"):
     return ProviderFailure(category, provider_id=provider_id, model=model,
-                           status=response.status_code, attempts=attempts)
+                           status=response.status_code, attempts=attempts,
+                           request_id=response.headers.get("x-request-id"))
 
 
 def public_error_message(error, stage):
@@ -232,9 +235,12 @@ def _post_json(url, *, headers, json, timeout_seconds, before_send, provider_id,
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise httpx.TimeoutException("request budget exhausted")
+            reserve = getattr(before_send, "reserve_physical_send", None)
+            if reserve is not None:
+                reserve()
             attempts += 1
             response = client.post(url, headers=headers, json=json, timeout=remaining)
-        except CancelledError:
+        except (CancelledError, KnowledgeError):
             raise
         except Exception as error:
             category = _transport_category(error)

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .access import OWNER, require_read
 from .errors import KnowledgeError
 from .file_lifecycle import path_key
+from .generated_publication import publication_metadata, validate_generated_publication
 from .models import SourceFile
 from .note_contracts import bounded_string, prepare_input, require_owner, validate_source
 from .note_files import inspect_note_file, require_note_edit_supported
@@ -73,10 +74,32 @@ class NoteService:
                                source_revision_id=source_revision_id, source_view_id=source_view_id,
                                source_scope=source_scope, actor=actor)
 
-    def _save_note(self, note_id, base_revision_id, *, actor, **request):
-        require_owner(actor)
+    def create_generated_note(self, *, idempotency_key, relative_path, title, markdown, source_file_id,
+                              source_revision_id, source_view_id, source_scope, generation_job_id,
+                              assembly_manifest, actor=OWNER):
+        """Trusted service-only entry; HTTP create/edit never accepts this attribution."""
+        return self._save_note(None, None, idempotency_key=idempotency_key, relative_path=relative_path,
+                               title=title, markdown=markdown, source_file_id=source_file_id,
+                               source_revision_id=source_revision_id, source_view_id=source_view_id,
+                               source_scope=source_scope, actor=actor,
+                               _generated=(generation_job_id, assembly_manifest))
+
+    def _save_note(self, note_id, base_revision_id, *, actor, _generated=None, **request):
+        if not actor.is_owner and _generated is None:
+            require_owner(actor)
         self.service._require_running()
         data, payload, digest = prepare_input(self.service, note_id=note_id, base_revision_id=base_revision_id, **request)
+        if _generated is None:
+            payload.update(body_origin="USER_AUTHORED" if note_id is None else "USER_EDITED", assembly_manifest=None)
+        else:
+            metadata, digest = publication_metadata(*_generated, digest)
+            payload.update(metadata, generation_publication_key=request["idempotency_key"])
+            if not actor.is_owner:
+                from .generation_contracts import canonical_hash
+                payload["publisher_client_id"] = actor.client_id
+                digest = canonical_hash({"delivery":digest,"publisher_client_id":actor.client_id})
+                # Check even on a completed-operation retry, before revealing the receipt.
+                validate_generated_publication(self.service,payload)
         with self.service._write_lock:
             self.service._require_running()
             with Session(self.service.engine) as session:
@@ -93,6 +116,7 @@ class NoteService:
                 # Deterministic capability failures must not reserve the path.
                 require_note_edit_supported()
             validate_source(self.service, payload)
+            validate_generated_publication(self.service, payload)
             key = path_key(payload["relative_path"])
             with Session(self.service.engine) as session:
                 note = session.get(Note, note_id) if note_id is not None else None
@@ -156,7 +180,8 @@ class NoteService:
                       "version": revision.version, "title": revision.title, "markdown": content,
                       "source_file_id": note.source_file_id, "source_revision_id": revision.source_revision_id,
                       "source_view_id": revision.source_view_id, "source_scope": revision.source_scope,
-                      "content_sha256": revision.content_sha256}
+                      "content_sha256": revision.content_sha256, "body_origin": revision.body_origin,
+                      "assembly_manifest": revision.assembly_manifest}
             _require_note_read(session, actor, note, revision)
             return result
 

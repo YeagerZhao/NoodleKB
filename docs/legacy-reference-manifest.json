@@ -1,5 +1,5 @@
 {
-  "description": "Read-only fingerprints from the local legacy checkout used during design; no legacy code is included. Remote HEAD may differ from these locally modified files.",
+  "description": "Read-only fingerprints from the local legacy checkout; remote HEAD may differ. Selected pure algorithms are adapted in NoodleKB with attribution; no old storage or task runtime is imported.",
   "upstream_repository": "https://github.com/JaegerZhao/Noodle_Agent",
   "files": {
     "services/noodle/src/noodle_agent/adapters/mineru.py": {
@@ -89,6 +89,14 @@
     "services/noodle/tests/test_next_book_planning.py": {
       "sha256": "118a3ca2c0d5a253360068594f8fa7ca94e35ded6f2dcea6decc2545cb2132be",
       "size_bytes": 12228
+    },
+    "services/noodle/tests/test_next_source_sections.py": {
+      "sha256": "0a0ce9a6941bbb3700abc8022139f27da7cb83286cba72954baa38722f0b22fb",
+      "size_bytes": 23982
+    },
+    "services/noodle/tests/test_next_pipeline_refinements.py": {
+      "sha256": "108397149b84608a7ad54425edf7dbc188794cbabe569993bbc7238e5e5afd6d",
+      "size_bytes": 11439
     }
   }
 }

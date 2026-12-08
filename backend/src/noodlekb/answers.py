@@ -63,6 +63,8 @@ class AnswerResult:
 
 
 class AnswerClient:
+    supports_physical_send_budget = True
+
     def __init__(self, config: AnswerConfig, *, transport: httpx.BaseTransport | None = None,
                  http_client: ProviderHTTPClient | None = None):
         if transport is not None and http_client is not None:
