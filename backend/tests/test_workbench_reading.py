@@ -74,3 +74,42 @@ def test_fixed_pdf_and_managed_asset_permissions(database, roots):
         assert client.get(image.format(**doc),params={"asset":link}).status_code == 404
         login(client,OWNER_KEY)
         assert client.get(pdf,params=args).content == raw
+
+
+def test_workbench_note_history_and_protected_browser_edit(database, roots):
+    import os
+    from test_note_api import create_note, markdown_source, note_body
+    from test_workbench_session import OTHER, SAME
+
+    with TestClient(app_for(database, roots), base_url=ORIGIN) as client:
+        source = markdown_source(client, roots)
+        body = note_body(source)
+        first = create_note(client, body)
+        note = f'/v1/notes/{first["note_id"]}'
+        history = f'/v1/workbench/notes/{first["note_id"]}/history'
+        fixed = {"revision_id":source["revision_id"], "view_id":source["view_id"]}
+        reader = create_client(client, "c2-history-reader")
+        login(client, reader["Authorization"][7:])
+        assert client.get(history, params=fixed).status_code == 404
+        grant(client, "c2-history-reader", source)
+        assert client.get(history, params=fixed).json()[0]["revision_id"] == first["revision_id"]
+        assert client.get("/v1/workbench/capabilities").json() == {"edit_saved_note":False}
+
+        edit = body | {"idempotency_key":"c2-edit", "base_revision_id":first["revision_id"],
+                       "markdown":"# Revised\n\nNew paragraph.\n"}
+        assert client.put(note, headers=SAME, json=edit).status_code == 403
+        login(client, OWNER_KEY)
+        assert client.put(note, headers=OTHER, json=edit).status_code == 403
+        assert client.get(history, params=fixed | {"view_id":"other"}).status_code == 404
+        assert client.get("/v1/workbench/capabilities").json() == {"edit_saved_note":os.name == "nt"}
+        result = client.put(note, headers=SAME, json=edit)
+        if os.name != "nt":
+            assert result.status_code == 409 and result.json()["code"] == "NOTE_EDIT_UNSUPPORTED"
+            assert client.get(note).json()["revision_id"] == first["revision_id"]
+            return
+        assert result.status_code == 200, result.text
+        newest = result.json()["revision_id"]
+        assert [entry["revision_id"] for entry in client.get(history, params=fixed).json()] == [newest, first["revision_id"]]
+        assert client.get(note, params={"revision_id":first["revision_id"]}).json()["markdown"] == body["markdown"]
+        assert client.get(note).json()["markdown"] == edit["markdown"]
+        assert client.put(note, headers=SAME, json=edit | {"idempotency_key":"stale"}).status_code == 409

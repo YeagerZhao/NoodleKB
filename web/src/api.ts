@@ -9,23 +9,41 @@ export type SourceFile = {
 export type FixedRead = FixedSource & {text:string; page_count?:number}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
 export type SavedNote = NoteDigest & {
-  markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
+  assembly_manifest?:{source_pages?:number[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
 }
+export type Kind = 'auto' | 'lecture' | 'paper'
+export type Preview = {source:FixedSource; document_kind:Kind|'book'|null; state:string; preview_hash:string;
+  page_count:number; outputs:{title:string; start_page:number; end_page:number}[]}
+export type GenerationRequest = {source_file_id:string; relative_path:string; document_kind:Kind;
+  idempotency_key:string; preview_hash:string; allow_visual_cloud:boolean}
+export type Generation = {job_id:string; source:FixedSource; state:string; stage:string|null; error_code:string|null;
+  result:{note_id?:string; revision_id?:string; save_state?:string; draft_available?:boolean}|null;
+  diagnostics?:{body:string; save:string; feedback:string[]; reasons:{kind:string}[]};
+  timing?:{active:string|null; stages:{key:string; seconds:number}[]};
+  save_state?:string; atomic_progress?:{completed:number; total:number}}
+export type Revision = Omit<NoteDigest,'note_id'> & {version:number}
+const generation = '/v1/note-generation'
+const task = (id:string) => generation+'/'+encodeURIComponent(id)
+const pollSignal = (signal:AbortSignal) => AbortSignal.any([signal,AbortSignal.timeout(10000)])
 const sourceBase = (source: FixedSource) => '/v1/workbench/sources/' + encodeURIComponent(source.file_id)
 const fixedParams = (source: FixedSource) => new URLSearchParams({revision_id:source.revision_id, view_id:source.view_id})
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message) }
 }
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+function json(method:string, data:unknown):RequestInit {
+  return {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}
+}
+async function request<T>(path: string, options?: RequestInit, asText = false): Promise<T> {
   const response = await fetch(path, {...options, credentials: 'same-origin', cache: 'no-store'})
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
-    throw new ApiError(response.status, payload.message || '连接工作台失败，请重试。')
+    throw new ApiError(response.status, payload.message || '连接工作台失败，请重试。', payload.error_code ?? payload.code)
   }
-  return response.status === 204 ? undefined as T : response.json()
+  return response.status === 204 ? undefined as T : asText ? response.text() as Promise<T> : response.json()
 }
 const sessionPath = '/v1/workbench/session'
 export const api = {
+  capabilities: (signal:AbortSignal) => request<{edit_saved_note:boolean}>('/v1/workbench/capabilities',{signal}),
   session: () => request<Session>(sessionPath),
   signIn: (credential: string) => request<Session>(sessionPath, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential}),
@@ -33,13 +51,30 @@ export const api = {
   signOut: () => request<void>(sessionPath, {method: 'DELETE'}),
   files: (offset: number, signal: AbortSignal) => request<SourceFile[]>(
     '/v1/files?' + new URLSearchParams({limit: '50', offset: String(offset)}), {signal}),
-  source: (id:string, revision:string, pdf:boolean, signal:AbortSignal) => request<FixedRead>(
+  source: (id:string, revision:string, pdf:boolean, signal:AbortSignal, view?:string) => request<FixedRead>(
     '/v1/files/' + encodeURIComponent(id) + '/read?' +
-    new URLSearchParams(pdf ? {revision_id:revision,page:'1'}:{revision_id:revision}), {signal}),
+    new URLSearchParams({revision_id:revision,...(pdf?{page:'1'}:{}),...(view?{view_id:view}:{})}), {signal}),
   sourceNotes: (source:FixedSource, signal:AbortSignal) => request<NoteDigest[]>(
     sourceBase(source)+'/notes?'+fixedParams(source), {signal}),
   savedNote: (note:NoteDigest, signal:AbortSignal) => request<SavedNote>(
     '/v1/notes/'+encodeURIComponent(note.note_id)+'?'+new URLSearchParams({revision_id:note.revision_id}), {signal}),
+  preview: (id:string, kind:Kind, signal:AbortSignal) => request<Preview>(generation+'/preview',
+    {...json('POST',{source_file_id:id,document_kind:kind}),signal}),
+  generate: (body:GenerationRequest) => request<Generation>(generation,{...json('POST',body),signal:AbortSignal.timeout(15000)}),
+  generationByKey: (key:string, signal:AbortSignal) => request<Generation>(
+    generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
+  generation: (id:string, signal:AbortSignal) => request<Generation>(task(id),{signal:pollSignal(signal)}),
+  resume: (id:string) => request<Generation>(task(id)+'/resume',{method:'POST'}),
+  draft: (id:string) => request<string>(task(id)+'/draft',undefined,true),
+  noteHistory: (source:FixedSource,id:string,offset:number,signal:AbortSignal) =>
+    request<Revision[]>('/v1/workbench/notes/'+encodeURIComponent(id)+'/history?'+
+      new URLSearchParams({revision_id:source.revision_id, view_id:source.view_id, offset:String(offset)}),{signal}),
+  editNote: (note:SavedNote, markdown:string, key:string) => request<NoteDigest>(
+    '/v1/notes/'+encodeURIComponent(note.note_id),json('PUT',{
+      base_revision_id:note.revision_id,idempotency_key:key,relative_path:note.relative_path,
+      title:note.title,markdown,source_file_id:note.source_file_id,source_revision_id:note.source_revision_id,
+      source_view_id:note.source_view_id,source_scope:note.source_scope,
+    })),
   pdf: (source:FixedSource) => sourceBase(source)+'/pdf-bytes?'+fixedParams(source),
   noteImage: (note:NoteDigest, asset:string) => '/v1/workbench/notes/'+encodeURIComponent(note.note_id)+
     '/revisions/'+encodeURIComponent(note.revision_id)+'/image?'+new URLSearchParams({asset}),

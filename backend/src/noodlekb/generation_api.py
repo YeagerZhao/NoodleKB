@@ -1,14 +1,18 @@
 """Owner-only asynchronous note generation; existing MCP contract is unchanged."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from .access import Actor
+from .errors import KnowledgeError
+from .workbench_session import COOKIE
 from .generation_document_plan import service_document_output_preview
 from .generation_book_runner import submit_book
 from .generation_material import read_pdf_material
+from .generation_timing import public_timing
+from .note_operations import now
 from .note_contracts import require_owner as require_owner_actor
 
 
@@ -94,6 +98,8 @@ def response(job, status=200):
     # Private Atom text and prompts are not a task-list response.
     visible = {k: job[k] for k in ("job_id", "state", "result", "error_code")}
     visible["stage"] = (job["progress"].get("active_call") or {}).get("stage")
+    if timing := public_timing(job, now()):
+        visible["timing"] = timing
     if "diagnostics" in job:
         visible["diagnostics"] = job["diagnostics"]
     if atomic := job["progress"].get("atomic_parallel"):
@@ -154,7 +160,12 @@ def install_generation_routes(app, require_actor, require_owner):
                             headers={"Cache-Control": "no-store"})
 
     @router.post("", status_code=202)
-    def submit(body: GenerateNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):
+    def submit(request: Request, body: GenerateNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        # Existing bearer clients keep their contract. Browser writes must bind
+        # to an observed preview, even if they did not come from the UI form.
+        if ("authorization" not in request.headers and COOKIE in request.cookies
+                and (body.document_kind is None or body.preview_hash is None)):
+            raise KnowledgeError("GENERATION_PREVIEW_REQUIRED", "请先确认当前原文的生成预览。", 422)
         return response(app.state.generation.submit_pdf(body.source_file_id, body.relative_path,
             body.idempotency_key, actor=actor, allow_visual_cloud=body.allow_visual_cloud,
             verification_pages=body.verification_pages, document_kind=body.document_kind,

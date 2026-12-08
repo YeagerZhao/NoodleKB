@@ -3,7 +3,11 @@ import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError } from './api'
 import type { Session, SourceFile } from './api'
+import { GenerateBar, clearGenerationTracking } from './GenerateBar'
+import type { NoteDigest } from './api'
+import type { FixedSource } from './readerModel'
 import './style.css'
+import './generation.css'
 import './reader.css'
 
 const Reader = lazy(() => import('./Reader').then(module => ({default:module.Reader})))
@@ -46,6 +50,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [folder, setFolder] = useState('')
   const [selectedId, setSelectedId] = useState('')
   const [reading,setReading] = useState<SourceFile>()
+  const [opened,setOpened] = useState<{note:NoteDigest; source:FixedSource}>()
   const [local,setLocal] = useState<{name:string; markdown:string}>()
   const picker = useRef<HTMLInputElement>(null)
   const localRead = useRef(0)
@@ -91,14 +96,17 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   function openFolder(next: string) { setFolder(next); setSelectedId('') }
   async function signOut() {
     setSigningOut(true)
-    try { await api.signOut(); controller.current?.abort(); onEnd() }
+    try { await api.signOut(); clearGenerationTracking(); controller.current?.abort(); onEnd() }
     catch (error) { setError(errorText(error)) }
     finally { setSigningOut(false) }
   }
 
-  if (reading || local) return <Suspense fallback={<p role="status">Loading reader...</p>}><Reader key={reading?.file_id || local?.name} file={reading} local={local}
-    close={() => {setReading(undefined);setLocal(undefined)}} /></Suspense>
-  return <div className="desk">
+  return <>
+  {(reading || local) && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
+    key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '')} file={reading} local={local}
+    owner={session.role==='owner'} preferred={opened}
+    close={() => {setReading(undefined);setLocal(undefined);setOpened(undefined)}} /></Suspense>}
+  {!(reading || local) && <div className="desk">
     <header className="top">
       <div className="wordmark"><span aria-hidden="true" className="mark">N</span>NoodleKB</div>
       <div className="account"><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
@@ -153,7 +161,15 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       </> : <p>选择一份资料，查看路径和当前修订。</p>}
       <p className="boundary">可以打开固定版本的原文和已保存的关联笔记。</p>
     </aside>
-  </div>
+  </div>}
+  {session.role==='owner' && <div hidden={Boolean(reading || local)}>
+    <GenerateBar file={selected} openSaved={(source,label,note)=>{
+      ++localRead.current
+      setOpened({source,note})
+      setReading({file_id:source.file_id,relative_path:label,observed_revision_id:source.revision_id,status:'READY'})
+    }}/>
+  </div>}
+  </>
 }
 
 function App() {

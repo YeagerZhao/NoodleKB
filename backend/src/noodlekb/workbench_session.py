@@ -18,12 +18,20 @@ TTL_SECONDS = 8 * 60 * 60
 MAX_SESSIONS = 128
 COOKIE_ROUTES = frozenset({
     ("GET", "/v1/files"),
+    ("GET", "/v1/workbench/capabilities"),
     ("GET", "/v1/files/{file_id}/read"),
     ("GET", "/v1/notes/{note_id}"),
     ("GET", "/v1/workbench/sources/{file_id}/pdf-bytes"),
     ("GET", "/v1/workbench/sources/{file_id}/notes"),
     ("GET", "/v1/workbench/notes/{note_id}/revisions/{note_revision_id}/image"),
     ("POST", "/v1/note-generation/preview"),
+    ("POST", "/v1/note-generation"),
+    ("GET", "/v1/note-generation"),
+    ("GET", "/v1/note-generation/{job_id}"),
+    ("GET", "/v1/note-generation/{job_id}/draft"),
+    ("POST", "/v1/note-generation/{job_id}/resume"),
+    ("GET", "/v1/workbench/notes/{note_id}/history"),
+    ("PUT", "/v1/notes/{note_id}"),
 })
 
 

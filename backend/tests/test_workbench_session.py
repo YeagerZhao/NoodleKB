@@ -42,7 +42,7 @@ def test_workbench_real_pdf_access_and_revocation(database, roots):
         assert [item["file_id"] for item in files.json()] == [file_id]
         assert client.get(path, params=fixed).status_code == 200
         assert client.post("/v1/note-generation/preview", headers=SAME, json=preview).status_code == 403
-        assert client.post("/v1/note-generation", headers=SAME, json=request_for(source)).status_code == 401
+        assert client.post("/v1/note-generation", headers=SAME, json=request_for(source)).status_code == 403
         assert client.get(path, params=fixed, headers={"Authorization": "Bearer invalid"}).status_code == 401
         grant(client, "workbench-reader", source, allowed=False)
         assert client.get(path, params=fixed).status_code == 404
@@ -71,8 +71,23 @@ def test_owner_browser_preview_csrf_cookie_scope_and_logout(database, roots):
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["source"]["revision_id"] == source["revision_id"]
         assert client.post("/v1/clients", headers=SAME, json={"client_id": "not-allowed"}).status_code == 401
-        assert client.post("/v1/note-generation", headers=SAME, json=request_for(source)).status_code == 401
-        assert client.post("/v1/note-generation", headers=OWNER, json=request_for(source)).status_code == 202
+        assert client.post("/v1/note-generation", headers=SAME, json=request_for(source)).status_code == 422
+        assert client.post("/v1/note-generation", headers=OTHER, json=request_for(source)).status_code == 403
+        assert client.post("/v1/note-generation", headers={}, json=request_for(source)).status_code == 403
+        submission = request_for(source, document_kind="lecture", preview_hash=accepted.json()["preview_hash"])
+        first = client.post("/v1/note-generation", headers=SAME, json=submission)
+        assert first.status_code == 202, first.text
+        second = client.post("/v1/note-generation", headers=OWNER, json=submission)
+        assert second.status_code == 202 and second.json()["job_id"] == first.json()["job_id"]
+        restored = client.get("/v1/note-generation", params={"idempotency_key": submission["idempotency_key"]})
+        assert restored.json()["job_id"] == first.json()["job_id"]
+        task = "/v1/note-generation/" + first.json()["job_id"]
+        assert client.app.state.generation.run(first.json()["job_id"])["state"] == "COMPLETED"
+        timing = client.get(task).json()["timing"]
+        assert timing["active"] is None
+        assert [stage["key"] for stage in timing["stages"]] == ["source", "plan", "writing", "review", "figures", "save"]
+        assert all(stage["seconds"] >= 0 for stage in timing["stages"])
+        assert client.get(task).json()["timing"] == timing
         assert client.delete(SESSION, headers=OTHER).status_code == 403
         assert client.get(SESSION).status_code == 200
         assert client.get(SESSION, headers={"Host": "public.invalid"}).status_code == 403

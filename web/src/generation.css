@@ -1,0 +1,25 @@
+.desk:has(+ div:not([hidden]) .generate-bar) { min-height:calc(100dvh - 4.7rem) }
+div:has(> .generate-bar) { position:sticky; bottom:0; z-index:4 }
+.generate-bar { background:#edf1e7; border-top:1px solid #b8c7b8;
+  padding:.65rem clamp(.85rem, 3vw, 2rem); max-height:66dvh; overflow:auto; box-shadow:0 -.1rem .65rem #22382f16 }
+.generate-row,.generate-task { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem 1rem; overflow-wrap:anywhere }
+.generate-row span { flex:1; color:var(--quiet); min-width:8rem }
+.generate-task>strong { max-width:30rem }
+.generate-task p,.generate-task ul { flex-basis:100%; margin:.15rem 0 }
+.generate-bar .primary { margin-top:0 }
+.generate-form { display:grid; gap:.5rem; align-items:center; margin-top:.65rem; font-size:.88rem }
+.generate-form label { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .65rem }
+.generate-form input:not([type=checkbox]) { flex:1; min-width:8rem; max-width:35rem }
+.generate-form input,.generate-form select,.note-edit textarea { border:1px solid #a0afa2; padding:.36rem; font:inherit; border-radius:.3rem }
+.generate-form p { margin:0; color:var(--quiet) }
+.generate-form button { justify-self:start }
+.note-edit {padding:.6rem; background:#edf1e7}
+.note-edit label,.note-edit textarea {display:block; width:100%}
+.note-edit textarea {min-height:8rem; margin:.35rem 0; font-family:monospace}
+.note-edit button {margin-right:.45rem}
+.draft-preview {margin-top:.75rem; background:var(--paper); padding:.65rem}
+.draft-preview .markdown-scroll,.draft-preview .reader-article>nav {height:33dvh;min-height:8rem}
+.stage-timing { flex-basis:100%; display:flex; flex-wrap:wrap; gap:.35rem .9rem; margin:0; font-size:.8rem; color:var(--quiet) }
+.stage-timing div { display:flex; gap:.3rem }
+.stage-timing dt { font-weight:650 }
+.stage-timing dd { margin:0; font-variant-numeric:tabular-nums }

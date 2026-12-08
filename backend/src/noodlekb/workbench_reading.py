@@ -19,6 +19,7 @@ from .errors import KnowledgeError
 from .generation_figure_delivery import image_identity
 from .generation_reading_export import FENCE
 from .models import FileRevision, ParsedView, SourceFile
+from .note_files import require_note_edit_supported
 from .note_models import Note, NoteRevision
 from .service import check_unlinked_path
 
@@ -109,6 +110,18 @@ def install_workbench_reading(app, require_actor):
     routes = APIRouter(prefix="/v1/workbench")
     verifier = VerifiedPdf()
 
+    @routes.get("/capabilities")
+    def capabilities(actor: Annotated[Actor, Depends(require_actor)]):
+        can_edit = actor.is_owner
+        if can_edit:
+            try:
+                require_note_edit_supported()
+            except KnowledgeError as error:
+                if error.code != "NOTE_EDIT_UNSUPPORTED":
+                    raise
+                can_edit = False
+        return JSONResponse({"edit_saved_note":can_edit}, headers=HEADERS)
+
     @routes.get("/sources/{file_id}/pdf-bytes")
     def read_pdf(request: Request, file_id: str, actor: Annotated[Actor, Depends(require_actor)],
                  revision_id: Annotated[str, Query(min_length=1, max_length=36)],
@@ -169,6 +182,24 @@ def install_workbench_reading(app, require_actor):
                      .where(Note.source_file_id == file_id, NoteRevision.source_revision_id == revision_id,
                             NoteRevision.source_view_id == view_id)
                      .order_by(NoteRevision.title, Note.note_id).limit(100))
+            return JSONResponse([dict(row) for row in session.execute(query).mappings()], headers=HEADERS)
+
+    @routes.get("/notes/{note_id}/history")
+    def note_history(note_id: str, actor: Annotated[Actor, Depends(require_actor)],
+                     revision_id: Annotated[str, Query(min_length=1, max_length=36)],
+                     view_id: Annotated[str, Query(min_length=1, max_length=36)],
+                     offset: Annotated[int, Query(ge=0, le=10000)] = 0):
+        with Session(app.state.service.engine) as session:
+            note = session.get(Note, note_id)
+            source = session.get(FileRevision, revision_id)
+            view = session.get(ParsedView, view_id)
+            if not note or not source or note.source_file_id != source.file_id or not view or view.revision_id != revision_id:
+                raise missing()
+            require_read(session, actor, note.source_file_id, revision_id, view_id)
+            query = (select(NoteRevision.revision_id, NoteRevision.version, NoteRevision.title)
+                     .where(NoteRevision.note_id == note_id, NoteRevision.source_revision_id == revision_id,
+                            NoteRevision.source_view_id == view_id)
+                     .order_by(NoteRevision.version.desc()).offset(offset).limit(50))
             return JSONResponse([dict(row) for row in session.execute(query).mappings()], headers=HEADERS)
 
     @routes.get("/notes/{note_id}/revisions/{note_revision_id}/image")

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
 from .generation_contracts import canonical_hash
+from .generation_timing import change_clock
 from .generation_models import AtomResult, GenerationJob
 from .note_operations import now
 
@@ -52,9 +53,14 @@ class GenerationJobs:
             session.flush()
             return record(row)
 
-    def change(self, job_id, *, progress=None, **fields):
+    def change(self, job_id, *, progress=None, timed_stage=None, **fields):
         with self.service.job_transaction() as session:
             row = session.get(GenerationJob, job_id, with_for_update=True)
+            at = now()
+            clock = change_clock(row.progress.get("workbench_clock"), new_stage=timed_stage,
+                                 state=fields.get("state"), previous_update=row.updated_at, at=at)
+            if clock is not None:
+                progress = (progress or {}) | {"workbench_clock":clock}
             if progress is not None:
                 previous = deepcopy(row.progress)
                 updated = previous | deepcopy(progress)
@@ -71,7 +77,7 @@ class GenerationJobs:
                 row.progress = updated
             for key, value in fields.items():
                 setattr(row, key, value)
-            row.updated_at = now()
+            row.updated_at = at
             session.flush()
             return record(row)
 

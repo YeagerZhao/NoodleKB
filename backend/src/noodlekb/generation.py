@@ -344,7 +344,8 @@ class GenerationService:
             if job["state"] == "COMPLETED" or self._recover_receipt(job):
                 return self.jobs.get(job_id)
             attempt = str(uuid4())
-            self.jobs.change(job_id, state="RUNNING", error_code=None, progress={"attempt_id": attempt, "active_call": None, "last_call": None})
+            self.jobs.change(job_id, state="RUNNING", error_code=None, timed_stage="source",
+                             progress={"attempt_id": attempt, "active_call": None, "last_call": None})
             try:
                 return self._execute(self.jobs.get(job_id), attempt)
             except KnowledgeError as error:
@@ -359,6 +360,8 @@ class GenerationService:
     def _execute(self, job, attempt):
         job_id = job["job_id"]
         base = self._material(job)
+        if base.get("visuals"):
+            self.jobs.change(job_id, timed_stage="visual")
         material = prepare_visual_material(self, job, attempt, base)
         job = self.jobs.get(job_id)
         if job["progress"].get("candidate") is not None:
@@ -374,11 +377,14 @@ class GenerationService:
             material = material | {"document_kind": "paper"}
         if job["input"].get("illustration_policy") in (*SUPPORTED_POLICIES, MANAGED_FIGURES):
             material = material | {"paragraph_figures": bool(material.get("visuals"))}
+        self.jobs.change(job_id, timed_stage="plan")
         if job["input"].get("writing_policy") == ATOMIC_POLICY:
             plan, material = resolve_atomic_plan(self, job, attempt, material)
         else:
             plan = resolve_plan(self, job, attempt, material)
+        self.jobs.change(job_id, timed_stage="writing")
         atoms = run_atomic_writing(self, self.jobs.get(job_id), attempt, material, plan)
+        self.jobs.change(job_id, timed_stage="review")
         atoms, review, rendered = finalize_quality(self, job, attempt, material, plan, atoms)
         progress = self.jobs.get(job_id)["progress"]
         reported_gaps = _collect_reported_gaps(plan, atoms)
@@ -402,6 +408,7 @@ class GenerationService:
                 progress={"blocked_draft": blocked_draft},
                 result={"generation_state": "draft" if blocked_draft else "incomplete", "save_state": "blocked",
                         "stage": "review", "draft_available": blocked_draft is not None})
+        self.jobs.change(job_id, timed_stage="figures")
         if job["input"].get("illustration_policy") in SUPPORTED_POLICIES and "illustration_assets" not in progress:
             self._permit(job_id, attempt)
             assets = freeze_assets(self.service, self.pdf_parser, progress, rendered, material, atoms,
@@ -520,6 +527,7 @@ class GenerationService:
 
     def _publish_candidate(self, job, attempt, material):
         job_id = job["job_id"]
+        self.jobs.change(job_id, timed_stage="save")
         candidate = job["progress"]["candidate"]
         try:
             markdown = candidate_bytes(self.service, candidate).decode("utf-8")
