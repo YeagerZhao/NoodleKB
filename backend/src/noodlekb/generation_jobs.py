@@ -92,9 +92,8 @@ class GenerationJobs:
         with Session(self.service.engine) as session:
             return session.scalar(select(GenerationJob.job_id).where(
                 GenerationJob.state.in_(("QUEUED", "RUNNING")),
-                GenerationJob.input["kind"].as_string().is_distinct_from("host-vision-probe-v1"),
-                GenerationJob.input["kind"].as_string().is_distinct_from("host-note-candidate-v1"),
-                GenerationJob.input["kind"].as_string().is_distinct_from("host-note-candidate-v2")).order_by(
+                (GenerationJob.input["kind"].as_string().not_like("host-%")
+                 | GenerationJob.input["kind"].as_string().is_(None))).order_by(
                 GenerationJob.created_at, GenerationJob.job_id).limit(1))
 
     def atom(self, job_id, atom_key, input_hash):

@@ -1,11 +1,12 @@
 """Versioned Phase C host delivery: candidate, local review, delegated create."""
+from types import SimpleNamespace
+
 from .access import Actor
 from .errors import KnowledgeError
 from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
 from .generation_figure_delivery import stage_managed_assets
 from .generation_host_candidate import H2_VERSION_V4, _bodies
 from .generation_host_candidate_ledger import _bound_job
-from .generation_host_publication import _app
 from .generation_managed_figures import (figure_result, public_inspection, inspection_bytes,
     prepare_managed_note, replay_managed, reconcile_inventory, body_issues)
 from .generation_models import GenerationJob
@@ -15,6 +16,15 @@ from .note_contracts import require_owner
 from .note_files import normalize_note_path
 from .note_operations import now
 from .notes import NoteService
+
+
+def _app(service):
+    allowed=getattr(service,"mcp_host_approval_policy",None)
+    if not callable(allowed):
+        raise KnowledgeError("HOST_GENERATION_NOT_ALLOWED","当前服务未授权宿主候选。",403)
+    vision,candidate=allowed()
+    return SimpleNamespace(state=SimpleNamespace(service=service,mcp_host_vision_clients=vision,
+        mcp_host_candidate_clients=candidate))
 
 
 def _allowed(service, actor, target):

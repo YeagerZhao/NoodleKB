@@ -554,3 +554,14 @@ POST /v1/note-generation返回job_id；GET /v1/note-generation/{job_id}查询，
 内置视觉用 NOODLE_VISION_CONCURRENCY=1–4 控制，默认 1。完成页单独入检查点，失败或中断只重跑未持久化的页；发出但未持久化的调用可能重复计费。
 
 本地 MCP 有权客户端可以用 NoodleKB_HostVisionClaimBatch（max_pages=2–4）领取同一 H1 任务的下一批固定 PNG。第 0 个响应块是 JSON，其中 pages 的 content_index 指向对应图片。仍用 NoodleKB_HostVisionSubmit 逐页提交各自的 lease_id、input_sha256 和 submit_key；按任意顺序提交，重发采用原回执。用相同 claim_key 和 max_pages 重连只返回尚未提交的图页；租约过期可重新领取未完成页。旧单页接口保留；同一任务不同时占用两种领取方式。单批实际图片原始字节不超过 12 MiB，可能少于请求页数。服务端批量领图不会替宿主并行推理。
+
+
+### MCP host note candidate protocol
+
+`NoodleKB_HostCandidateStart` uses `host-note-candidate-v2` when the
+version is omitted, and still accepts it explicitly. V1 candidate jobs
+and their legacy Owner candidate/confirm endpoints are retired; start a new
+candidate with a new request key instead of resuming a v1 test job.
+The H1 vision evidence tools are unchanged. Candidate creation alone
+does not grant publication rights: use the separately authorized
+`NoodleKB_HostCandidatePrepare` and `NoodleKB_HostCandidatePublish` tools.

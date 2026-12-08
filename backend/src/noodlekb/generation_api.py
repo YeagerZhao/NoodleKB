@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from .access import Actor
 from .generation_document_plan import service_document_output_preview
 from .generation_book_runner import submit_book
-from .generation_host_publication import preview_host_candidate, publish_host_candidate
 from .generation_material import read_pdf_material
 from .note_contracts import require_owner as require_owner_actor
 
@@ -55,13 +54,6 @@ class GenerateBookRequest(BaseModel):
     outputs: list[BookOutput] = Field(min_length=2, max_length=128)
     exclusions: list[BookExclusion] = Field(max_length=128)
     allow_visual_cloud: StrictBool = False
-
-
-class ConfirmHostCandidateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    relative_path: str = Field(min_length=1, max_length=4096)
-    idempotency_key: str = Field(min_length=1,max_length=128)
-    candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class FigureVerdict(BaseModel):
@@ -124,16 +116,6 @@ def response(job, status=200):
 
 def install_generation_routes(app, require_actor, require_owner):
     router = APIRouter(prefix="/v1/note-generation", dependencies=[Depends(require_owner)])
-
-    @router.get("/host/{job_id}/candidate")
-    def host_preview(job_id: str, actor: Annotated[Actor, Depends(require_actor)]):
-        return JSONResponse(preview_host_candidate(app.state.generation.service,job_id,actor=actor),
-                            headers={"Cache-Control":"no-store"})
-
-    @router.post("/host/{job_id}/confirm")
-    def host_confirm(job_id: str, body: ConfirmHostCandidateRequest, actor: Annotated[Actor, Depends(require_actor)]):
-        return JSONResponse(publish_host_candidate(app.state.generation.service,job_id,body.candidate_sha256,
-                            body.relative_path,body.idempotency_key,actor=actor),headers={"Cache-Control":"no-store"})
 
     @router.get("/host/{job_id}/figures")
     def inspect_host_figures(job_id: str, actor: Annotated[Actor, Depends(require_actor)]):

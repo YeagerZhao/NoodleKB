@@ -142,11 +142,11 @@ def test_vague_gaps_not_sent_and_specific_gaps_merge_after_first_review():
     assert "exact applicability condition" in str(targets)
 
 
-def test_clean_review_has_no_extra_step_and_legacy_initial_step_does_not_change():
+def test_default_host_plan_uses_v2_goals_and_clean_review_has_no_extra_step():
     plan, material = case()
-    v1=next_candidate_step(material,{})
-    assert v1["protocol_version"] == "host-note-candidate-v1"
-    assert "goal" not in str(v1["output_schema"])
+    start=next_candidate_step(material,{})
+    assert start["protocol_version"] == H2_VERSION_V4
+    assert "goal" in str(start["output_schema"])
     progress = host_to_review(plan,material)
     step=next_candidate_step(material,progress)
     result=adopt_candidate_step(material,progress,step["input_sha256"],

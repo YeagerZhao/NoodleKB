@@ -29,6 +29,20 @@ def test_only_search_and_removed_arguments_are_rejected():
         asyncio.run(mcp.call_tool("NoodleKB_Search", {"query": "x", "allow_query_cloud": True}))
 
 
+def test_only_v2_is_advertised_and_legacy_candidate_protocol_is_rejected():
+    mcp, _ = create_mcp_app(FastAPI(), enable_host_vision=True, enable_host_candidate=True)
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    schema = tools["NoodleKB_HostCandidateStart"].inputSchema
+    version = schema["properties"]["protocol_version"]
+    assert version["default"] == version["const"] == "host-note-candidate-v2"
+    assert "protocol_version" not in schema["required"]
+    assert "NoodleKB_HostVisionStart" in tools
+    with pytest.raises(ToolError, match="host-note-candidate-v2"):
+        asyncio.run(mcp.call_tool("NoodleKB_HostCandidateStart", {
+            "evidence_job_id": "e", "request_key": "r", "protocol_version": "host-note-candidate-v1",
+        }))
+
+
 def test_legacy_search_name_is_not_callable():
     mcp, _ = create_mcp_app(FastAPI())
     with pytest.raises(ToolError, match="Unknown tool: search"):

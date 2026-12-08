@@ -47,14 +47,11 @@ def validate_generated_publication(service, payload, session=None):
     from .generation_contracts import canonical_hash
 
     job = session.get(GenerationJob, payload.get("generation_job_id"))
-    if job is not None and job.input.get("kind") == "host-note-candidate-v1":
-        if payload.get("publisher_client_id") is not None:
-            raise invalid("旧合同不允许宿主直接保存。")
-        from .generation_host_publication import validate_host_publication
-        return validate_host_publication(service,session,job,payload)
     if job is not None and job.input.get("kind") == "host-note-candidate-v2":
         from .generation_host_managed import validate_host_managed
         return validate_host_managed(service,session,job,payload)
+    if job is not None and str(job.input.get("kind", "")).startswith("host-"):
+        raise invalid("Unsupported host generation job.")
     if payload.get("publisher_client_id") is not None:
         raise invalid("当前宿主无权保存这种候选。")
     if job is None or job.state != "RUNNING" or job.error_code is not None:

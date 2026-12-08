@@ -75,7 +75,7 @@ def test_host_png_leases_idempotence_scope_and_revocation(database,roots,monkeyp
 import pytest
 
 @pytest.mark.parametrize(("protocol","publish_granted"), [
-    ("host-note-candidate-v1",False), ("host-note-candidate-v2",False), ("host-note-candidate-v2",True),
+    (None,False), ("host-note-candidate-v2",True), (None,True),
 ])
 @pytest.mark.parametrize("batch",[False,True])
 def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,batch):
@@ -99,7 +99,7 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
         ref=make_source_ref(*(source[k] for k in ("file_id","revision_id","view_id")),{"page":1})
         start=contents(call(c,h,"Start",{"source_ref":ref,"pages":[1,2] if batch else [1],"request_key":"h2"}))
         q={"evidence_job_id":start["job_id"],"request_key":"candidate-1",
-           **({"protocol_version": protocol} if protocol.endswith("v2") else {})}
+           **({"protocol_version": protocol} if protocol is not None else {})}
         assert candidate(c,h,"Start",q)["isError"]
         seen=call(c,h,"ClaimBatch" if batch else "Claim",{"job_id":start["job_id"],"claim_key":"pixels"})
         payload=json.loads(seen["content"][0]["text"])
@@ -116,7 +116,10 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
                  "result":{"page":step["page"],"items":items}}))
         assert i is not None
         assert candidate(c,limited,"Start",q)["isError"]
-        job=contents(candidate(c,h,"Start",q))["job_id"]
+        assert candidate(c,h,"Start",q | {"protocol_version":"host-note-candidate-v1"})["isError"]
+        started=contents(candidate(c,h,"Start",q))
+        assert started["mode"] == "host-note-candidate-v2"
+        job=started["job_id"]
         model=SectionModel()
         material=None
         draft_bodies=[]
@@ -126,10 +129,9 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
             if phase=="plan":
                 material=step["input"]["material"]
                 payload=model.plan(material,lambda:True)
-                if protocol.endswith("v2"):
-                    for index, section in enumerate(payload["sections"]):
-                        section["goal"] = {"goal_id":f"goal-{index}","must_cover":[section["question"]],
-                                           "required_figure_ids":[]}
+                for index, section in enumerate(payload["sections"]):
+                    section["goal"] = {"goal_id":f"goal-{index}","must_cover":[section["question"]],
+                                       "required_figure_ids":[]}
             elif phase=="draft":
                 payload=model.draft(step["input"]["task"],material,lambda:True)
                 if publish_granted and n == 1:
@@ -140,10 +142,7 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
                     payload["blocks"][0]["markdown"] += f"\n\n<!-- noodlekb-figure:page:{vid} -->\n"
                 draft_bodies.append(payload)
             else:
-                if protocol.endswith("v2"):
-                    assert set(step["input"]) == {"plan","markdown","missing_drafts"}
-                else:
-                    assert step["input"]["candidate_sha256"]
+                assert set(step["input"]) == {"plan","markdown","missing_drafts"}
                 payload=model.review(material,draft_bodies,lambda:True)
             args={"job_id":job,"lease_id":step["lease_id"],"input_sha256":step["input_sha256"],
                   "submit_key":f"submit-{n}","result":payload}
@@ -163,70 +162,50 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
         assert c.app.state.generation.jobs.next_job() is None
         assert not list(root.glob("notes/**/*.md"))
         path=f"/v1/note-generation/host/{job}"
-        assert c.get(path+"/candidate",headers=h).status_code==403
-        if protocol.endswith("v2"):
-            assert final["delivery_state"] == receipt["delivery_state"] == "text_ready"
-            target="notes/mcp/host-h2/delivery.md"
-            args={"job_id":job,"relative_path":target}
-            if not publish_granted:
-                assert candidate(c,h,"Prepare",args)["isError"]
-            else:
-                assert candidate(c,h,"Prepare",args|{"relative_path":"notes/unscoped.md"})["isError"]
-                assert contents(candidate(c,h,"Prepare",args))["save_state"] == "blocked"
-                assert not (root/target).exists()
-                review=c.get(path+"/figures",headers=OWNER).json()
-                assert len(review["figures"]) == 1
-                fig=review["figures"][0]["id"]
-                pixels=c.get(path+"/figures/"+fig,headers=OWNER)
-                assert hashlib.sha256(pixels.content).hexdigest()==review["figures"][0]["sha256"]
-                assert c.get(path+"/figures/"+fig,headers=h).status_code==403
-                audit={k:review[k] for k in ("prepared_sha256","review_sha256")}
-                audit["verdicts"]=[{"id":fig,"accepted":True}]
-                approved=c.post(path+"/figures/review",headers=OWNER,json=audit)
-                assert approved.status_code==200,approved.text
-                ready=approved.json()
-                assert ready["save_state"]=="ready"
-                request=args|{"delivery_sha256":ready["delivery_sha256"]}
-                assert candidate(c,h,"Publish",request|{"delivery_sha256":"0"*64})["isError"]
-                assert candidate(c,h,"Publish",request|{"relative_path":"notes/mcp/host-h2/other.md"})["isError"]
-                c.app.state.mcp_host_publish_clients=frozenset()
-                assert candidate(c,h,"Publish",request)["isError"]
-                assert not (root/target).exists()
-                c.app.state.mcp_host_publish_clients=frozenset({"host-h2"})
-                saved=contents(candidate(c,h,"Publish",request))
-                assert contents(candidate(c,h,"Publish",request))==saved
-                assert saved["save_state"]=="saved"
-                assert contents(candidate(c,h,"Prepare",args))["save_state"]=="saved"
-                from noodlekb.note_models import NoteOperation
-                from test_note_generation import count
-                assert count(database,NoteOperation)==1
-                text=(root/target).read_text(encoding="utf-8")
-                assert ".noodle-assets/" in text and "data:image/" not in text
-                assert (root/target).exists()
-            grant(c,"host-h2",source,allowed=False)
-            assert candidate(c,h,"Claim",{"job_id":job,"claim_key":"later"})["isError"]
-            if publish_granted:
-                assert candidate(c,h,"Publish",request)["isError"]
-            return
-        owner_preview=c.get(path+"/candidate",headers=OWNER)
-        assert owner_preview.status_code==200,owner_preview.text
-        markdown = owner_preview.json()["markdown"]
-        assert "noodlekb-block" not in markdown
-        assert hashlib.sha256(markdown.encode("utf8")).hexdigest() == final["candidate_sha256"]
-        raw_digest = c.app.state.generation.jobs.get(job)["progress"]["candidate_progress"]["reviewed_markdown_sha256"]
-        assert raw_digest != final["candidate_sha256"]
-        payload={"candidate_sha256":final["candidate_sha256"],"relative_path":"notes/host-h2.md",
-                 "idempotency_key":"testing-host-owner-approval"}
-        assert c.post(path+"/confirm",headers=h,json=payload).status_code==403
-        assert c.post(path+"/confirm",headers=OWNER,json=payload|{"candidate_sha256":raw_digest}).status_code==409
-        approved=c.post(path+"/confirm",headers=OWNER,json=payload)
-        assert approved.status_code==200,approved.text
-        assert c.post(path+"/confirm",headers=OWNER,json=payload).json()==approved.json()
-        assert c.post(path+"/confirm",headers=OWNER,json=payload|{"relative_path":"notes/other.md"}).status_code==409
-        assert (root/"notes/host-h2.md").read_text(encoding="utf8")==owner_preview.json()["markdown"]
+        assert c.get(path+"/candidate",headers=OWNER).status_code == 404
+        assert c.post(path+"/confirm",headers=OWNER,json={}).status_code == 404
+        assert final["delivery_state"] == receipt["delivery_state"] == "text_ready"
+        target="notes/mcp/host-h2/delivery.md"
+        args={"job_id":job,"relative_path":target}
+        if not publish_granted:
+            assert candidate(c,h,"Prepare",args)["isError"]
+        else:
+            assert candidate(c,h,"Prepare",args|{"relative_path":"notes/unscoped.md"})["isError"]
+            assert contents(candidate(c,h,"Prepare",args))["save_state"] == "blocked"
+            assert not (root/target).exists()
+            review=c.get(path+"/figures",headers=OWNER).json()
+            assert len(review["figures"]) == 1
+            fig=review["figures"][0]["id"]
+            pixels=c.get(path+"/figures/"+fig,headers=OWNER)
+            assert hashlib.sha256(pixels.content).hexdigest()==review["figures"][0]["sha256"]
+            assert c.get(path+"/figures/"+fig,headers=h).status_code==403
+            audit={k:review[k] for k in ("prepared_sha256","review_sha256")}
+            audit["verdicts"]=[{"id":fig,"accepted":True}]
+            approved=c.post(path+"/figures/review",headers=OWNER,json=audit)
+            assert approved.status_code==200,approved.text
+            ready=approved.json()
+            assert ready["save_state"]=="ready"
+            request=args|{"delivery_sha256":ready["delivery_sha256"]}
+            assert candidate(c,h,"Publish",request|{"delivery_sha256":"0"*64})["isError"]
+            assert candidate(c,h,"Publish",request|{"relative_path":"notes/mcp/host-h2/other.md"})["isError"]
+            c.app.state.mcp_host_publish_clients=frozenset()
+            assert candidate(c,h,"Publish",request)["isError"]
+            assert not (root/target).exists()
+            c.app.state.mcp_host_publish_clients=frozenset({"host-h2"})
+            saved=contents(candidate(c,h,"Publish",request))
+            assert contents(candidate(c,h,"Publish",request))==saved
+            assert saved["save_state"]=="saved"
+            assert contents(candidate(c,h,"Prepare",args))["save_state"]=="saved"
+            from noodlekb.note_models import NoteOperation
+            from test_note_generation import count
+            assert count(database,NoteOperation)==1
+            text=(root/target).read_text(encoding="utf-8")
+            assert ".noodle-assets/" in text and "data:image/" not in text
+            assert (root/target).exists()
         grant(c,"host-h2",source,allowed=False)
-        assert c.post(path+"/confirm",headers=OWNER,json=payload).status_code==404
         assert candidate(c,h,"Claim",{"job_id":job,"claim_key":"later"})["isError"]
+        if publish_granted:
+            assert candidate(c,h,"Publish",request)["isError"]
 
 
 def test_host_candidate_can_pin_bounded_page_set(monkeypatch):

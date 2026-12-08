@@ -6,8 +6,8 @@ from uuid import uuid4
 from .errors import KnowledgeError
 from .generation_contracts import canonical_hash
 from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
-from .generation_host_candidate import (H2_VERSION, H2_VERSION_V4, adopt_candidate_step,
-                                         freeze_host_delivery, next_candidate_step)
+from .generation_host_candidate import (H2_VERSION_V4, adopt_candidate_step,
+                                        next_candidate_step)
 from .generation_host_probe import LEASE_SECONDS, _locked, _material, authorize
 from .generation_models import GenerationJob
 from .generation_page_image import RENDER_PROFILE
@@ -46,9 +46,9 @@ def _candidate_material(app,actor,session,host_job_id):
     return enrich_visual_material(source,records,profile,local_screened=screened or None)
 
 
-def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION, document_kind=None):
+def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION_V4, document_kind=None):
     _allow_candidate(app,actor)
-    if protocol_version not in {H2_VERSION, H2_VERSION_V4}:
+    if protocol_version != H2_VERSION_V4:
         raise KnowledgeError("HOST_INVALID_STAGE", "Unsupported host candidate protocol.", 422)
     bounded_string(request_key,"request_key",128)
     service=app.state.service
@@ -57,18 +57,17 @@ def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION,
     inputs={k:material[k] for k in ("file_id","revision_id","view_id","material_hash","title")}
     inputs.update(kind=protocol_version,client_id=actor.client_id,evidence_job_id=evidence_job_id)
     if document_kind is not None:
-        if protocol_version != H2_VERSION_V4 or document_kind not in {"lecture","paper"}:
+        if document_kind not in {"lecture","paper"}:
             raise KnowledgeError("HOST_INVALID_STAGE","文档类型需要新版正文合同。",422)
         inputs["document_kind"] = document_kind
     key="host-candidate:"+canonical_hash([actor.client_id,request_key])
     digest = canonical_hash(inputs)
-    if protocol_version == H2_VERSION_V4:
-        inputs["comparison_policy"] = COMPARISON_POLICY
-        inputs["scoped_output_contract"] = "scoped-output-v1"
-        inputs["delivery_policy"] = CLOSEOUT_DELIVERY_POLICY
-        inputs["reader_policy"] = CLEAN_READER_POLICY
-        if document_kind == "lecture" and material.get("visuals"):
-            inputs["lecture_figure_policy"] = LECTURE_FIGURE_POLICY
+    inputs["comparison_policy"] = COMPARISON_POLICY
+    inputs["scoped_output_contract"] = "scoped-output-v1"
+    inputs["delivery_policy"] = CLOSEOUT_DELIVERY_POLICY
+    inputs["reader_policy"] = CLEAN_READER_POLICY
+    if document_kind == "lecture" and material.get("visuals"):
+        inputs["lecture_figure_policy"] = LECTURE_FIGURE_POLICY
     job=app.state.generation.jobs.create(key,digest,inputs)
     return {"job_id":job["job_id"],"state":job["state"],"mode":protocol_version}
 
@@ -76,7 +75,7 @@ def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION,
 def _bound_job(app,actor,session,job_id):
     _allow_candidate(app,actor)
     row=session.get(GenerationJob,job_id,with_for_update=True)
-    if row is None or row.input.get("kind") not in {H2_VERSION, H2_VERSION_V4} or row.input.get("client_id")!=actor.client_id:
+    if row is None or row.input.get("kind") != H2_VERSION_V4 or row.input.get("client_id")!=actor.client_id:
         raise KnowledgeError("GENERATION_JOB_NOT_FOUND","没有该客户端的宿主候选任务。",404)
     material=_candidate_material(app,actor,session,row.input["evidence_job_id"])
     if any(row.input[k]!=material[k] for k in ("file_id","revision_id","view_id","material_hash")):
@@ -96,13 +95,11 @@ def claim(app,actor,job_id,claim_key):
         row,material=_bound_job(app,actor,session,job_id)
         progress=deepcopy(row.progress)
         current=progress.get("candidate_progress",{})
-        if row.input["kind"] == H2_VERSION_V4:
-            current = current | {"protocol_version": H2_VERSION_V4}
         step=next_candidate_step(material,current)
         if step is None:
             return {"state":"candidate_ready","candidate_sha256":current["candidate_sha256"],
                     "review_has_blockers":current["review_has_blockers"],
-                    **({"delivery_state": "text_ready"} if row.input["kind"] == H2_VERSION_V4 else {})}
+                    "delivery_state": "text_ready"}
         lease=progress.get("candidate_lease")
         stamp=time.time()
         if lease and lease["expires_at"]>stamp and lease["claim_key"]!=claim_key:
@@ -135,19 +132,13 @@ def submit(app,actor,job_id,lease_id,input_sha256,submit_key,result):
         if (not lease or lease["expires_at"]<=time.time() or lease["lease_id"]!=lease_id
                 or lease["input_sha256"]!=input_sha256):
             raise KnowledgeError("HOST_PROBE_LEASE_INVALID","候选步骤领取已过期或不匹配。",409)
-        v4 = row.input["kind"] == H2_VERSION_V4
         candidate = progress.get("candidate_progress", {})
-        if v4:
-            candidate = candidate | {"protocol_version": H2_VERSION_V4}
         current=adopt_candidate_step(material,candidate,input_sha256,result)
         complete=current["phase"]=="complete"
         receipt={"state":"candidate_ready" if complete else "accepted","input_sha256":input_sha256,
                  "result_sha256":canonical_hash(result)}
         if complete:
-            if not v4:
-                current = freeze_host_delivery(app.state.service, material, current)
-            else:
-                receipt["delivery_state"] = "text_ready"
+            receipt["delivery_state"] = "text_ready"
             receipt.update(candidate_sha256=current["candidate_sha256"],
                            review_has_blockers=current["review_has_blockers"])
         row.progress=progress|{"candidate_lease":None,"candidate_progress":current,

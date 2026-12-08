@@ -253,7 +253,7 @@ class GenerationService:
             raise KnowledgeError("GENERATION_BUSY", "生成任务正在执行。", 409)
         try:
             job = self.jobs.get(job_id)
-            if job["input"].get("kind") in {"host-vision-probe-v1","host-note-candidate-v1","host-note-candidate-v2"}:
+            if str(job["input"].get("kind", "")).startswith("host-"):
                 raise KnowledgeError("HOST_PROBE_ONLY", "宿主任务通过租约续接。", 409)
             if job["state"] == "COMPLETED":
                 return job
@@ -332,7 +332,7 @@ class GenerationService:
 
     def run(self, job_id):
         initial = self.jobs.get(job_id)
-        if initial["input"].get("kind") in {"host-vision-probe-v1","host-note-candidate-v1","host-note-candidate-v2"}:
+        if str(initial["input"].get("kind", "")).startswith("host-"):
             raise KnowledgeError("HOST_PROBE_ONLY", "宿主任务不允许内置 Worker 执行。", 409)
         if initial["input"].get("kind") == BOOK_PARENT:
             return run_book(self, initial)

@@ -108,11 +108,11 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
 
 
     async def candidate_start(ctx: Context, evidence_job_id: str, request_key: str,
-                              protocol_version: str = "host-note-candidate-v1",
+                              protocol_version: Literal["host-note-candidate-v2"] = "host-note-candidate-v2",
                               document_kind: str | None = None) -> dict:
         """Start a draft-only host note from a completed visual evidence_job_id.
 
-        For new note generation, pass protocol_version='host-note-candidate-v2' and
+        Protocol v2 is the default and only supported candidate protocol. Pass
         document_kind='lecture' or 'paper'. Then loop NoodleKB_HostCandidateClaim
         and NoodleKB_HostCandidateSubmit until Claim returns state='candidate_ready'.
         Stop at candidate_ready when publish tools are not enabled; do not claim to have published.
