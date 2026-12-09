@@ -21,6 +21,7 @@ class Actor:
     # Request-only retrieval restrictions, never stored as a grant.
     fixed_retrieval: tuple[str, str, str] | None = None
     folder_retrieval: str | None = None
+    selected_retrieval: tuple[tuple[str, str, str], ...] | None = None
 
     @property
     def is_owner(self):

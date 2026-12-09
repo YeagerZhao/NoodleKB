@@ -1,6 +1,6 @@
 """Permission-filtered PostgreSQL lexical search over published view chunks."""
 
-from sqlalchemy import and_, func, literal, select
+from sqlalchemy import and_, func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from .access import OWNER
@@ -11,6 +11,8 @@ from .models import ClientGrant, FileRevision, KnowledgeChunk, ParsedView, ReadC
 
 
 def _scope_conditions(actor):
+    if actor.selected_retrieval is not None:
+        return [tuple_(SourceFile.file_id, FileRevision.revision_id, ParsedView.view_id).in_(actor.selected_retrieval)]
     if actor.fixed_retrieval:
         file_id, revision_id, view_id = actor.fixed_retrieval
         return [SourceFile.file_id == file_id, FileRevision.revision_id == revision_id, ParsedView.view_id == view_id]
@@ -21,13 +23,16 @@ def _scope_conditions(actor):
 
 def check_retrieval_scope(service, actor, *, need_index=True):
     # Detect an obsolete selection even if it finds no hits. Never broaden it.
-    if not actor.fixed_retrieval and not actor.folder_retrieval:
+    selected = actor.selected_retrieval
+    if selected is None and not actor.fixed_retrieval and not actor.folder_retrieval:
         return
     from .access import require_read
     stale = KnowledgeError("WORKBENCH_SCOPE_CHANGED", "资料范围已经变化或不可访问，请重新选择。", 409)
     with Session(service.engine) as session:
-        if actor.fixed_retrieval:
-            file_id, revision_id, view_id = actor.fixed_retrieval
+        if selected == ():
+            raise stale
+        fixed = selected if selected is not None else ((actor.fixed_retrieval,) if actor.fixed_retrieval else ())
+        for file_id, revision_id, view_id in fixed:
             row = session.get(SourceFile, file_id)
             if (row is None or row.withdrawn_at or row.observation_error
                     or row.observed_revision_id != revision_id or row.status not in {"PARSED", "READY"}):
@@ -41,6 +46,7 @@ def check_retrieval_scope(service, actor, *, need_index=True):
                 raise stale
             if need_index and (row.indexed_view_id != view_id or row.indexed_profile_hash != service.index_profile.hash):
                 raise KnowledgeError("WORKBENCH_INDEX_NOT_READY", "选定版本未建立检索索引，请先完成索引。", 409)
+        if fixed:
             return
         # Folder scope must still contain an authorized current source; a deleted
         # directory replaced by a same-name file does not become that file.
