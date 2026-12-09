@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
+from .workbench_chat_api import install_workbench_chat
 from .workbench_reading import install_workbench_reading
 from .workbench_discovery import install_workbench_discovery
 from .workbench_session import BrowserSessions, COOKIE, COOKIE_ROUTES, install_workbench_sessions
@@ -83,7 +84,7 @@ class ReadGrantRequest(BaseModel):
     allowed: StrictBool
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -> FastAPI:
     """Uvicorn uses this factory; importing this module does not connect to a DB."""
     settings = settings or Settings.from_env()
     install_access_log_filter()
@@ -332,6 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_workbench_sessions(app, sessions)
     install_workbench_reading(app, require_actor)
     install_workbench_discovery(app, require_actor)
+    install_workbench_chat(app, require_actor, workbench_chat_model)
     mcp, mcp_app = create_mcp_app(app, enable_host_vision=bool(settings.mcp_host_vision_clients),
                                  enable_host_candidate=bool(settings.mcp_host_candidate_clients),
                                  enable_host_publish=bool(settings.mcp_host_publish_clients))

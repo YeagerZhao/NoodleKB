@@ -1,0 +1,166 @@
+"""Authenticated HTTP turn API; SSE replays public stage labels only."""
+import asyncio
+import json
+from time import monotonic
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import Field, field_validator
+from starlette.concurrency import run_in_threadpool
+
+from .access import Actor
+from .answers import AnswerError
+from .errors import KnowledgeError
+from .workbench_chat_evidence import MAX_SOURCES
+from .workbench_chat_graph import Contract, build_graph
+from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
+
+
+class Source(Contract):
+    file_id: str = Field(min_length=1, max_length=36, pattern=r"^[a-zA-Z0-9_-]+$")
+    revision_id: str = Field(min_length=1, max_length=36, pattern=r"^[a-zA-Z0-9_-]+$")
+    view_id: str = Field(min_length=1, max_length=36, pattern=r"^[a-zA-Z0-9_-]+$")
+
+
+class Submit(Contract):
+    thread_id: str | None = Field(default=None, min_length=36, max_length=36)
+    client_turn_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    text: str = Field(min_length=1, max_length=512)
+    selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
+
+    @field_validator("thread_id")
+    @classmethod
+    def thread_uuid(cls, value):
+        return str(UUID(value)) if value is not None else None
+
+    @field_validator("text")
+    @classmethod
+    def question(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("empty question")
+        return value
+
+
+def _usage(value):
+    if isinstance(value, dict):
+        out = {}
+        for key in ("input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens"):
+            if type(value.get(key)) is int and value[key] >= 0:
+                out[key] = value[key]
+        if out:
+            return out
+    return "unknown"
+
+
+def execute_turn(store, service, actor, handle, execution_id, question, scope, model, followup):
+    from langsmith import tracing_context
+
+    turn_id = handle["turn_id"]
+    start = monotonic()
+    stages, calls = [], []
+
+    def update(stage, **fields):
+        if not store.advance(actor, turn_id, execution_id, stage, **fields):
+            raise ExecutionEnded
+
+    def guard():
+        store.guard(actor, turn_id, execution_id)
+
+    def stage(label):
+        stages.append((label, monotonic()))
+        update(label)
+
+    def observe(task, elapsed, usage):
+        calls.append({"task": task, "seconds": round(elapsed, 4), "usage": _usage(usage)})
+
+    try:
+        guard()
+        history = store.model_history(actor, handle["thread_id"], turn_id, scope)
+        with tracing_context(enabled=False):
+            outcome = build_graph(service, actor, model, stage, guard, observe).invoke(
+                {"question": question, "scope": scope, "history": history, "followup": followup},
+                config={"recursion_limit": 12},
+            )["outcome"]
+        status = outcome["status"]
+    except ExecutionEnded:
+        return
+    except KnowledgeError as error:
+        status = "forbidden" if error.status in {401, 403, 404} else "failed"
+        outcome = {"status": status, "reason": error.code}
+    except AnswerError:
+        status = "failed"
+        outcome = {"status": status, "reason": "CHAT_MODEL_FAILED"}
+    except Exception:
+        # Never write upstream exception bodies or raw prompt data to turn history.
+        status = "failed"
+        outcome = {"status": status, "reason": "CHAT_EXECUTION_FAILED"}
+    end = monotonic()
+    timing = {"total_seconds": round(end - start, 4), "model_calls": calls, "stages": [
+        {"stage": label, "seconds": round((stages[i + 1][1] if i + 1 < len(stages) else end) - tick, 4)}
+        for i, (label, tick) in enumerate(stages)
+    ]}
+    try:
+        update(status, result={**outcome, "timing": timing}, timing=timing)
+    except ExecutionEnded:
+        pass
+    except KnowledgeError:
+        try:
+            update("forbidden", result={"status": "forbidden", "reason": "CHAT_SCOPE_REVOKED"})
+        except ExecutionEnded:
+            pass
+
+
+def install_workbench_chat(app, require_actor, model):
+    router = APIRouter(prefix="/v1/workbench/chat")
+
+    def db():
+        return ChatStore(app.state.service.engine)
+
+    @router.post("/turns", status_code=202)
+    def submit(body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
+        scope = tuple(sorted({(s.file_id, s.revision_id, s.view_id) for s in body.selected_sources}))
+        store = db()
+        handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope)
+        if execution_id is not None:
+            background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
+                                body.text, scope, model, body.thread_id is not None)
+        return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
+
+    @router.get("/threads/{thread_id}")
+    def history(thread_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
+        return JSONResponse({"thread_id": str(thread_id), "turns": db().history(actor, str(thread_id))},
+                            headers={"Cache-Control": "no-store"})
+
+    @router.get("/turns/{turn_id}")
+    def status(turn_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
+        return JSONResponse(db().read(actor, str(turn_id)), headers={"Cache-Control": "no-store"})
+
+    @router.get("/turns/{turn_id}/events")
+    async def events(turn_id: UUID, request: Request, actor: Annotated[Actor, Depends(require_actor)],
+                     after: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+                     last_event_id: Annotated[int | None, Header(ge=0, le=1_000_000)] = None):
+        store, turn = db(), str(turn_id)
+        cursor = max(after, last_event_id or 0)
+        first = await run_in_threadpool(store.read, actor, turn, cursor)
+
+        async def replay():
+            nonlocal cursor
+            snapshot = first
+            until = monotonic() + 25
+            while not await request.is_disconnected():
+                public, updates = snapshot
+                for event in updates:
+                    cursor = event["sequence"]
+                    yield f"id: {cursor}\nevent: stage\ndata: " + json.dumps({**event, "turn_id": turn}) + "\n\n"
+                if public["status"] != ACTIVE or monotonic() >= until:
+                    return
+                await asyncio.sleep(0.30)
+                snapshot = await run_in_threadpool(store.read, actor, turn, cursor)
+
+        return StreamingResponse(replay(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    app.include_router(router)

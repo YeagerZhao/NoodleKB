@@ -1,0 +1,267 @@
+"""D1b: authenticated entry point, evidence boundary, replay and durable lease."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from threading import Barrier, Event
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
+
+from noodlekb.access import OWNER as OWNER_ACTOR
+from noodlekb.answers import AnswerError
+from noodlekb.api import create_app
+from noodlekb.settings import Settings
+from noodlekb.workbench_chat_store import ChatStore, threads, turns
+from test_pdf_ingest import FIXTURES, FakeParser, complete
+from test_read_access import OWNER, OWNER_KEY, create_client, grant
+from test_workbench_session import ORIGIN, OTHER, SAME, login
+
+BASE = "/v1/workbench/chat"
+KEYS = ("file_id", "revision_id", "view_id")
+
+
+class FakeModel:
+    def __init__(self):
+        self.calls = []
+        self.mode = "normal"
+        self.on_answer = None
+
+    def invoke(self, task, data, *, guard):
+        guard()
+        self.calls.append((task, data))
+        if task == "route":
+            return {"action": "search", "query": "Orchid"}, {"input_tokens": 12}
+        if self.on_answer:
+            self.on_answer()
+        if self.mode == "error":
+            raise AnswerError("answer_timeout")
+        if self.mode == "malformed":
+            return {"status": "invented"}, "unknown"
+        if self.mode == "unknown":
+            return {"status": "answered", "paragraphs": [
+                {"text": "hallucination", "evidence_ids": ["invented"]},
+            ]}, "unknown"
+        return {"status": "answered", "paragraphs": [
+            {"text": " / ".join(row["quote"] for row in data["evidence"]),
+             "evidence_ids": [row["id"] for row in data["evidence"]]},
+        ]}, {"input_tokens": 30, "output_tokens": 14}
+
+
+def client_for(database, roots, model=None):
+    settings = Settings(database.url.render_as_string(hide_password=False), *roots, OWNER_KEY)
+    return TestClient(create_app(settings, workbench_chat_model=model), base_url=ORIGIN)
+
+
+def library(client, roots):
+    service = client.app.state.service
+    docs = []
+    for name, words in (("a", "Orchid alpha 41.0."), ("b", "Orchid beta 41.8.")):
+        (roots[0] / f"{name}.md").write_text(f"# Orchid\n\n{words}\n", encoding="utf-8")
+        docs.append(service.sync_markdown(f"{name}.md"))
+    service.index_documents()
+    return docs
+
+
+def body(key, docs=(), question="Orchid", thread=None):
+    return {"client_turn_id": key, "text": question, "thread_id": thread,
+            "selected_sources": [{k: doc[k] for k in KEYS} for doc in docs]}
+
+
+def public(client, handle, headers=OWNER):
+    result = client.get(f"{BASE}/turns/{handle['turn_id']}", headers=headers)
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def test_lost_replies_retry_and_sse_are_read_only(database, roots):
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        docs = library(client, roots)
+        login(client, OWNER_KEY)
+        first = body("first", docs)
+        assert client.post(f"{BASE}/turns", headers=OTHER, json=first).status_code == 403
+        first_response = client.post(f"{BASE}/turns", headers=SAME, json=first)
+        assert first_response.status_code == 202, first_response.text
+        one = first_response.json()
+        lost = client.post(f"{BASE}/turns", headers=SAME,
+                           json=body("first", docs[::-1], "  Orchid ")).json()
+        assert (one["thread_id"], one["turn_id"]) == (lost["thread_id"], lost["turn_id"])
+        assert [t for t, _ in model.calls] == ["answer"]
+        assert client.post(f"{BASE}/turns", headers=SAME, json=first | {"text": "changed"}).status_code == 409
+        follow = body("next", docs, "and that?", one["thread_id"])
+        two = client.post(f"{BASE}/turns", headers=SAME, json=follow).json()
+        assert client.post(f"{BASE}/turns", headers=SAME, json=follow).json()["turn_id"] == two["turn_id"]
+        assert [t for t, _ in model.calls] == ["answer", "route", "answer"]
+        result = public(client, two)
+        assert result["status"] == "answered", result
+        assert result["result"]["timing"]["model_calls"][0]["usage"] == {"input_tokens": 12}
+        event_url = f"{BASE}/turns/{two['turn_id']}/events"
+        stream = client.get(event_url, headers={"Last-Event-ID": "2"})
+        assert stream.status_code == 200
+        assert "id: 2\n" not in stream.text and "id: 3\n" in stream.text
+        assert '"stage": "answered"' in stream.text and '"stage": "searching"' in stream.text
+        assert "41.0" not in stream.text
+        assert len(model.calls) == 3
+        other = create_client(client, "other-chat")
+        assert client.get(event_url, headers=other).status_code == 404
+        assert client.get(f"{BASE}/threads/{one['thread_id']}", headers=other).status_code == 404
+        response = client.get(f"{BASE}/threads/{one['thread_id']}")
+        assert [t["turn_id"] for t in response.json()["turns"]] == [one["turn_id"], two["turn_id"]]
+
+
+def test_concurrent_first_submit_no_orphan_and_expired_writer_cannot_win(database):
+    store = ChatStore(database)
+    barrier = Barrier(2)
+
+    def submit_once():
+        barrier.wait(timeout=5)
+        return store.submit(OWNER_ACTOR, None, "raced", "question", ())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left, right = pool.submit(submit_once), pool.submit(submit_once)
+        (a, a_token), (b, b_token) = left.result(timeout=10), right.result(timeout=10)
+    assert a == b
+    assert bool(a_token) != bool(b_token)
+    with database.begin() as connection:
+        assert connection.scalar(select(func.count()).select_from(threads)) == 1
+        assert connection.scalar(select(func.count()).select_from(turns)) == 1
+
+    from noodlekb.errors import KnowledgeError
+    import pytest
+    with pytest.raises(KnowledgeError, match="正在处理") as busy:
+        store.submit(OWNER_ACTOR, a["thread_id"], "next", "question", ())
+    assert busy.value.code == "CHAT_THREAD_BUSY"
+    with database.begin() as connection:
+        connection.execute(update(turns).where(turns.c.turn_id == a["turn_id"]).values(
+            lease_expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc)))
+    later, token = store.submit(OWNER_ACTOR, a["thread_id"], "next", "question", ())
+    assert token and later["thread_id"] == a["thread_id"]
+    assert not store.advance(OWNER_ACTOR, a["turn_id"], a_token or b_token, "answered", result={"wrong": True})
+    assert not store.advance(OWNER_ACTOR, later["turn_id"], a_token or b_token, "answered")
+    assert store.read(OWNER_ACTOR, a["turn_id"])["status"] == "interrupted"
+    assert store.advance(OWNER_ACTOR, later["turn_id"], token, "needs_clarification")
+    assert store.read(OWNER_ACTOR, later["turn_id"])["status"] == "needs_clarification"
+
+
+def test_scope_narrowing_and_revocation_suppress_mixed_history(database, roots):
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        a, b = library(client, roots)
+        auth = create_client(client, "chat-reader")
+        for source in (a, b):
+            grant(client, "chat-reader", source)
+        first = client.post(f"{BASE}/turns", headers=auth, json=body("first", [a, b])).json()
+        assert "41.8" in str(public(client, first, auth)["result"])
+        next_turn = client.post(f"{BASE}/turns", headers=auth,
+                                json=body("next", [a], "and the value?", first["thread_id"])).json()
+        assert [call for call, _ in model.calls[-2:]] == ["route", "answer"]
+        assert "41.8" not in str(model.calls[-2:])
+        assert model.calls[-1][1]["history"] == []
+        assert public(client, next_turn, auth)["status"] == "answered"
+        assert public(client, first, auth)["status"] == "answered"  # Narrowing alone hides only from the model.
+        grant(client, "chat-reader", b, allowed=False)
+        final = public(client, first, auth)
+        assert final["status"] == "forbidden" and final["result"] is None and final["question"] is None
+        history = client.get(f"{BASE}/threads/{first['thread_id']}", headers=auth).json()["turns"]
+        assert history[0] == final and history[1]["status"] == "answered"
+        cached = client.post(f"{BASE}/turns", headers=auth, json=body("first", [a,b])).json()
+        assert cached == final
+
+
+def test_scope_revoked_between_model_and_commit(database, roots):
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        a, _ = library(client, roots)
+        auth = create_client(client, "chat-reader")
+        grant(client, "chat-reader", a)
+        model.on_answer = lambda: grant(client, "chat-reader", a, allowed=False)
+        handle = client.post(f"{BASE}/turns", headers=auth, json=body("first", [a])).json()
+        assert public(client, handle, auth)["result"] is None
+        with database.connect() as conn:
+            result = conn.execute(select(turns.c.status, turns.c.result)).one()
+        assert result.status == "forbidden" and "paragraphs" not in result.result
+
+
+def test_missing_invalid_citations_and_model_errors_have_distinct_status(database, roots):
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        a, b = library(client, roots)
+        for label, request, mode, status, reason in (
+            ("empty", body("empty"), "normal", "needs_clarification", "select_sources"),
+            ("page", body("page", [a, b], "打开第8页"), "normal", "needs_clarification", "select_page_source"),
+            ("unsupported", body("unsupported", [a], "生成笔记"), "normal", "unsupported", "read_only"),
+            ("missing", body("missing", [a], "不存在的xyz"), "normal", "insufficient", "no_evidence"),
+            ("unknown", body("unknown", [a]), "unknown", "insufficient", "invalid_or_missing_citations"),
+            ("malformed", body("malformed", [a]), "malformed", "failed", "CHAT_MODEL_CONTRACT"),
+            ("error", body("error", [a]), "error", "failed", "CHAT_MODEL_FAILED"),
+        ):
+            model.mode = mode
+            handle = client.post(f"{BASE}/turns", headers=OWNER, json=request).json()
+            result = public(client, handle)
+            assert result["status"] == status, (label, result)
+            assert result["result"]["reason"] == reason
+            assert "hallucination" not in str(result)
+        assert len(model.calls) == 3
+
+
+def test_explicit_pdf_page_needs_no_model_and_empty_model_does_not_fall_back(database, roots):
+    with client_for(database, roots) as client:
+        service = client.app.state.service
+        (roots[0] / "lecture.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+        source = complete(service, FakeParser(), service.sync_pdf("lecture.pdf", allow_cloud=True)["job_id"])
+        handle = client.post(f"{BASE}/turns", headers=OWNER,
+                             json=body("page", [source], "打开第1页")).json()
+        result = public(client, handle)["result"]
+        assert result["status"] == "answered" and result["page_only"] and result["physical_page"] == 1
+        assert result["evidence"] and all(e["revision_id"] == source["revision_id"] for e in result["evidence"])
+        assert not result["timing"]["model_calls"]
+        a, _ = library(client, roots)
+        handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("answer", [a])).json()
+        assert public(client, handle)["result"]["reason"] == "CHAT_MODEL_UNAVAILABLE"
+
+
+def test_existing_turn_can_be_observed_while_first_request_is_still_running(database, roots):
+    model = FakeModel()
+    entered, release = Event(), Event()
+
+    def wait_for_release():
+        entered.set()
+        assert release.wait(10)
+
+    model.on_answer = wait_for_release
+    with client_for(database, roots, model) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        a, _ = library(client, roots)
+        path, request = f"{BASE}/turns", body("first", [a])
+        pending = pool.submit(client.post, path, headers=OWNER, json=request)
+        try:
+            assert entered.wait(10)
+            handle = client.post(path, headers=OWNER, json=request).json()
+            assert handle["status"] == "running" and handle["stage"] == "answering"
+            assert client.post(path, headers=OWNER, json=body(
+                "other", [a], thread=handle["thread_id"])).status_code == 409
+        finally:
+            release.set()
+        assert pending.result(timeout=10).json()["turn_id"] == handle["turn_id"]
+        assert public(client, handle)["status"] == "answered"
+        assert len(model.calls) == 1
+
+
+def test_budget_drop_not_reported_as_retrieval_miss_and_partial_keeps_valid_paragraph(database, roots, monkeypatch):
+    from noodlekb.workbench_chat_graph import search_in_scope
+
+    class PartialModel(FakeModel):
+        def invoke(self, task, data, *, guard):
+            answer, usage = super().invoke(task, data, guard=guard)
+            answer["paragraphs"].append({"text": "Unverified table claim", "evidence_ids": ["fake"]})
+            return answer, usage
+
+    with client_for(database, roots, PartialModel()) as client:
+        a, _ = library(client, roots)
+        handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("partial", [a])).json()
+        result = public(client, handle)["result"]
+        assert result["status"] == "partial" and len(result["paragraphs"]) == 1
+        assert "Unverified table claim" not in str(result)
+        monkeypatch.setattr("noodlekb.workbench_chat_graph.search_in_scope",
+                            lambda *args, **kwargs: search_in_scope(*args, **kwargs, budget=1))
+        handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("budget", [a])).json()
+        result = public(client, handle)["result"]
+        assert result["status"] == "insufficient" and result["reason"] == "evidence_budget"
