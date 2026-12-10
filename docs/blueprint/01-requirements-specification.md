@@ -217,7 +217,7 @@ graph_nodes/graph_edges 等普通 PostgreSQL 关联表是可重建投影，知�
 
 ## 9. MCP、权限与写入
 
-MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness。当前仅NoodleKB_Search(query,prefix?,preset?)，不再注册read_source；内部/HTTP精准回读继续保留。历史两工具宿主测试不算新单工具验收，真实接入范围见[评测说明](../../evals/README.md)。
+MCP是主要外部入口，接入对象为Codex、Antigravity、DeepSeek Harness。默认仅 NoodleKB_Search(query,prefix?,preset?)；可分别启用获授权的宿主视觉、候选生成和发布工具，不再注册 read_source；内部/HTTP精准回读继续保留。历史两工具宿主测试不算新单工具验收，真实接入范围见[评测说明](../../evals/README.md)。
 
 NoodleKB_Search两档统一preset/status/questions/results字段；fast两状态matched/no_results，enhanced三状态matched/partial/no_results；每项text/question_ids/source_path/source_ref。fast仅原问，增强保留拆分子问，无结果也保留questions。source_ref固定原文身份及页/行，引用不是凭证。模型不传kind、mode、expansion、top_k、分数阈值或allow_*。
 

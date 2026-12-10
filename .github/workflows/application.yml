@@ -1,0 +1,44 @@
+name: Application smoke checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install locked development dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked --python 3.12
+      - name: Run offline retrieval and workbench checks
+        run: uv run --no-sync pytest -q tests/test_hybrid.py tests/test_embeddings.py tests/test_lexical_tokens.py tests/test_workbench_chat_evidence.py -k "not pg"
+
+  workbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run build
