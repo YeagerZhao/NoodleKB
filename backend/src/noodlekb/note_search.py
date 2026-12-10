@@ -1,5 +1,5 @@
 """Local discovery of managed notes, never a second source of factual evidence."""
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import and_, delete, exists, func, select
 from sqlalchemy.orm import Session
 
 from .chunking import chunk_markdown
@@ -38,7 +38,6 @@ def find_notes(service, actor, query, *, prefix=None):
     conditions = [
         *_scope_conditions(actor), SourceFile.withdrawn_at.is_(None),
         SourceFile.observation_error.is_(None),
-        SourceFile.observed_revision_id == NoteRevision.source_revision_id,
         ~exists().where(NoteOperation.path_key == Note.path_key,
                         NoteOperation.state.in_(ACTIVE_OPERATION_STATES)).correlate(Note),
     ]
@@ -56,6 +55,8 @@ def find_notes(service, actor, query, *, prefix=None):
         NoteRevision.title, SourceFile.relative_path, SourceFile.file_id,
         FileRevision.revision_id, ParsedView.view_id, SourceFile.kind,
         NoteSearchChunk.text, NoteSearchChunk.locator.label("note_locator"),
+        and_(SourceFile.observed_revision_id.is_not(None),
+             SourceFile.observed_revision_id != NoteRevision.source_revision_id).label("source_stale"),
         title_match.label("title_match"), score.label("score"), Note.updated_at,
         func.row_number().over(
             partition_by=Note.note_id, order_by=(score.desc(), NoteSearchChunk.ordinal)).label("rank"),
@@ -66,10 +67,10 @@ def find_notes(service, actor, query, *, prefix=None):
         NoteSearchChunk, (NoteSearchChunk.note_revision_id == NoteRevision.revision_id) & body_match,
     ).where(*conditions, title_match | NoteSearchChunk.ordinal.is_not(None)).subquery()
     exposed = ("note_id", "note_revision_id", "title", "relative_path", "file_id",
-               "revision_id", "view_id", "kind", "text", "note_locator")
+               "revision_id", "view_id", "kind", "text", "note_locator", "source_stale")
     with Session(service.engine) as session:
         rows = session.execute(select(*(ranked.c[key] for key in exposed)).where(
-            ranked.c.rank == 1).order_by(ranked.c.title_match.desc(), ranked.c.score.desc(),
+            ranked.c.rank == 1).order_by(ranked.c.source_stale, ranked.c.title_match.desc(), ranked.c.score.desc(),
                                          ranked.c.updated_at.desc(), ranked.c.note_id).limit(30)).mappings()
         result = [dict(row) for row in rows]
     check_retrieval_scope(service, actor, need_index=False)

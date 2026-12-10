@@ -176,7 +176,11 @@ class NoteService:
                 if observed is None or observed["identity"] != revision.file_identity or not same_content(observed, revision):
                     raise KnowledgeError("NOTE_EXTERNAL_CHANGE", "笔记文件存在外部修改，请读取指定历史修订。", 409)
             content = self.service._snapshot_bytes(revision).decode("utf-8")
+            source = session.get(SourceFile, note.source_file_id)
+            source_stale = bool(source and source.observed_revision_id
+                                and source.observed_revision_id != revision.source_revision_id)
             result = {"note_id": note.note_id, "relative_path": note.relative_path, "revision_id": revision.revision_id,
+                      "source_stale": source_stale,
                       "version": revision.version, "title": revision.title, "markdown": content,
                       "source_file_id": note.source_file_id, "source_revision_id": revision.source_revision_id,
                       "source_view_id": revision.source_view_id, "source_scope": revision.source_scope,

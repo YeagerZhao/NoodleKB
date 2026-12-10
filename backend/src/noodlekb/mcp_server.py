@@ -66,7 +66,7 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
                 raise ToolError("INVALID_FILTER: 笔记检索是本地模式，不使用 preset。")
             from .note_search import find_notes
             rows = await call_service(ctx, lambda *, actor: find_notes(app.state.service, actor, query, prefix=prefix))
-            notes = [{key: row[key] for key in ("note_id", "note_revision_id", "title", "text", "note_locator")}
+            notes = [{key: row[key] for key in ("note_id", "note_revision_id", "title", "text", "note_locator", "source_stale")}
                      | {"source": {key: row[key] for key in ("file_id", "revision_id", "view_id")}}
                      for row in rows]
             return {"target": "notes", "status": "matched" if notes else "no_results", "results": notes}

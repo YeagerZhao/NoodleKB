@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from noodlekb.note_models import NoteSearchChunk
-from test_read_access import create_client, grant, rpc
+from test_read_access import OWNER, create_client, grant, rpc
 from test_search_api import structured
 from test_workbench_chat import client_for
 from test_workbench_chat_edit import Model, fixture, make_proposal, resolve
@@ -63,5 +63,18 @@ def test_published_body_changes_in_both_entries_and_respects_revocation(database
         with Session(database) as session:
             assert not session.scalar(select(func.count()).select_from(NoteSearchChunk).where(
                 NoteSearchChunk.note_revision_id == saved["revision_id"]))
+
+        # A newer source revision does not rewrite the note or reveal the new source.
+        original_path = roots[0] / source["relative_path"]
+        original_path.write_text("# Orchid\n\nUpdated source.\n", encoding="utf-8")
+        updated = client.app.state.service.sync_markdown(source["relative_path"])
+        assert updated["revision_id"] != source["revision_id"]
+        assert web("41.0")[0]["source_stale"] is True
+        outdated, = mcp("41.0")
+        assert outdated["source_stale"] is True and outdated["source"]["revision_id"] == source["revision_id"]
+        note = client.get(f'/v1/notes/{saved["note_id"]}', headers=OWNER,
+                          params={"revision_id": revision}).json()
+        assert note["source_stale"] and note["source_revision_id"] == source["revision_id"]
+        assert "41.0" in note["markdown"] and "Updated source" not in note["markdown"]
         grant(client, "shared-note-reader", source, allowed=False)
         assert web("41.0") == mcp("41.0") == []

@@ -232,6 +232,9 @@ export function Reader({file, local, close, preferred, owner, fixed, locator, on
       <button type="button" disabled={saving} onClick={()=>{setEdit(undefined);editAttempt.current=undefined}}>不保存并退出编辑</button>
     </form>}
     {(notice || failure) && <p className={failure ? 'error' : 'reader-status'} role={failure ? 'alert' : 'status'}>{failure || notice}</p>}
+    {note?.source_stale && showNote && <p className="reader-status" role="status">
+      原文已有新版。此笔记仍对应保存时的原文版本，未自动修改。
+    </p>}
     {excerpt && showSource && <details className="source-excerpt" open><summary>出处 · 第 {excerpt.start}–{excerpt.end} 行</summary>
       <pre>{excerpt.text}</pre></details>}
     {local ? <ArticlePane label="本地 Markdown 正文" markdown={local.markdown} /> : !source ?

@@ -67,7 +67,7 @@ function Turn({item,open}:{item:Run;open(item:Evidence):void}) {
       {item.status && <div className="discover-progress" role="status"><Status tone="active">{item.status}</Status></div>}
       {item.error && <p className="error" role="alert">{item.error}</p>}
       {item.results && (item.results.length ? <ul className="search-results">{groupHits(item.results).map(({hit,count},i)=>
-        <li key={i}><strong>{hit.title || fileLabel(hit)}</strong>
+        <li key={i}><strong>{hit.title || fileLabel(hit)}</strong>{hit.source_stale && <span className="discover-hint">原文已有新版</span>}
           <small>{fileLabel(hit)}{count>1 ? ' · '+count+' 处匹配' : ''}</small>
           {hit.text && <p>{hit.text}</p>}
           <EvidenceButton item={hit} onOpen={open} label={hit.note_id?'打开已保存笔记':undefined}/>

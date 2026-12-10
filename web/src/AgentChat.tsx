@@ -46,6 +46,7 @@ function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;d
           <button type="button" className="evidence-link" onClick={()=>open(item)}>
             {item.title || item.relative_path || '查看命中'}{item.locator?.page ? ' · '+location(item) : ''}
           </button>
+          {item.source_stale && <span className="discover-hint">原文已有新版</span>}
           {item.text && <p>{item.text}</p>}
         </li>)}
       </ul>}

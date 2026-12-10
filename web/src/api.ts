@@ -10,7 +10,7 @@ export type SourceFile = {
 export type FixedRead = FixedSource & {text:string; page_count?:number}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
 export type SavedNote = NoteDigest & {
-  assembly_manifest?:{source_pages?:number[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
+  source_stale?:boolean; assembly_manifest?:{source_pages?:number[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
 }
 export type Kind = 'auto' | 'lecture' | 'paper'
 export type Preview = {source:FixedSource; document_kind:Kind|'book'|null; state:string; preview_hash:string;
