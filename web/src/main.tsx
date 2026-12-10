@@ -10,6 +10,7 @@ import type { NoteDigest } from './api'
 import { FolderRail, LibraryRows } from './LibraryHome'
 import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
+import { clearChatTracking } from './workbenchChatTransport'
 import type { Evidence, Locator } from './discoveryTransport'
 import { Icon } from './ui'
 import './style.css'
@@ -154,7 +155,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   }
   async function signOut() {
     setSigningOut(true)
-    try { await api.signOut(); clearGenerationTracking(); controller.current?.abort(); onEnd() }
+    try { await api.signOut(); clearGenerationTracking(); clearChatTracking(); controller.current?.abort(); onEnd() }
     catch (error) { setError(errorText(error)) }
     finally { setSigningOut(false) }
   }
@@ -227,7 +228,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   <div className="discovery-shell" hidden={!discovery}>
   <ResizeHandle label="调整右侧问答栏宽度" value={chatWidth} min={318} max={460} onChange={setChatWidth} reverse/>
   <Discovery hidden={!discovery} owner={owner} close={()=>setDiscovery(false)}
-    source={reading || (!local ? selected : undefined)} folder={folder} open={openEvidence}/>
+    source={reading || (!local ? selected : undefined)} fixed={reference?.source} folder={folder} open={openEvidence}/>
   </div>
   </div>
 }

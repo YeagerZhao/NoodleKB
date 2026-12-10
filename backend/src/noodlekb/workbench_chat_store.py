@@ -77,7 +77,7 @@ def project(session, actor, row):
         authorized(session, actor, row["scope"])
     except KnowledgeError:
         return {**data, "status": "forbidden", "question": None, "result": None}
-    return {**data, "question": row["question"], "result": row["result"]}
+    return {**data, "question": row["question"], "result": row["result"], "source_count": len(row["scope"])}
 
 
 def _event(seq, stage, **fields):
@@ -99,9 +99,9 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False):
         actor_id = owner(actor)
-        fingerprint = sha256(json.dumps([thread_id, question, scope], ensure_ascii=False,
+        fingerprint = sha256(json.dumps([thread_id, question, scope] + ([True] if allow_generation_cloud else []), ensure_ascii=False,
                                         separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.
@@ -150,6 +150,15 @@ class ChatStore:
             rows = session.execute(select(turns).where(criterion).order_by(
                 turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(50)).mappings().all()
             return [project(session, actor, row) for row in reversed(rows)]
+
+    def read_receipt(self, actor, client_turn_id):
+        with Session(self.engine) as session, session.begin():
+            lookup = (turns.c.client_turn_id == client_turn_id) & (turns.c.owner_id == owner(actor))
+            _expire(session, lookup)
+            row = _one(session, lookup)
+            if row is None:
+                raise missing()
+            return project(session, actor, row)
 
     def model_history(self, actor, thread_id, turn_id, scope):
         allowed = set(scope)

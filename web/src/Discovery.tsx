@@ -4,11 +4,15 @@ import type { SourceFile } from './api'
 import { search, streamAnswer } from './discoveryTransport'
 import type { Answer, DiscoverRequest, Evidence, Scope, Tier } from './discoveryTransport'
 import { Icon, Segmented, Status } from './ui'
+import { AgentChat } from './AgentChat'
+import { chatTracking } from './workbenchChatTransport'
+import type { FixedSource } from './readerModel'
 import './discovery.css'
 
-type Mode = 'search' | 'ask'
+type Mode = 'search' | 'ask' | 'agent'
+type LegacyMode = Exclude<Mode,'agent'>
 type Selection = {scope:Scope; label:string}
-type Run = {id:number; question:string; scope:string; mode:Mode; status:string; error?:string;
+type Run = {id:number; question:string; scope:string; mode:LegacyMode; status:string; error?:string;
   results?:Evidence[]; answer?:Answer}
 
 const stageText={searching:'正在检索选定的资料',reading:'正在回读固定证据',generating:'正在整理答案',verifying:'正在核对引用'}
@@ -95,10 +99,10 @@ function Turn({item,open,inspect}:{item:Run;open(item:Evidence):void;inspect():v
   </article>
 }
 
-export function Discovery({owner,hidden,close,source,folder,open}:{
-  owner:boolean; hidden:boolean; close():void; source?:SourceFile;folder:string;open(item:Evidence):void
+export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
+  owner:boolean; hidden:boolean; close():void; source?:SourceFile;fixed?:FixedSource;folder:string;open(item:Evidence):void
 }) {
-  const [mode,setMode]=useState<Mode>(owner?'ask':'search')
+  const [mode,setMode]=useState<Mode>(()=>owner?(chatTracking().thread || chatTracking().pending?'agent':'ask'):'search')
   const [selection,setSelection]=useState<Selection>()
   const [tier,setTier]=useState<Tier>('local')
   const [target,setTarget]=useState<'sources'|'notes'>('sources')
@@ -167,7 +171,7 @@ export function Discovery({owner,hidden,close,source,folder,open}:{
   }
   async function run() {
     const question=query.trim()
-    if (!selection || !question || requestRef.current || scopeBusy || (mode==='ask' && !answerCloud)) return
+    if (mode==='agent' || !selection || !question || requestRef.current || scopeBusy || (mode==='ask' && !answerCloud)) return
     const effectiveTarget=mode==='ask' ? 'sources' : target
     const effectiveTier=effectiveTarget==='notes' ? 'local' : tier
     if (effectiveTier!=='local' && (!queryCloud || (effectiveTier==='enhanced' && !rerank))) return
@@ -213,8 +217,9 @@ export function Discovery({owner,hidden,close,source,folder,open}:{
       <button type="button" className="quiet-button discover-close" ref={closeButton} onClick={close}
         title="收起检索与问答" aria-label="收起检索与问答"><Icon name="close"/></button>
       <Segmented<Mode> className="discover-modes" label="查看方式" value={mode} onChange={setMode}
-        options={owner?[{value:'ask',label:'资料问答'},{value:'search',label:'检索'}]:[{value:'search',label:'检索'}]}/>
+        options={owner?[{value:'ask',label:'资料问答'},{value:'agent',label:'多轮问答'},{value:'search',label:'检索'}]:[{value:'search',label:'检索'}]}/>
     </header>
+    {mode==='agent' ? <AgentChat source={source} fixed={fixed} open={open}/> : <>
     <div className="discover-thread-area">
       <div className="discover-thread" ref={scroll} role="log" aria-label="检索与问答结果" tabIndex={0}
         onScroll={rememberScroll}>
@@ -279,5 +284,6 @@ export function Discovery({owner,hidden,close,source,folder,open}:{
         </div>
       </div>
     </form>
+    </>}
   </aside>
 }

@@ -103,6 +103,10 @@
 .source-excerpt pre { white-space:pre-wrap;overflow-wrap:anywhere;margin:.5rem 0 }
 .open-failure { position:fixed;z-index:9;bottom:1rem;right:1rem;max-width:calc(100vw - 2rem);
   background:var(--paper);box-shadow:0 0 0 1px var(--line);padding:.6rem .8rem }
+.agent-scope-list { display:grid; gap:.2rem; max-height:6rem; overflow:auto; list-style:none; margin:.3rem 0 0; padding:0 }
+.agent-scope-list li { display:flex; align-items:center; gap:.35rem; min-width:0; font-size:.76rem }
+.agent-scope-list span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.agent-scope-list button { padding:.12rem .35rem; flex:none }
 @media(max-width:1080px) {
   .workbench-app.with-discovery { display:block }
   .discover { position:fixed;z-index:8;inset:0 0 0 auto;width:min(100%,26rem);box-shadow:var(--shadow-pane) }

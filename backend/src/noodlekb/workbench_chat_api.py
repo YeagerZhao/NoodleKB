@@ -14,7 +14,7 @@ from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
 from .workbench_chat_evidence import MAX_SOURCES
-from .workbench_chat_graph import Contract, build_graph
+from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
 
 
@@ -29,6 +29,7 @@ class Submit(Contract):
     client_turn_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     text: str = Field(min_length=1, max_length=512)
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
+    allow_generation_cloud: bool = False
 
     @field_validator("thread_id")
     @classmethod
@@ -90,9 +91,13 @@ def execute_turn(store, service, actor, handle, execution_id, question, scope, m
     except KnowledgeError as error:
         status = "forbidden" if error.status in {401, 403, 404} else "failed"
         outcome = {"status": status, "reason": error.code}
-    except AnswerError:
+    except AnswerError as error:
         status = "failed"
-        outcome = {"status": status, "reason": "CHAT_MODEL_FAILED"}
+        category = getattr(error.failure, "category", None)
+        reason = {"timeout": "CHAT_MODEL_TIMEOUT", "rate_limited": "CHAT_MODEL_RATE_LIMITED"}.get(category)
+        if reason is None and error.code == "answer_timeout":
+            reason = "CHAT_MODEL_TIMEOUT"
+        outcome = {"status": status, "reason": reason or "CHAT_MODEL_FAILED"}
     except Exception:
         # Never write upstream exception bodies or raw prompt data to turn history.
         status = "failed"
@@ -123,16 +128,26 @@ def install_workbench_chat(app, require_actor, model):
     def submit(body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
         scope = tuple(sorted({(s.file_id, s.revision_id, s.view_id) for s in body.selected_sources}))
         store = db()
-        handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope)
+        service = app.state.service
+        selected_model = model
+        if selected_model is None and actor.is_owner and body.allow_generation_cloud:
+            if service.allow_generation_cloud and service.answer_client is not None:
+                selected_model = AnswerClientModel(service.answer_client)
+        handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
+                                            body.allow_generation_cloud)
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
-                                body.text, scope, model, body.thread_id is not None)
+                                body.text, scope, selected_model, body.thread_id is not None)
         return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.get("/threads/{thread_id}")
     def history(thread_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
         return JSONResponse({"thread_id": str(thread_id), "turns": db().history(actor, str(thread_id))},
                             headers={"Cache-Control": "no-store"})
+
+    @router.get("/receipts/{client_turn_id}")
+    def receipt(client_turn_id: str, actor: Annotated[Actor, Depends(require_actor)]):
+        return JSONResponse(db().read_receipt(actor, client_turn_id), headers={"Cache-Control": "no-store"})
 
     @router.get("/turns/{turn_id}")
     def status(turn_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):

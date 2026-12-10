@@ -20,6 +20,14 @@ you can also bind the active note heading to the current source position
 for the current reading session. An ambiguous reverse mapping is skipped.
 There is no generated-note submission or chat UI in C1.
 
+D1c adds an opt-in **多轮问答** mode for the owner in the same side panel.
+Select exact source revisions with **加入当前资料**. The browser can recover
+the same turn after a reload without sending the question again. Re-select
+sources for the next turn and explicitly allow sending evidence to use the
+backend's configured answer provider; both server and turn must allow cloud
+generation. Opening a selected PDF page can run without the model.
+The existing modes remain available; this change doesn't switch the default.
+
 The server session expires after eight hours or on process restart. Browser
 credentials are not persisted by the frontend. Only explicitly listed
 routes accept the session cookie. Existing Bearer and MCP routes retain

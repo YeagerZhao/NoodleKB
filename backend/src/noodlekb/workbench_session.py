@@ -25,6 +25,7 @@ COOKIE_ROUTES = frozenset({
     ("POST", "/v1/workbench/chat/turns"),
     ("GET", "/v1/workbench/chat/threads/{thread_id}"),
     ("GET", "/v1/workbench/chat/turns/{turn_id}"),
+    ("GET", "/v1/workbench/chat/receipts/{client_turn_id}"),
     ("GET", "/v1/workbench/chat/turns/{turn_id}/events"),
     ("GET", "/v1/files/{file_id}/read"),
     ("GET", "/v1/notes/{note_id}"),

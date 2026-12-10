@@ -1,0 +1,87 @@
+import { ApiError, request } from './api'
+import type { Evidence, Locator } from './discoveryTransport'
+import type { FixedSource } from './readerModel'
+
+const base = '/v1/workbench/chat'
+const key = 'noodle-workbench-chat-v1'
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value)
+type Tracking = { thread?: string; pending?: string }
+export type ChatInput = {
+  thread_id: string | null; client_turn_id: string; text: string
+  selected_sources: FixedSource[]; allow_generation_cloud: boolean
+}
+export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
+export type ChatTurn = {
+  thread_id: string; turn_id: string; sequence: number; stage: string; status: string
+  question: string | null; source_count?: number
+  result: null | {
+    reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
+    evidence?: ChatEvidence[]; page_only?: boolean; physical_page?: number; source?: FixedSource
+    timing?: {total_seconds: number; stages: {stage:string; seconds:number}[]}
+  }
+}
+
+export function chatTracking(): Tracking {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || '{}')
+    return { thread: validId(saved.thread) ? saved.thread : undefined,
+      pending: validId(saved.pending) ? saved.pending : undefined }
+  } catch { return {} }
+}
+export function trackChat(value: Tracking) {
+  try { sessionStorage.setItem(key, JSON.stringify(value)) } catch { /* private browser mode */ }
+}
+export function clearChatTracking() {
+  try { sessionStorage.removeItem(key) } catch { /* nothing local to clear */ }
+}
+export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...source, text: quote})
+const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})
+export const submitChat = (body: ChatInput, signal: AbortSignal) => request<ChatTurn>(base + '/turns',
+  {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+export const getReceipt = (id: string, signal: AbortSignal) =>
+  request<ChatTurn>(base + '/receipts/' + encodeURIComponent(id), opts(signal))
+export const getThread = (id: string, signal: AbortSignal) =>
+  request<{turns: ChatTurn[]}>(base + '/threads/' + encodeURIComponent(id), opts(signal))
+const status = (id: string, signal: AbortSignal) =>
+  request<ChatTurn>(base + '/turns/' + encodeURIComponent(id), opts(signal))
+
+function stageStream(id: string, after: number, signal: AbortSignal, update: (seq:number, label:string)=>void) {
+  return new Promise<void>(resolve => {
+    signal.throwIfAborted()
+    const stream = new EventSource(base+'/turns/'+encodeURIComponent(id)+'/events?after='+after)
+    const timer = window.setTimeout(close, 30000)
+    function close() {
+      stream.close(); window.clearTimeout(timer)
+      signal.removeEventListener('abort', close); resolve()
+    }
+    stream.addEventListener('stage', (event: MessageEvent<string>) => {
+      try {
+        const data = JSON.parse(event.data)
+        if (data.turn_id === id && Number.isSafeInteger(data.sequence) && typeof data.stage === 'string') {
+          update(data.sequence, data.stage)
+          if (!['accepted','resolving','searching','reading','answering'].includes(data.stage)) close()
+        }
+      } catch { /* status GET is authoritative */ }
+    })
+    stream.onerror = close
+    signal.addEventListener('abort', close, {once:true})
+  })
+}
+
+export async function watchChat(turn: ChatTurn, signal: AbortSignal, show:(turn:ChatTurn)=>void) {
+  let current = turn
+  // SSE can end normally every 25s; reconnect with the cursor, never re-POST.
+  for (let attempts = 0; current.status === 'running' && attempts < 8; attempts++) {
+    signal.throwIfAborted()
+    const before = performance.now()
+    await stageStream(current.turn_id, current.sequence, signal, (sequence, stage) => {
+      if (sequence > current.sequence) { current = {...current, sequence, stage}; show(current) }
+    })
+    signal.throwIfAborted()
+    current = await status(turn.turn_id, signal); show(current)
+    if (current.status === 'running' && performance.now() - before < 500) {
+      await new Promise<void>(resolve=>window.setTimeout(resolve,600))
+    }
+  }
+  if (current.status === 'running') throw new ApiError(0,'暂时无法继续等待。可以重新连接同一轮。')
+}

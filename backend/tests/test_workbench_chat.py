@@ -86,6 +86,8 @@ def test_lost_replies_retry_and_sse_are_read_only(database, roots):
                            json=body("first", docs[::-1], "  Orchid ")).json()
         assert (one["thread_id"], one["turn_id"]) == (lost["thread_id"], lost["turn_id"])
         assert [t for t, _ in model.calls] == ["answer"]
+        assert client.get(f"{BASE}/receipts/first").json()["turn_id"] == one["turn_id"]
+        assert client.get(f"{BASE}/receipts/missing").status_code == 404
         assert client.post(f"{BASE}/turns", headers=SAME, json=first | {"text": "changed"}).status_code == 409
         follow = body("next", docs, "and that?", one["thread_id"])
         two = client.post(f"{BASE}/turns", headers=SAME, json=follow).json()
@@ -103,6 +105,7 @@ def test_lost_replies_retry_and_sse_are_read_only(database, roots):
         assert len(model.calls) == 3
         other = create_client(client, "other-chat")
         assert client.get(event_url, headers=other).status_code == 404
+        assert client.get(f"{BASE}/receipts/first", headers=other).status_code == 404
         assert client.get(f"{BASE}/threads/{one['thread_id']}", headers=other).status_code == 404
         response = client.get(f"{BASE}/threads/{one['thread_id']}")
         assert [t["turn_id"] for t in response.json()["turns"]] == [one["turn_id"], two["turn_id"]]
@@ -192,7 +195,7 @@ def test_missing_invalid_citations_and_model_errors_have_distinct_status(databas
             ("missing", body("missing", [a], "不存在的xyz"), "normal", "insufficient", "no_evidence"),
             ("unknown", body("unknown", [a]), "unknown", "insufficient", "invalid_or_missing_citations"),
             ("malformed", body("malformed", [a]), "malformed", "failed", "CHAT_MODEL_CONTRACT"),
-            ("error", body("error", [a]), "error", "failed", "CHAT_MODEL_FAILED"),
+            ("error", body("error", [a]), "error", "failed", "CHAT_MODEL_TIMEOUT"),
         ):
             model.mode = mode
             handle = client.post(f"{BASE}/turns", headers=OWNER, json=request).json()
