@@ -186,7 +186,7 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
         onScroll={rememberScroll}>
         {!history.length && <div className="discover-empty"><Icon name="search" size={22}/>
           <h3>找一段原文</h3>
-          <p>可以查原文关键词，也可以按标题找已保存的笔记。</p>
+          <p>可以查原文关键词，也可以搜索已保存笔记的标题和正文。</p>
           {!selection && <button type="button" onClick={()=>{if(scopeDetails.current)scopeDetails.current.open=true}}>
             选择范围</button>}
         </div>}
@@ -205,12 +205,12 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
         </details>
         <details className="discover-option discover-tier">
           <summary aria-label="检索设置"><Icon name="search" size={14}/>
-            {target==='notes'?'笔记标题':tier==='local'?'本地词法':tier==='fast'?'快速向量':'增强检索'}
+            {target==='notes'?'笔记检索':tier==='local'?'本地词法':tier==='fast'?'快速向量':'增强检索'}
             <span aria-hidden="true">⌄</span>
           </summary>
           <div className="discover-options">
             <label>类型 <select value={target} onChange={e=>setTarget(e.target.value as typeof target)}>
-              <option value="sources">原文</option><option value="notes">已保存笔记标题</option>
+              <option value="sources">原文</option><option value="notes">已保存笔记</option>
             </select></label>
             {chooseTier && <label>方式 <select value={tier} onChange={e=>{
               setTier(e.target.value as Tier);setQueryCloud(false);setRerank(false)
@@ -228,7 +228,7 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
       <div className="discover-composer">
         <textarea aria-label="关键词" rows={2} required
           value={query} onChange={e=>setQuery(e.target.value)} maxLength={512}
-          placeholder="输入术语、短语或笔记标题"
+          placeholder="输入术语、短语或笔记内容"
           onKeyDown={e=>{
             if (e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229) {
               e.preventDefault()
