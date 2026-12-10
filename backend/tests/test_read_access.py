@@ -76,7 +76,7 @@ def test_exact_grants_http_mcp_and_revocation(database, roots):
         tools = rpc(client, a, "tools/list").json()["result"]["tools"]
         assert {tool["name"] for tool in tools} == {"NoodleKB_Search"}
         schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
-        assert set(schemas["NoodleKB_Search"]["properties"]) == {"query", "prefix", "preset"}
+        assert set(schemas["NoodleKB_Search"]["properties"]) == {"query", "prefix", "preset", "target"}
         ref = make_source_ref(document["file_id"], document["revision_id"], document["view_id"],
                               {"line_start": 1, "line_end": 3})
         mcp_read = rpc(client, a, "tools/call", {"name": "read_source", "arguments": {"source_ref": ref}}).json()["result"]

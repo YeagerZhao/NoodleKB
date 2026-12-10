@@ -161,6 +161,9 @@ class NoteOperations:
             )
             session.add(revision)
             session.flush()
+            from .note_search import publish_note_chunks
+            markdown = self.service._snapshot_bytes(revision).decode("utf-8")
+            publish_note_chunks(session, revision, markdown, note.current_revision_id)
             note.current_revision_id, note.updated_at = revision.revision_id, now()
             result = {"operation_id": row.operation_id, "note_id": note.note_id,
                       "revision_id": revision.revision_id, "version": revision.version,

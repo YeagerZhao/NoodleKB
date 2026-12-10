@@ -23,7 +23,7 @@ def test_only_search_and_removed_arguments_are_rejected():
     tools = asyncio.run(mcp.list_tools())
     schemas = {tool.name: tool.inputSchema for tool in tools}
     assert set(schemas) == {"NoodleKB_Search"}
-    assert set(schemas["NoodleKB_Search"]["properties"]) == {"query", "prefix", "preset"}
+    assert set(schemas["NoodleKB_Search"]["properties"]) == {"query", "prefix", "preset", "target"}
     assert all(schema["additionalProperties"] is False for schema in schemas.values())
     with pytest.raises(ToolError, match="Extra inputs"):
         asyncio.run(mcp.call_tool("NoodleKB_Search", {"query": "x", "allow_query_cloud": True}))

@@ -37,10 +37,15 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
     async def search(
         ctx: Context, query: str, prefix: str | None = None,
         preset: Literal["fast", "enhanced"] | None = None,
+        target: Literal["sources", "notes"] = "sources",
     ) -> dict:
         """Find source passages in the authorized library.
 
-        prefix restricts a library-relative directory/file; preset selects fast
+        For saved note discovery set target="notes". This mode searches current
+        authorized note titles and text locally, returns note revision identifiers,
+        and does not use preset or represent notes as independent source evidence.
+
+        prefix restricts a library-relative source directory/file; preset selects fast
         (raw query vector Top5, strictly above the configured cosine threshold,
         without generative LLM calls) or enhanced (query planning, bilingual
         BM25/vector fusion, rerank and per-question evidence selection).
@@ -56,6 +61,15 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         requires planning, rerank and evidence-body permission. Cloud permissions
         and score thresholds are trusted configuration, never tool arguments.
         """
+        if target == "notes":
+            if preset is not None:
+                raise ToolError("INVALID_FILTER: 笔记检索是本地模式，不使用 preset。")
+            from .note_search import find_notes
+            rows = await call_service(ctx, lambda *, actor: find_notes(app.state.service, actor, query, prefix=prefix))
+            notes = [{key: row[key] for key in ("note_id", "note_revision_id", "title", "text", "note_locator")}
+                     | {"source": {key: row[key] for key in ("file_id", "revision_id", "view_id")}}
+                     for row in rows]
+            return {"target": "notes", "status": "matched" if notes else "no_results", "results": notes}
         from .mcp_knowledge import search_evidence
         return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))
 

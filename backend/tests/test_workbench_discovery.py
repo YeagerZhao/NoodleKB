@@ -32,7 +32,7 @@ def test_workbench_discovery_scope_is_fixed_and_cannot_fall_back(database, roots
         assert hits and {row["file_id"] for row in hits} == {first["file_id"]}
         note_results = client.post(search_url, headers=SAME, json=source_request | {"target":"notes"}).json()["results"]
         assert [row["note_id"] for row in note_results] == [saved["note_id"]]
-        assert "text" not in note_results[0]  # Directory results never become evidence.
+        assert not note_results[0].get("locator")  # A note hit is not original-source evidence.
         assert client.post("/v1/workbench/ask",headers=SAME,json=source_request).status_code==403
         assert client.post(search_url,headers=SAME,json=source_request | {"tier":"fast"}).status_code==403
         assert client.post(search_url,headers=OTHER,json=source_request).status_code==403

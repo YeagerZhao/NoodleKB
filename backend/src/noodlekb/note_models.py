@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base
@@ -52,6 +52,18 @@ class NoteRevision(Base):
     body_origin: Mapped[str | None] = mapped_column(String(32))
     assembly_manifest: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class NoteSearchChunk(Base):
+    __tablename__ = "note_search_chunks"
+    __table_args__ = (Index("ix_note_search_chunks_lexical", "lexical", postgresql_using="gin"),)
+
+    note_revision_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("note_revisions.revision_id", ondelete="CASCADE"), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    locator: Mapped[dict] = mapped_column(JSONB)
+    lexical: Mapped[str] = mapped_column(TSVECTOR)
 
 
 class NoteOperation(Base):

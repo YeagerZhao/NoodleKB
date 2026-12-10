@@ -13,10 +13,10 @@ from .generation_models import GenerationJob
 from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
 from .indexing import normalize_prefix
-from .models import ClientGrant, FileRevision, ParsedView, ReadClient, SourceFile
-from .note_models import Note, NoteRevision
+from .models import SourceFile
+from .note_search import find_notes
 from .qa_api import answer_stream
-from .retrieval import _scope_conditions, check_retrieval_scope
+from .retrieval import check_retrieval_scope
 from .workbench_reading import HEADERS
 
 
@@ -64,30 +64,7 @@ class Ask(Search):
 
 
 def _note_titles(service, actor, query):
-    # This is a directory lookup, not an evidence corpus. Only current committed
-    # revisions can appear. Historical note reads remain tied to their grants.
-    check_retrieval_scope(service, actor, need_index=False)
-    with Session(service.engine) as session:
-        conditions = [*_scope_conditions(actor), SourceFile.withdrawn_at.is_(None),
-                      SourceFile.observation_error.is_(None),
-                      SourceFile.observed_revision_id == NoteRevision.source_revision_id,
-                      NoteRevision.title.icontains(query, autoescape=True)]
-        if not actor.is_owner:
-            conditions.append(select(ClientGrant.file_id).join(ReadClient).where(
-                ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
-                ClientGrant.file_id == SourceFile.file_id,
-                ClientGrant.revision_id == NoteRevision.source_revision_id,
-                ClientGrant.view_id == NoteRevision.source_view_id,
-            ).correlate(SourceFile,NoteRevision).exists())
-        rows = session.execute(select(Note.note_id, NoteRevision.revision_id.label("note_revision_id"),
-            NoteRevision.title, SourceFile.relative_path, SourceFile.file_id,
-            FileRevision.revision_id, ParsedView.view_id, SourceFile.kind)
-            .select_from(Note).join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id)
-            .join(SourceFile, Note.source_file_id == SourceFile.file_id)
-            .join(FileRevision, NoteRevision.source_revision_id == FileRevision.revision_id)
-            .join(ParsedView, NoteRevision.source_view_id == ParsedView.view_id)
-            .where(*conditions).order_by(Note.updated_at.desc(), Note.note_id).limit(30)).mappings()
-        return [dict(row) for row in rows]
+    return find_notes(service, actor, query)
 
 
 def install_workbench_discovery(app, require_actor):
