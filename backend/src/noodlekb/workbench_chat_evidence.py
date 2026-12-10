@@ -1,4 +1,4 @@
-"""D1a model-free evidence adapters for a server-authenticated workbench actor."""
+"""Version-pinned evidence adapters for a server-authenticated workbench actor."""
 
 from dataclasses import replace
 
@@ -72,7 +72,7 @@ def lookup_in_scope(service, actor, selected_sources, query, target):
 
 
 def search_in_scope(service, actor, selected_sources, query, *, top_k=5,
-                    budget=DEFAULT_EVIDENCE_BUDGET):
+                    budget=DEFAULT_EVIDENCE_BUDGET, allow_query_cloud=False):
     """Search current indexed sources only, then assemble verified fragments."""
     scope = _selection(actor, selected_sources)
     scoped_actor = replace(actor, selected_retrieval=scope)
@@ -80,8 +80,31 @@ def search_in_scope(service, actor, selected_sources, query, *, top_k=5,
         raise KnowledgeError("INVALID_RANGE", "检索证据数量必须为 1 至 5。", 422)
     if type(budget) is not int or budget <= 0:
         raise KnowledgeError("INVALID_CONTEXT_BUDGET", "证据预算必须为正整数。", 422)
-    found = service.search(query, top_k=top_k, actor=scoped_actor, mode="lexical",
-                           allow_cloud=False, allow_rerank_cloud=False)
+    def search(mode):
+        return service.search(query, top_k=top_k, actor=scoped_actor, mode=mode,
+                              allow_cloud=mode == "hybrid", allow_rerank_cloud=False)
+
+    retrieval = None
+    if allow_query_cloud and actor.is_owner:
+        if not service.allow_query_cloud or service.embedding_client is None:
+            found = search("lexical")
+            retrieval = {"mode": "lexical", "reason": "embedding_unavailable"}
+        else:
+            try:
+                found = search("hybrid")
+            except KnowledgeError as error:
+                if error.code not in {"EMBEDDING_TIMEOUT", "EMBEDDING_TRANSPORT_ERROR",
+                                      "EMBEDDING_PROVIDER_HTTP_ERROR"}:
+                    raise
+                found = search("lexical")
+                retrieval = {"mode": "lexical", "reason": "embedding_request_failed"}
+            else:
+                vector = found["vector"]
+                retrieval = ({"mode": "hybrid", "complete": vector["complete"]}
+                             if vector["query_embedding_requested"]
+                             else {"mode": "lexical", "reason": "no_indexed_vectors"})
+    else:
+        found = search("lexical")
     allowed = set(scope)
     if any(tuple(hit[key] for key in SOURCE_KEYS) not in allowed for hit in found["matches"]):
         raise KnowledgeError("ANSWER_EVIDENCE_CHANGED", "检索证据不属于选定范围。", 409)
@@ -95,7 +118,8 @@ def search_in_scope(service, actor, selected_sources, query, *, top_k=5,
                          "locator": citation["locator"],
                          **{key: citation[key] for key in SOURCE_KEYS}})
     return {"evidence": evidence, "ranked_hit_count": len(found["matches"]),
-            "budget_limited": bool(context["audit"]["dropped_chunk_ids"])}
+            "budget_limited": bool(context["audit"]["dropped_chunk_ids"]),
+            **({"retrieval": retrieval} if retrieval is not None else {})}
 
 
 def read_source_page(service, actor, selected_sources, source, physical_page):

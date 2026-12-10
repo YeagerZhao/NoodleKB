@@ -80,6 +80,10 @@ function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;d
         <ul>{evidence.map((item,i)=><li key={item.evidence_id}><button type="button" className="evidence-link"
           onClick={()=>open(asEvidence(item))}>出处 {i+1} · {location(asEvidence(item))}</button><span>{item.quote}</span></li>)}</ul>
       </details>}
+      {value?.retrieval && <p className="discover-hint">{value.retrieval.mode==='hybrid'
+        ? (value.retrieval.complete ? '混合检索：关键词和向量' : '混合检索：部分资料还没有向量索引')
+        : value.retrieval.reason==='rewritten_query_local' ? '本次追问使用本地关键词检索'
+        : '向量不可用，本次使用本地关键词检索'}</p>}
       {value?.timing && <details className="answer-sources"><summary>总耗时 {value.timing.total_seconds.toFixed(2)} 秒</summary>
         <ul>{value.timing.stages.map((step,i)=><li key={i}>{stages[step.stage] || step.stage} · {step.seconds.toFixed(2)} 秒</li>)}</ul>
       </details>}
@@ -96,6 +100,7 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
   const [browse,setBrowse]=useState<ChatInput['browse_scope']>()
   const [query,setQuery]=useState('')
   const [cloud,setCloud]=useState(false)
+  const [queryCloud,setQueryCloud]=useState(false)
   const [editCloud,setEditCloud]=useState(false)
   useEffect(()=>{setEditCloud(false)},[editTarget])
   const [busy,setBusy]=useState(false)
@@ -190,6 +195,7 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
       })
       signal.throwIfAborted()
       retry.current=null;save(turn.thread_id);show(turn)
+      if (input.allow_query_cloud) setQueryCloud(false)
       if (input.edit_target) clearEdit()
       setQuery(value=>value.trim()===input.text?'':value)
       await watchChat(turn,signal,show)
@@ -219,6 +225,7 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
       void send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
         text:query.trim(),selected_sources:editTarget ? [editTarget.source] : scope.map(item=>item.ref),
         browse_scope:editTarget ? undefined : browse,allow_generation_cloud:owner && (editTarget ? editCloud : cloud),
+        allow_query_cloud:owner && !editTarget && queryCloud,
         edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
     }}>
       {editTarget && <p className="discover-hint">本轮拟修改：{editTarget.note.title}。只使用同版原文，保存前会让你看差异。
@@ -247,13 +254,15 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
           }}/>
         <div className="discover-submit">{owner && <label className="discover-consent"><input type="checkbox" checked={editTarget ? editCloud : cloud}
           onChange={event=>(editTarget ? setEditCloud : setCloud)(event.target.checked)}/>{editTarget ? '允许发送问题、目标小节与必要证据给模型' : '允许将问题、相关历史和必要证据发送给问答模型'}</label>}
+          {owner && !editTarget && <label className="discover-consent"><input type="checkbox" disabled={busy} checked={queryCloud}
+            onChange={event=>setQueryCloud(event.target.checked)}/>允许将本次问题发送给向量检索服务（不发送聊天历史或原文）</label>}
           <button type="submit" className="primary" disabled={disabled}>发送</button>
         </div>
       </div>
       <div className="scope-actions">
         {busy ? <button type="button" onClick={()=>op.current?.abort()}>停止等待</button> :
           canReconnect && <button type="button" onClick={()=>void operate(restore)}>重新连接</button>}
-        {!busy && error && retry.current && (!retry.current.allow_generation_cloud || (retry.current.edit_target ? editCloud : cloud)) && <button type="button" onClick={()=>{
+        {!busy && error && retry.current && (!retry.current.allow_query_cloud || (owner && queryCloud)) && (!retry.current.allow_generation_cloud || (retry.current.edit_target ? editCloud : cloud)) && <button type="button" onClick={()=>{
           if(retry.current)void send(retry.current)
         }}>按原请求找回或重试</button>}
       </div>

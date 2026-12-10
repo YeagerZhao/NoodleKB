@@ -55,6 +55,7 @@ class State(TypedDict, total=False):
     lookup: tuple
     evidence: list
     budget_limited: bool
+    retrieval: dict
     answer: Answer
     outcome: dict
 
@@ -121,7 +122,7 @@ def _page_evidence(doc):
     return evidence, False
 
 
-def build_graph(service, actor, model, stage, guard, observe):
+def build_graph(service, actor, model, stage, guard, observe, *, allow_query_cloud=False):
     # Only compiled for D1b execution; no LangGraph service, persistence, or tracing.
     from langgraph.graph import END, START, StateGraph
 
@@ -182,7 +183,13 @@ def build_graph(service, actor, model, stage, guard, observe):
             rows = lookup_in_scope(service, actor, state["scope"], query, target)
             return _outcome("found" if rows else "no_matches", matches=rows)
         query = state["route"].query or state["question"]
-        found = search_in_scope(service, actor, state["scope"], query)
+        guard()
+        # Query-only consent covers the literal question, not rewrites with history.
+        found = search_in_scope(service, actor, state["scope"], query,
+                               allow_query_cloud=allow_query_cloud and query == state["question"])
+        meta = {"retrieval": found["retrieval"]} if "retrieval" in found else {}
+        if allow_query_cloud and query != state["question"]:
+            meta = {"retrieval": {"mode": "lexical", "reason": "rewritten_query_local"}}
         evidence = found["evidence"]
         # A body hit may sit next to a table without containing its rows. For
         # explicitly named figures/tables, inspect at most one already matched
@@ -200,8 +207,8 @@ def build_graph(service, actor, model, stage, guard, observe):
                              re.search(r"\d+", m)[0])
                             for m in (re.sub(r"\s+", "", v.group().lower()) for v in NUMBERED_OBJECT.finditer(text))}
                 if object_keys(state["question"]) & object_keys(" ".join(unit["quote"] for unit in page_units)):
-                    return {"evidence": page_units, "budget_limited": limited}
-        return {"evidence": evidence, "budget_limited": found["budget_limited"]}
+                    return {"evidence": page_units, "budget_limited": limited, **meta}
+        return {"evidence": evidence, "budget_limited": found["budget_limited"], **meta}
 
     def read(state):
         stage("reading")

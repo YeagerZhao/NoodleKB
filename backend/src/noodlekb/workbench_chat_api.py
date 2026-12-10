@@ -32,6 +32,7 @@ class Submit(Contract):
     text: str = Field(min_length=1, max_length=512)
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
     allow_generation_cloud: bool = False
+    allow_query_cloud: bool = False
     browse_scope: Scope | None = None
     edit_target: Target | None = None
 
@@ -65,7 +66,7 @@ def _usage(value):
     return "unknown"
 
 
-def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None):
+def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None, allow_query_cloud=False):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -95,10 +96,14 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                 outcome = build_edit_graph(service, notes, actor, model, stage, guard, observe,
                                            question, scope, edit_target, turn_id)
             else:
-                outcome = build_graph(service, actor, model, stage, guard, observe).invoke(
+                final = build_graph(service, actor, model, stage, guard, observe,
+                                    allow_query_cloud=allow_query_cloud).invoke(
                     {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
                     config={"recursion_limit": 12},
-                )["outcome"]
+                )
+                outcome = final["outcome"]
+                if "retrieval" in final:
+                    outcome["retrieval"] = final["retrieval"]
         status = outcome["status"]
     except ExecutionEnded:
         return
@@ -152,6 +157,7 @@ def install_workbench_chat(app, require_actor, model):
                 raise KnowledgeError("OWNER_REQUIRED", "只有本人可提议编辑笔记。", 403)
             if body.browse_scope is not None or len(scope) != 1:
                 raise KnowledgeError("CHAT_EDIT_SOURCE", "编辑时请选择该笔记的同版原文。", 422)
+        allow_query_cloud = actor.is_owner and body.allow_query_cloud and body.edit_target is None
         selector = None
         if body.browse_scope is not None:
             if scope or body.browse_scope.kind == "source" or (
@@ -163,13 +169,13 @@ def install_workbench_chat(app, require_actor, model):
         browse_key = None if selector is None else {"browse": body.browse_scope.kind,
                                                     "folder": selector.folder_retrieval}
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
-            body.allow_generation_cloud, browse_scope=browse_key,
+            body.allow_generation_cloud, browse_scope=browse_key, allow_query_cloud=allow_query_cloud,
             resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector),
             edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
                                 body.text, selected_model, body.thread_id is not None, selector is not None,
-                                app.state.notes, body.edit_target)
+                                app.state.notes, body.edit_target, allow_query_cloud)
         return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/turns/{turn_id}/edit-decision")

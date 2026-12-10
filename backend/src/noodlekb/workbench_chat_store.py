@@ -99,10 +99,16 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, allow_query_cloud=False):
         actor_id = owner(actor)
-        fingerprint = sha256(json.dumps([thread_id, question, scope if browse_scope is None else browse_scope] + ([True] if allow_generation_cloud else []) + ([{"edit": edit_target}] if edit_target else []), ensure_ascii=False,
-                                        separators=(",", ":")).encode()).hexdigest()
+        identity = [thread_id, question, scope if browse_scope is None else browse_scope]
+        if allow_generation_cloud:
+            identity.append(True)
+        if edit_target:
+            identity.append({"edit": edit_target})
+        if allow_query_cloud:
+            identity.append({"query_cloud": True})
+        fingerprint = sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.
             # A hash collision can only delay unrelated submissions, never merge them.
