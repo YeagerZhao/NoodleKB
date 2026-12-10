@@ -3,6 +3,11 @@
 .account button,.rail-label { display:inline-flex;align-items:center;gap:.45rem }
 .workbench-app.with-discovery { display:grid;grid-template-columns:minmax(0,1fr) minmax(22.25rem,29vw);align-items:start }
 
+.home-search { margin-block: .75rem; min-height: 19rem; }
+.home-search .discover { min-height: 19rem; max-height: 32rem; }
+.agent-matches { padding-inline-start: 1.15rem; }
+.agent-matches li + li { margin-block-start: .5rem; }
+
 .discover {
   min-width:0; height:100dvh; position:sticky; top:0;
   display:grid; grid-template-rows:auto minmax(4rem,1fr) auto; overflow:hidden;

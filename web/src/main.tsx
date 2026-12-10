@@ -10,6 +10,7 @@ import type { NoteDigest } from './api'
 import { FolderRail, LibraryRows } from './LibraryHome'
 import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
+import { AgentChat } from './AgentChat'
 import { clearChatTracking } from './workbenchChatTransport'
 import type { Evidence, Locator } from './discoveryTransport'
 import { Icon } from './ui'
@@ -53,6 +54,7 @@ function Login({ onLogin }: { onLogin(session: Session): void }) {
 }
 
 function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
+  const [homeSearch,setHomeSearch]=useState(false)
   const [files, setFiles] = useState<SourceFile[]>([])
   const [folder, setFolder] = useState('')
   const [recursive,setRecursive] = useState(false)
@@ -151,6 +153,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     setOpened(item.note_id && item.note_revision_id ? {note:{note_id:item.note_id,
       revision_id:item.note_revision_id,title:item.title || ''},source:fixed}:undefined)
     setReference({source:fixed,locator:item.locator,serial:++jumpSequence.current})
+    setHomeSearch(false)
     setDiscovery(false)
   }
   async function signOut() {
@@ -171,7 +174,9 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     <header className="top">
       <div className="wordmark"><span aria-hidden="true" className="mark"><Icon name="book" /></span>NoodleKB</div>
       <div className="account"><button type="button" aria-expanded={discovery} aria-controls="workbench-discovery"
-        onClick={toggleDiscovery}><Icon name="search" />检索与问答</button><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
+        onClick={toggleDiscovery}><Icon name="book" />资料助手</button>
+        <button type="button" aria-expanded={homeSearch} onClick={()=>setHomeSearch(value=>!value)}>
+          <Icon name="search" />搜索资料</button><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
         onChange={async event => {
           const input = event.currentTarget, file = input.files?.[0]
           input.value = ''
@@ -204,6 +209,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         </select></label>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {homeSearch && <section className="home-search"><Discovery hidden={false} owner={owner}
+        close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>}
       <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
         showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest(n=>n+1)}}/>
@@ -227,8 +234,15 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   {openFailure && <p className="open-failure" role="alert">{openFailure}</p>}
   <div className="discovery-shell" hidden={!discovery}>
   <ResizeHandle label="调整右侧问答栏宽度" value={chatWidth} min={318} max={460} onChange={setChatWidth} reverse/>
-  <Discovery hidden={!discovery} owner={owner} close={()=>setDiscovery(false)}
-    source={reading || (!local ? selected : undefined)} fixed={reference?.source} folder={folder} open={openEvidence}/>
+  <aside className="discover" id="workbench-discovery" aria-label="资料助手">
+    <header className="discover-header">
+      <div className="discover-heading"><span className="discover-mark"><Icon name="book" size={19}/></span>
+        <div><h2>资料助手</h2><p>只使用你选定的资料</p></div></div>
+      <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" onClick={()=>setDiscovery(false)}><Icon name="close"/></button>
+    </header>
+    <AgentChat source={reading || (!local ? selected : undefined)} fixed={reference?.source}
+      folder={folder} owner={owner} open={openEvidence}/>
+  </aside>
   </div>
   </div>
 }

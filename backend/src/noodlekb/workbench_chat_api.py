@@ -13,7 +13,8 @@ from starlette.concurrency import run_in_threadpool
 from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
-from .workbench_chat_evidence import MAX_SOURCES
+from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
+from .workbench_discovery import Scope
 from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
 
@@ -30,6 +31,7 @@ class Submit(Contract):
     text: str = Field(min_length=1, max_length=512)
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
     allow_generation_cloud: bool = False
+    browse_scope: Scope | None = None
 
     @field_validator("thread_id")
     @classmethod
@@ -56,7 +58,7 @@ def _usage(value):
     return "unknown"
 
 
-def execute_turn(store, service, actor, handle, execution_id, question, scope, model, followup):
+def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -79,10 +81,11 @@ def execute_turn(store, service, actor, handle, execution_id, question, scope, m
 
     try:
         guard()
+        scope = store.execution_scope(actor, turn_id)
         history = store.model_history(actor, handle["thread_id"], turn_id, scope)
         with tracing_context(enabled=False):
             outcome = build_graph(service, actor, model, stage, guard, observe).invoke(
-                {"question": question, "scope": scope, "history": history, "followup": followup},
+                {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
                 config={"recursion_limit": 12},
             )["outcome"]
         status = outcome["status"]
@@ -133,11 +136,22 @@ def install_workbench_chat(app, require_actor, model):
         if selected_model is None and actor.is_owner and body.allow_generation_cloud:
             if service.allow_generation_cloud and service.answer_client is not None:
                 selected_model = AnswerClientModel(service.answer_client)
+        selector = None
+        if body.browse_scope is not None:
+            if scope or body.browse_scope.kind == "source" or (
+                actor.fixed_retrieval is not None or actor.folder_retrieval is not None
+                or actor.selected_retrieval is not None
+            ):
+                raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "请选择固定资料或目录范围，不要混选。", 422)
+            selector = body.browse_scope.checked_actor(actor)
+        browse_key = None if selector is None else {"browse": body.browse_scope.kind,
+                                                    "folder": selector.folder_retrieval}
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
-                                            body.allow_generation_cloud)
+            body.allow_generation_cloud, browse_scope=browse_key,
+            resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector))
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
-                                body.text, scope, selected_model, body.thread_id is not None)
+                                body.text, selected_model, body.thread_id is not None, selector is not None)
         return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.get("/threads/{thread_id}")

@@ -268,3 +268,60 @@ def test_budget_drop_not_reported_as_retrieval_miss_and_partial_keeps_valid_para
         handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("budget", [a])).json()
         result = public(client, handle)["result"]
         assert result["status"] == "insufficient" and result["reason"] == "evidence_budget"
+
+def test_folder_lookup_has_no_model_and_retry_replays_snapshot(database, roots):
+    from test_note_api import create_note, note_body
+
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        service = client.app.state.service
+        docs = {}
+        for folder, value in (("A", "inside"), ("A-extra", "outside"), ("B", "other")):
+            target = roots[0] / folder
+            target.mkdir()
+            (target / "source.md").write_text(f"# Orchid\n\nOrchid {value}.\n", encoding="utf-8")
+            docs[folder] = service.sync_markdown(f"{folder}/source.md")
+            create_note(client, note_body(docs[folder], key="orchid-"+folder, path=f"notes/{folder}/orchid.md") | {"title": f"Orchid {value}"})
+        service.index_documents()
+        req = body("locate", question="找 Orchid 的笔记") | {
+            "browse_scope": {"kind": "folder", "folder": "A"},
+        }
+        response = client.post(BASE + "/turns", headers=OWNER, json=req)
+        assert response.status_code == 202, response.text
+        first = response.json()
+        result = public(client, first)
+        assert result["status"] == "found", result
+        assert [x["file_id"] for x in result["result"]["matches"]] == [docs["A"]["file_id"]]
+        assert not model.calls
+        (roots[0] / "A/new.md").write_text("# Orchid\n\nLater.\n", encoding="utf-8")
+        service.sync_markdown("A/new.md")
+        service.index_documents()
+        retry = client.post(BASE + "/turns", headers=OWNER, json=req)
+        assert retry.json() == result
+        changed = req | {"browse_scope": {"kind": "folder", "folder": "B"}}
+        assert client.post(BASE + "/turns", headers=OWNER, json=changed).status_code == 409
+        follow = body("explain", question="找 Orchid 并解释", thread=first["thread_id"]) | {
+            "browse_scope": req["browse_scope"],
+        }
+        asked = client.post(BASE + "/turns", headers=OWNER, json=follow)
+        assert asked.status_code == 202, asked.text
+        assert public(client, asked.json())["status"] == "answered"
+        assert "outside" not in str(model.calls) and "other" not in str(model.calls)
+
+
+def test_folder_lookup_never_admits_ungranted_cards(database, roots):
+    model = FakeModel()
+    with client_for(database, roots, model) as client:
+        a, b = library(client, roots)
+        actor = create_client(client, "lookup-reader")
+        grant(client, "lookup-reader", a)
+        req = body("locate", question="找 Orchid") | {"browse_scope": {"kind": "all"}}
+        response = client.post(BASE + "/turns", headers=actor, json=req)
+        assert response.status_code == 202, response.text
+        result = public(client, response.json(), actor)
+        assert result["status"] == "found"
+        assert {item["file_id"] for item in result["result"]["matches"]} == {a["file_id"]}
+        assert not model.calls
+        grant(client, "lookup-reader", a, allowed=False)
+        result = public(client, response.json(), actor)
+        assert result["status"] == "forbidden" and result["result"] is None

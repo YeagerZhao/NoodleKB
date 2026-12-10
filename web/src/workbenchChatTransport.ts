@@ -9,12 +9,14 @@ type Tracking = { thread?: string; pending?: string }
 export type ChatInput = {
   thread_id: string | null; client_turn_id: string; text: string
   selected_sources: FixedSource[]; allow_generation_cloud: boolean
+  browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
 }
 export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
   result: null | {
+    matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
     evidence?: ChatEvidence[]; page_only?: boolean; physical_page?: number; source?: FixedSource
     timing?: {total_seconds: number; stages: {stage:string; seconds:number}[]}

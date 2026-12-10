@@ -2,10 +2,19 @@
 
 from dataclasses import replace
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .access import require_read
+from .models import ParsedView, SourceFile
+from .retrieval import _scope_conditions
+from .workbench_discovery import _note_titles
+
 from .context_service import assemble_context, context_counter
 from .errors import KnowledgeError
 
 MAX_SOURCES = 20
+MAX_SCOPE_SNAPSHOT = 200
 SOURCE_KEYS = ("file_id", "revision_id", "view_id")
 DEFAULT_EVIDENCE_BUDGET = 12_000
 
@@ -17,7 +26,7 @@ def _selection(actor, selected_sources):
             or actor.selected_retrieval is not None):
         raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "需要未经检索范围转换的登录身份。", 422)
     if (not isinstance(selected_sources, (list, tuple))
-            or not 1 <= len(selected_sources) <= MAX_SOURCES):
+            or not 1 <= len(selected_sources) <= MAX_SCOPE_SNAPSHOT):
         raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "请选择 1 至 20 份固定版本资料。", 422)
     for source in selected_sources:
         if (not isinstance(source, tuple) or len(source) != len(SOURCE_KEYS)
@@ -25,6 +34,41 @@ def _selection(actor, selected_sources):
                        for value in source)):
             raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "资料必须指定文件、版本和解析视图。", 422)
     return tuple(sorted(set(selected_sources)))
+
+
+def snapshot_scope(service, actor, selection):
+    """Resolve a folder or explicit library selection to fixed, readable views."""
+    with Session(service.engine) as session:
+        rows = session.execute(select(SourceFile.file_id, SourceFile.observed_revision_id,
+                                      SourceFile.indexed_view_id).join(
+            ParsedView, ParsedView.view_id == SourceFile.indexed_view_id,
+        ).where(*_scope_conditions(selection), SourceFile.withdrawn_at.is_(None),
+                SourceFile.observation_error.is_(None), SourceFile.status.in_(("PARSED", "READY")),
+                ParsedView.revision_id == SourceFile.observed_revision_id,
+                ParsedView.status == "PARSED",
+                SourceFile.indexed_profile_hash == service.index_profile.hash)
+            .order_by(SourceFile.file_id))
+        result = []
+        for row in rows:
+            ref = tuple(row)
+            try:
+                require_read(session, actor, *ref)
+            except KnowledgeError:
+                continue
+            result.append(ref)
+            if len(result) > MAX_SCOPE_SNAPSHOT:
+                raise KnowledgeError("CHAT_SCOPE_TOO_LARGE", "可检索资料超过 200 份，请选更小的文件夹。", 422)
+        return tuple(result)
+
+
+def lookup_in_scope(service, actor, selected_sources, query, target):
+    scoped = replace(actor, selected_retrieval=_selection(actor, selected_sources))
+    if target == "notes":
+        return _note_titles(service, scoped, query)
+    found = service.search(query, top_k=5, actor=scoped, mode="lexical",
+                           allow_cloud=False, allow_rerank_cloud=False)
+    keys = (*SOURCE_KEYS, "title", "relative_path", "kind", "text", "locator")
+    return [{key: hit[key] for key in keys} for hit in found["matches"]]
 
 
 def search_in_scope(service, actor, selected_sources, query, *, top_k=5,

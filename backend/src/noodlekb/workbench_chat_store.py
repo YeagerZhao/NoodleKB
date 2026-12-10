@@ -47,7 +47,7 @@ class ExecutionEnded(Exception):
 LEASE_SECONDS = 120
 ACTIVE = "running"
 TERMINAL = {
-    "answered", "partial", "insufficient", "needs_clarification", "unsupported",
+    "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
     "forbidden", "failed", "interrupted",
 }
 
@@ -99,9 +99,9 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None):
         actor_id = owner(actor)
-        fingerprint = sha256(json.dumps([thread_id, question, scope] + ([True] if allow_generation_cloud else []), ensure_ascii=False,
+        fingerprint = sha256(json.dumps([thread_id, question, scope if browse_scope is None else browse_scope] + ([True] if allow_generation_cloud else []), ensure_ascii=False,
                                         separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.
@@ -115,6 +115,8 @@ class ChatStore:
                 if prior["fingerprint"] != fingerprint:
                     raise KnowledgeError("CHAT_RETRY_CONFLICT", "此重试编号已用于不同的问题或范围。", 409)
                 return project(session, actor, prior), None
+            if resolve_scope is not None:
+                scope = resolve_scope()
             if scope:
                 authorized(session, actor, scope)
             if thread_id:
@@ -159,6 +161,13 @@ class ChatStore:
             if row is None:
                 raise missing()
             return project(session, actor, row)
+
+    def execution_scope(self, actor, turn_id):
+        with Session(self.engine) as session:
+            row = _one(session, (turns.c.turn_id == turn_id) & (turns.c.owner_id == owner(actor)))
+            if row is None:
+                raise missing()
+            return tuple(map(tuple, row["scope"]))
 
     def model_history(self, actor, thread_id, turn_id, scope):
         allowed = set(scope)

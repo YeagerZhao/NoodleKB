@@ -20,13 +20,18 @@ you can also bind the active note heading to the current source position
 for the current reading session. An ambiguous reverse mapping is skipped.
 There is no generated-note submission or chat UI in C1.
 
-D1c adds an opt-in **多轮问答** mode for the owner in the same side panel.
-Select exact source revisions with **加入当前资料**. The browser can recover
-the same turn after a reload without sending the question again. Re-select
-sources for the next turn and explicitly allow sending evidence to use the
-backend's configured answer provider; both server and turn must allow cloud
-generation. Opening a selected PDF page can run without the model.
-The existing modes remain available; this change doesn't switch the default.
+The right-hand **资料助手** panel has one input for lookup, reading, and grounded
+follow-up questions. Add an exact revision with **加入当前资料**, or explicitly
+choose the current folder or library. Folder and library requests freeze up
+to 200 currently indexed, readable source revisions per turn. Select a
+smaller folder if the scope exceeds that cap. Local lookup and opening an
+explicit PDF page do not require an answer model. The home search is separate.
+
+The browser can recover the same turn after reload without resending the
+question. Re-select scope before the next turn. Cloud answering requires an
+owner session, backend configuration and explicit permission for that turn.
+The legacy workbench answer HTTP handler remains for compatibility; no UI
+calls it.
 
 The server session expires after eight hours or on process restart. Browser
 credentials are not persisted by the frontend. Only explicitly listed
