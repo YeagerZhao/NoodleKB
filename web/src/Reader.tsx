@@ -10,9 +10,10 @@ import { sameSource, uniqueBack } from './readerModel'
 import type { Mapping, Link, FixedSource } from './readerModel'
 
 type Heading = {id:string; line?:number; refs: Link[]}
-export function Reader({file, local, close, preferred, owner, fixed, locator, onEditing, onOpenDiscovery}: {
+export function Reader({file, local, close, preferred, owner, fixed, locator, onEditing, onOpenDiscovery, onProposeEdit}: {
   file?: SourceFile; local?: {name:string; markdown:string}; close(): void; owner?:boolean;
-  preferred?:{source:FixedSource; note:NoteDigest}; fixed?:FixedSource; locator?:Locator; onEditing?(edit:boolean):void; onOpenDiscovery?():void
+  preferred?:{source:FixedSource; note:NoteDigest}; fixed?:FixedSource; locator?:Locator; onEditing?(edit:boolean):void; onOpenDiscovery?():void;
+  onProposeEdit?(note:NoteDigest, source:FixedSource):void
 }) {
   const [source,setSource] = useState<FixedRead>()
   const [notes,setNotes] = useState<NoteDigest[]>([])
@@ -214,6 +215,8 @@ export function Reader({file, local, close, preferred, owner, fixed, locator, on
       {owner && canEdit===false && <span>当前环境仅支持阅读已保存笔记，不能覆盖编辑。</span>}
       {canEdit && notes.some(n=>n.note_id===note.note_id && n.revision_id===note.revision_id) &&
         edit===undefined && <button onClick={()=>{setHistoryOpen(false);setOptionsOpen(false);setEdit(note.markdown)}}>编辑 Markdown</button>}
+      {canEdit && source && onProposeEdit && edit===undefined && notes.some(n=>n.note_id===note.note_id && n.revision_id===note.revision_id) &&
+        <button onClick={()=>{setOptionsOpen(false);onProposeEdit(note, source)}}>让资料助手提议修改</button>}
       {historyOpen && <>
         <label>查看版本 <select value={note.revision_id} onChange={e=>setRevision(e.target.value)}>
           {!history.some(r=>r.revision_id===note.revision_id) && <option value={note.revision_id}>第 {note.version} 版</option>}

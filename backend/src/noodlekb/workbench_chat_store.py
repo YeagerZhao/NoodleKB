@@ -48,7 +48,7 @@ LEASE_SECONDS = 120
 ACTIVE = "running"
 TERMINAL = {
     "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
-    "forbidden", "failed", "interrupted",
+    "forbidden", "failed", "interrupted", "edit_preview",
 }
 
 
@@ -99,9 +99,9 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None):
         actor_id = owner(actor)
-        fingerprint = sha256(json.dumps([thread_id, question, scope if browse_scope is None else browse_scope] + ([True] if allow_generation_cloud else []), ensure_ascii=False,
+        fingerprint = sha256(json.dumps([thread_id, question, scope if browse_scope is None else browse_scope] + ([True] if allow_generation_cloud else []) + ([{"edit": edit_target}] if edit_target else []), ensure_ascii=False,
                                         separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.

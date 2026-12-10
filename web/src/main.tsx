@@ -69,6 +69,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [opened,setOpened] = useState<{note:NoteDigest; source:FixedSource}>()
   const [reference,setReference] = useState<{source:FixedSource; locator?:Locator; serial:number}>()
   const [discovery,setDiscovery] = useState(false)
+  const [editTarget,setEditTarget] = useState<{note:NoteDigest;source:FixedSource}>()
   const [openFailure,setOpenFailure] = useState('')
   const [editing,setEditing] = useState(false)
   const jumpSequence=useRef(0)
@@ -168,7 +169,9 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   <div className="workbench-canvas">
   {(reading || local) && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
     key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '') + (reference?.serial || '')} file={reading} local={local}
-    owner={owner} onOpenDiscovery={toggleDiscovery} preferred={opened} fixed={reference?.source} locator={reference?.locator} onEditing={setEditing}
+    owner={owner} onOpenDiscovery={toggleDiscovery}
+    onProposeEdit={(note,source)=>{setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
+      source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}});setDiscovery(true)}} preferred={opened} fixed={reference?.source} locator={reference?.locator} onEditing={setEditing}
     close={() => {setReading(undefined);setLocal(undefined);setOpened(undefined);setReference(undefined)}} /></Suspense>}
   {!(reading || local) && <div className="desk">
     <header className="top">
@@ -241,7 +244,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" onClick={()=>setDiscovery(false)}><Icon name="close"/></button>
     </header>
     <AgentChat source={reading || (!local ? selected : undefined)} fixed={reference?.source}
-      folder={folder} owner={owner} open={openEvidence}/>
+      folder={folder} owner={owner} open={openEvidence} editTarget={editTarget} clearEdit={()=>setEditTarget(undefined)} editing={editing}/>
   </aside>
   </div>
   </div>

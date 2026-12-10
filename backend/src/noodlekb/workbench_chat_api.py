@@ -2,7 +2,7 @@
 import asyncio
 import json
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
+from .workbench_chat_edit import Target, build_edit_graph, decide_proposal
 from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
 from .workbench_discovery import Scope
 from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
@@ -32,6 +33,7 @@ class Submit(Contract):
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
     allow_generation_cloud: bool = False
     browse_scope: Scope | None = None
+    edit_target: Target | None = None
 
     @field_validator("thread_id")
     @classmethod
@@ -47,6 +49,11 @@ class Submit(Contract):
         return value
 
 
+class EditDecision(Contract):
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    decision: Literal["confirm", "reject"]
+
+
 def _usage(value):
     if isinstance(value, dict):
         out = {}
@@ -58,7 +65,7 @@ def _usage(value):
     return "unknown"
 
 
-def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False):
+def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -82,12 +89,16 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     try:
         guard()
         scope = store.execution_scope(actor, turn_id)
-        history = store.model_history(actor, handle["thread_id"], turn_id, scope)
+        history = store.model_history(actor, handle["thread_id"], turn_id, scope) if edit_target is None else []
         with tracing_context(enabled=False):
-            outcome = build_graph(service, actor, model, stage, guard, observe).invoke(
-                {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
-                config={"recursion_limit": 12},
-            )["outcome"]
+            if edit_target is not None:
+                outcome = build_edit_graph(service, notes, actor, model, stage, guard, observe,
+                                           question, scope, edit_target, turn_id)
+            else:
+                outcome = build_graph(service, actor, model, stage, guard, observe).invoke(
+                    {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
+                    config={"recursion_limit": 12},
+                )["outcome"]
         status = outcome["status"]
     except ExecutionEnded:
         return
@@ -136,6 +147,11 @@ def install_workbench_chat(app, require_actor, model):
         if selected_model is None and actor.is_owner and body.allow_generation_cloud:
             if service.allow_generation_cloud and service.answer_client is not None:
                 selected_model = AnswerClientModel(service.answer_client)
+        if body.edit_target is not None:
+            if not actor.is_owner:
+                raise KnowledgeError("OWNER_REQUIRED", "只有本人可提议编辑笔记。", 403)
+            if body.browse_scope is not None or len(scope) != 1:
+                raise KnowledgeError("CHAT_EDIT_SOURCE", "编辑时请选择该笔记的同版原文。", 422)
         selector = None
         if body.browse_scope is not None:
             if scope or body.browse_scope.kind == "source" or (
@@ -148,11 +164,18 @@ def install_workbench_chat(app, require_actor, model):
                                                     "folder": selector.folder_retrieval}
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
             body.allow_generation_cloud, browse_scope=browse_key,
-            resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector))
+            resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector),
+            edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
-                                body.text, selected_model, body.thread_id is not None, selector is not None)
+                                body.text, selected_model, body.thread_id is not None, selector is not None,
+                                app.state.notes, body.edit_target)
         return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
+
+    @router.post("/turns/{turn_id}/edit-decision")
+    def edit_decision(turn_id: UUID, body: EditDecision, actor: Annotated[Actor, Depends(require_actor)]):
+        result = decide_proposal(db(), app.state.notes, actor, str(turn_id), body.digest, body.decision)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.get("/threads/{thread_id}")
     def history(thread_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):

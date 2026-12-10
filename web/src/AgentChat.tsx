@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from './api'
-import type { SourceFile } from './api'
-import { asEvidence, chatTracking, clearChatTracking, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
+import type { NoteDigest, SourceFile } from './api'
+import { asEvidence, chatTracking, clearChatTracking, decideEdit, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
 import type { ChatInput, ChatTurn } from './workbenchChatTransport'
 import type { FixedSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
 import { Status } from './ui'
 
 const stages: Record<string,string> = {accepted:'已提交',resolving:'正在理解问题',searching:'正在检索选定资料',
-  reading:'正在回读固定原页',answering:'正在根据证据回答'}
+  reading:'正在回读固定原页',answering:'正在根据证据回答',planning_edit:'正在选择修改步骤',
+  reading_section:'正在读取目标小节',preparing_edit:'正在生成改动预览'}
 const states: Record<string,string> = {partial:'部分有据，尚未核对完整',insufficient:'选定资料没有足够证据',
   needs_clarification:'请明确资料、问题或页码',unsupported:'本轮只支持检索、阅读和问答',
   no_matches:'没有找到匹配的资料或笔记。',
   forbidden:'这轮所用的资料已不可访问',interrupted:'本轮执行已中断，可发起新一轮',failed:'本轮未能完成'}
-const issues: Record<string,string> = {scope_empty:'这个范围没有可检索的资料。',
+const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改的单节或缺少有效证据，请说得更具体。',
+  CHAT_EDIT_SECTION:'请指定一个不含子节、图片或复杂块的正文小节。',
+  CHAT_EDIT_NO_CHANGE:'没有需要保存的改动。', CHAT_EDIT_BUDGET:'本轮已达到工具调用上限，没有修改笔记。',
+  CHAT_EDIT_REPEAT:'工具动作重复，本轮已停止，没有修改笔记。',
+  CHAT_EDIT_SOURCE:'请选择这份笔记对应的同版原文。',CHAT_EDIT_PATCH:'补丁未通过小节或引用校验，没有修改笔记。',
+  NOTE_VERSION_CONFLICT:'笔记版本已变，请重新打开后再生成预览。',scope_empty:'这个范围没有可检索的资料。',
   WORKBENCH_SCOPE_CHANGED:'范围或索引已变化，请重新选择后重试。',
   WORKBENCH_INDEX_NOT_READY:'选定的资料还没完成索引。',CHAT_MODEL_UNAVAILABLE:'问答模型未启用或未获得外发许可。',
   CHAT_MODEL_FAILED:'模型服务未完成请求，请稍后重试。',CHAT_MODEL_CONTRACT:'无法验证模型返回的格式。',
@@ -22,9 +28,10 @@ const issues: Record<string,string> = {scope_empty:'这个范围没有可检索�
 type Selected = { ref: FixedSource; label: string }
 const errorText = (error:unknown) => error instanceof ApiError ? error.message : '连接中断。恢复只找回本轮，不会自动重新发送。'
 
-function Reply({turn,open}:{turn:ChatTurn;open(e:Evidence):void}) {
+function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;decide(action:'confirm'|'reject'):void;blocked:boolean}) {
   const value = turn.result
   const evidence = value?.evidence || []
+  const proposal = value?.proposal
   const location = (e:Evidence) => e.locator?.page ? '第 '+e.locator.page+' 页' : e.locator?.line_start ?
     '第 '+e.locator.line_start+' 行' : '打开原文'
   return <article className="discover-result" aria-label="一轮资料对话">
@@ -42,6 +49,24 @@ function Reply({turn,open}:{turn:ChatTurn;open(e:Evidence):void}) {
           {item.text && <p>{item.text}</p>}
         </li>)}
       </ul>}
+      {proposal && <section aria-label="小节修改预览" className="answer-sources">
+        <strong>{proposal.title} · {proposal.heading}</strong>
+        <p role="status">{proposal.state==='saved' ? '已保存第 '+proposal.receipt?.version+' 版' :
+          proposal.state==='rejected' ? '已拒绝，未改原稿' : '待确认，尚未保存'}</p>
+        {proposal.state==='pending' && <>
+          <p>原小节</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{proposal.before}</pre>
+          <p>建议替换为</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{proposal.after}</pre>
+          <div className="scope-actions">
+            <button type="button" disabled={blocked} onClick={()=>decide('confirm')}>确认保存这一节</button>
+            <button type="button" disabled={blocked} onClick={()=>decide('reject')}>不采纳</button>
+          </div>
+        </>}
+        {proposal.receipt && evidence[0] && <button type="button" className="evidence-link" onClick={()=>{
+          const ref=evidence[0]
+          open({file_id:ref.file_id,revision_id:ref.revision_id,view_id:ref.view_id,title:proposal.title,
+            note_id:proposal.receipt!.note_id,note_revision_id:proposal.receipt!.revision_id})
+        }}>打开已保存笔记</button>}
+      </section>}
       {value?.paragraphs?.map((item,i)=><p key={i}>{item.text}{item.evidence_ids.map(id=>{
         const found = evidence.find(e=>e.evidence_id===id)
         if (!found) return null
@@ -62,12 +87,17 @@ function Reply({turn,open}:{turn:ChatTurn;open(e:Evidence):void}) {
   </article>
 }
 
-export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void}) {
+export function AgentChat({source, fixed, folder, owner, open, editTarget, clearEdit, editing}:{
+  source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void;
+  editTarget?:{note:NoteDigest;source:FixedSource};clearEdit():void;editing:boolean
+}) {
   const [turns,setTurns]=useState<ChatTurn[]>([])
   const [scope,setScope]=useState<Selected[]>([])
   const [browse,setBrowse]=useState<ChatInput['browse_scope']>()
   const [query,setQuery]=useState('')
   const [cloud,setCloud]=useState(false)
+  const [editCloud,setEditCloud]=useState(false)
+  useEffect(()=>{setEditCloud(false)},[editTarget])
   const [busy,setBusy]=useState(false)
   const [selecting,setSelecting]=useState(false)
   const [error,setError]=useState('')
@@ -147,7 +177,7 @@ export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFi
     } catch (failure) { if (!controller.signal.aborted) setError(errorText(failure)) }
     finally {if(selectOp.current===controller){selectOp.current=null;setSelecting(false)}}
   }
-  const disabled=busy || selecting || (!scope.length && !browse) || !query.trim() || Boolean(tracking.current.pending)
+  const disabled=busy || selecting || (editTarget ? editing || !editCloud : !scope.length && !browse) || !query.trim() || Boolean(tracking.current.pending)
   async function send(input:ChatInput) {
     await operate(async signal=>{
       retry.current=input
@@ -160,13 +190,14 @@ export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFi
       })
       signal.throwIfAborted()
       retry.current=null;save(turn.thread_id);show(turn)
+      if (input.edit_target) clearEdit()
       setQuery(value=>value.trim()===input.text?'':value)
       await watchChat(turn,signal,show)
     })
   }
   function newThread() {
     if (busy) return
-    clearChatTracking();save();retry.current=null;setError('');setTurns([])
+    clearChatTracking();save();retry.current=null;setError('');setTurns([]);clearEdit()
   }
 
   return <>
@@ -175,16 +206,24 @@ export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFi
         onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48}}>
         {!turns.length && <div className="discover-empty"><h3>查找或提问</h3>
           <p>先选资料范围。查找会列出命中，问答会附上出处。</p></div>}
-        {turns.map(turn=><Reply key={turn.turn_id} turn={turn} open={open}/>)}
+        {turns.map(turn=><Reply key={turn.turn_id} turn={turn} open={open} blocked={busy || editing || !owner}
+          decide={decision=>void operate(async signal=>{
+            const proposal=turn.result?.proposal
+            if (proposal) show(await decideEdit(turn.turn_id,proposal.digest,decision,signal))
+          })}/>)}
       </div>
     </div>
     <form className="discover-form" ref={form} onSubmit={event=>{
       event.preventDefault(); if(disabled)return
       pinned.current=true
       void send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
-        text:query.trim(),selected_sources:scope.map(item=>item.ref),browse_scope:browse,allow_generation_cloud:owner && cloud})
+        text:query.trim(),selected_sources:editTarget ? [editTarget.source] : scope.map(item=>item.ref),
+        browse_scope:editTarget ? undefined : browse,allow_generation_cloud:owner && (editTarget ? editCloud : cloud),
+        edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
     }}>
-      <fieldset className="scope-picker"><legend>本轮资料</legend>
+      {editTarget && <p className="discover-hint">本轮拟修改：{editTarget.note.title}。只使用同版原文，保存前会让你看差异。
+        {' '}<button type="button" disabled={busy} onClick={clearEdit}>取消修改任务</button></p>}
+      {!editTarget && <fieldset className="scope-picker"><legend>本轮资料</legend>
         <div className="scope-actions"><button type="button" disabled={!source?.observed_revision_id||selecting||busy||scope.length>=20}
           onClick={()=>void addCurrent()}>{selecting?'正在核对版本…':'加入当前资料'}</button>
           {folder && <button type="button" disabled={busy || selecting}
@@ -197,7 +236,7 @@ export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFi
         {!!scope.length && <ul className="agent-scope-list">{scope.map(item=><li key={item.ref.file_id}>
           <span title={item.label}>{item.label}</span><button type="button" aria-label={'移除 '+item.label} disabled={busy}
             onClick={()=>setScope(items=>items.filter(other=>other!==item))}>移除</button></li>)}</ul>}
-      </fieldset>
+      </fieldset>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="discover-composer">
         <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
@@ -206,15 +245,15 @@ export function AgentChat({source, fixed, folder, owner, open}:{source?:SourceFi
               event.preventDefault();if(!disabled)form.current?.requestSubmit()
             }
           }}/>
-        <div className="discover-submit">{owner && <label className="discover-consent"><input type="checkbox" checked={cloud}
-          onChange={event=>setCloud(event.target.checked)}/>允许将问题、相关历史和必要证据发送给问答模型</label>}
+        <div className="discover-submit">{owner && <label className="discover-consent"><input type="checkbox" checked={editTarget ? editCloud : cloud}
+          onChange={event=>(editTarget ? setEditCloud : setCloud)(event.target.checked)}/>{editTarget ? '允许发送问题、目标小节与必要证据给模型' : '允许将问题、相关历史和必要证据发送给问答模型'}</label>}
           <button type="submit" className="primary" disabled={disabled}>发送</button>
         </div>
       </div>
       <div className="scope-actions">
         {busy ? <button type="button" onClick={()=>op.current?.abort()}>停止等待</button> :
           canReconnect && <button type="button" onClick={()=>void operate(restore)}>重新连接</button>}
-        {!busy && error && retry.current && (!retry.current.allow_generation_cloud || cloud) && <button type="button" onClick={()=>{
+        {!busy && error && retry.current && (!retry.current.allow_generation_cloud || (retry.current.edit_target ? editCloud : cloud)) && <button type="button" onClick={()=>{
           if(retry.current)void send(retry.current)
         }}>按原请求找回或重试</button>}
       </div>

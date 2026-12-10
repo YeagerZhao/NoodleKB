@@ -82,7 +82,11 @@ class AnswerClientModel:
         self.client = client
 
     def invoke(self, task, data, *, guard):
-        prompt = ROUTE_PROMPT if task == "route" else ANSWER_PROMPT
+        if task == "edit_step":
+            from .workbench_chat_edit import PROMPT
+            prompt = PROMPT
+        else:
+            prompt = ROUTE_PROMPT if task == "route" else ANSWER_PROMPT
         content = json.dumps(data, ensure_ascii=False)
         # A byte ceiling is conservative; never present it as provider token usage.
         limit = self.client.config.input_token_limit

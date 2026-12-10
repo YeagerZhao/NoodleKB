@@ -9,13 +9,17 @@ type Tracking = { thread?: string; pending?: string }
 export type ChatInput = {
   thread_id: string | null; client_turn_id: string; text: string
   selected_sources: FixedSource[]; allow_generation_cloud: boolean
+  edit_target?: {note_id:string; revision_id:string}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
 }
 export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
+export type EditProposal = {digest:string; title:string; heading:string; before:string; after:string;
+  expires_at:string; state:'pending'|'rejected'|'saved'; receipt?:{note_id:string;revision_id:string;version:number}}
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
   result: null | {
+    proposal?: EditProposal
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
     evidence?: ChatEvidence[]; page_only?: boolean; physical_page?: number; source?: FixedSource
@@ -40,6 +44,9 @@ export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...s
 const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})
 export const submitChat = (body: ChatInput, signal: AbortSignal) => request<ChatTurn>(base + '/turns',
   {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+export const decideEdit = (id:string, digest:string, decision:'confirm'|'reject', signal:AbortSignal) =>
+  request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/edit-decision',
+    {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({digest,decision})})
 export const getReceipt = (id: string, signal: AbortSignal) =>
   request<ChatTurn>(base + '/receipts/' + encodeURIComponent(id), opts(signal))
 export const getThread = (id: string, signal: AbortSignal) =>
@@ -61,7 +68,7 @@ function stageStream(id: string, after: number, signal: AbortSignal, update: (se
         const data = JSON.parse(event.data)
         if (data.turn_id === id && Number.isSafeInteger(data.sequence) && typeof data.stage === 'string') {
           update(data.sequence, data.stage)
-          if (!['accepted','resolving','searching','reading','answering'].includes(data.stage)) close()
+          if (!['accepted','resolving','searching','reading','answering','planning_edit','reading_section','preparing_edit'].includes(data.stage)) close()
         }
       } catch { /* status GET is authoritative */ }
     })
