@@ -99,6 +99,38 @@ def test_edit_denied_and_malformed_dont_write(database, roots):
         assert (roots[0] / original["relative_path"]).read_bytes() == NOTE.encode()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
+def test_edit_keeps_citations_from_distinct_searches(database, roots):
+    class Compare:
+        def invoke(self, task, data, *, guard):
+            guard()
+            observations = data["observations"]
+            if len(observations) < 2:
+                return {"action": "search_sources", "query": ("alpha", "beta")[len(observations)]}, {}
+            if len(observations) == 2:
+                return {"action": "read_note_section", "section": 3}, {}
+            refs = [obs["evidence"][0]["id"] for obs in observations[:2]]
+            return {"action": "propose_note_edit", "replacement": "Both results.",
+                    "evidence_ids": [refs[i] for i in self.selected]}, {}
+
+    model = Compare()
+    with client_for(database, roots, model) as client:
+        sections = ("# First\nalpha\n", "# Second\nbeta\n")
+        (roots[0] / "results.md").write_text("".join(sections), encoding="utf-8", newline="")
+        service = client.app.state.service
+        source = service.sync_markdown("results.md")
+        service.index_documents()
+        saved = create_note(client, note_body(source, scope={"line_start": 1, "line_end": 4}) | {"markdown": NOTE})
+        for index, selected in enumerate(((0,), (1,), (1, 0))):
+            model.selected = selected
+            turn = make_proposal(client, source, saved, f"compare-{index}")
+            assert turn["status"] == "edit_preview", turn
+            evidence = turn["result"]["evidence"]
+            assert [(e["quote"], e["locator"]["line_start"]) for e in evidence] == [
+                (sections[i], 1 + 2 * i) for i in selected]
+            assert turn["result"]["proposal"]["evidence_ids"] == [e["evidence_id"] for e in evidence]
+
+
 def test_prose_does_not_create_a_new_section():
     left, body_text, right, _ = section_parts(NOTE, 3)
     assert left + body_text + right == NOTE

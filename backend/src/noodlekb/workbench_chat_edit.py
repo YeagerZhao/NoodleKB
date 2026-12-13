@@ -178,6 +178,10 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
         if cmd.action == "search_sources":
             stage("searching")
             items = search_in_scope(service, actor, scope, cmd.query)["evidence"]
+            # Each search starts at E1. Scope its IDs to this action before
+            # exposing them to the model and merging them into the turn.
+            prefix = f"s{len(state['admitted']) + 1}-"
+            items = [item | {"evidence_id": prefix + item["evidence_id"]} for item in items]
         elif cmd.action == "read_source_page":
             stage("reading")
             page_scope = note["source_scope"]
