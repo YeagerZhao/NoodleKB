@@ -191,7 +191,7 @@ def test_missing_invalid_citations_and_model_errors_have_distinct_status(databas
         for label, request, mode, status, reason in (
             ("empty", body("empty"), "normal", "needs_clarification", "select_sources"),
             ("page", body("page", [a, b], "打开第8页"), "normal", "needs_clarification", "select_page_source"),
-            ("unsupported", body("unsupported", [a], "生成笔记"), "normal", "unsupported", "read_only"),
+            ("unsupported", body("unsupported", [a], "删除笔记"), "normal", "unsupported", "read_only"),
             ("missing", body("missing", [a], "不存在的xyz"), "normal", "insufficient", "no_evidence"),
             ("unknown", body("unknown", [a]), "unknown", "insufficient", "invalid_or_missing_citations"),
             ("malformed", body("malformed", [a]), "malformed", "failed", "CHAT_MODEL_CONTRACT"),

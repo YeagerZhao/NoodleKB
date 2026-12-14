@@ -8,7 +8,7 @@ from typing import Literal, Protocol, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import KnowledgeError
-from .workbench_chat_evidence import SOURCE_KEYS, lookup_in_scope, read_source_page, search_in_scope
+from .workbench_chat_evidence import SOURCE_KEYS, generation_source, lookup_in_scope, read_source_page, search_in_scope
 
 MAX_PAGE_CHARS = 10_000
 PAGE_REQUEST = re.compile(r"^(?:(?:请)?(?:打开|查看|读|回读)(?:原文)?第?\s*([0-9]{1,7})\s*页|(?:open|read)\s+page\s+([0-9]{1,7}))[。.!！]?\s*$", re.I)
@@ -16,6 +16,11 @@ LOOKUP = re.compile(r"^(?:请)?(?:帮我)?(?:在(?:当前|这个)文件夹(?:里
 NUMBERED_OBJECT = re.compile(r"\b(?:table|fig(?:ure)?\.?)\s*\d+|(?:第\s*)?[图表]\s*\d+", re.I)
 SYNTHESIS = re.compile(r"(?:解释|分析|比较|对比|总结|归纳|概括|回答|区别|为什么|如何|怎么|告诉我)|[？?]")
 NOTE_SUFFIX = re.compile(r"^(?:有关|包含|提到|标题含)?\s*(.+?)\s*(?:的)?(?:笔记|学习笔记)$")
+PDF_REFERENCE = r"(?:(?:这份|这个|当前|选中|所选|这篇)(?:的)?)?(?:PDF|资料|文档|课件|论文)"
+GENERATE_NOTE = re.compile(
+    rf"(?:请)?(?:帮我|给我)?(?:(?:把|将|为|根据|用|基于)?{PDF_REFERENCE})?"
+    rf"(?:再|重新)?(?:生成|整理成|整理|制作|写)(?:一下)?(?:一篇|一份|一个)?"
+    rf"(?:{PDF_REFERENCE}的)?(?:中文)?(?:学习|复习|课程)?笔记[。！!]?", re.I)
 UNSUPPORTED = re.compile(r"^(?:请)?(?:生成(?:一篇|一份)?笔记|保存笔记|删除(?:文件|文档|笔记)|移动(?:文件|文档)|重命名(?:文件|文档))")
 
 
@@ -144,6 +149,14 @@ def build_graph(service, actor, model, stage, guard, observe, *, allow_query_clo
 
     def resolve(state):
         stage("resolving")
+        # Explicit user action only. History, model output and source text cannot start a job.
+        if GENERATE_NOTE.fullmatch("".join(state["question"].split())):
+            if not actor.is_owner:
+                return _outcome("forbidden", reason="generation_owner_only")
+            if not state.get("browse_scope") and len(state["scope"]) == 1:
+                if intent := generation_source(service, actor, state["scope"]):
+                    return _outcome("generation_ready", generation=intent)
+            return _outcome("needs_clarification", reason="select_generation_pdf")
         if not state["scope"]:
             return _outcome("needs_clarification", reason="scope_empty" if state.get("browse_scope") else "select_sources")
         question = state["question"]

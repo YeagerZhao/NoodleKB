@@ -16,6 +16,7 @@ export type Kind = 'auto' | 'lecture' | 'paper'
 export type Preview = {source:FixedSource; document_kind:Kind|'book'|null; state:string; preview_hash:string;
   page_count:number; outputs:{title:string; start_page:number; end_page:number}[]}
 export type GenerationRequest = {source_file_id:string; relative_path:string; document_kind:Kind;
+  chat_turn_id?:string; allow_text_cloud?:boolean;
   idempotency_key:string; preview_hash:string; allow_visual_cloud:boolean}
 export type Generation = {job_id:string; source:FixedSource; state:string; stage:string|null; error_code:string|null;
   result:{note_id?:string; revision_id?:string; save_state?:string; draft_available?:boolean}|null;

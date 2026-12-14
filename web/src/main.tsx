@@ -1,6 +1,6 @@
 import { ResizeHandle } from './ResizeHandle'
 import type { CSSProperties } from 'react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError } from './api'
@@ -12,6 +12,7 @@ import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
 import { AgentChat } from './AgentChat'
 import { clearChatTracking } from './workbenchChatTransport'
+import type { GenerationIntent } from './workbenchChatTransport'
 import type { Evidence, Locator } from './discoveryTransport'
 import { Icon } from './ui'
 import './style.css'
@@ -63,7 +64,11 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [chatWidth,setChatWidth] = useState(378)
   const [sort,setSort]=useState<'name'|'recent'>('name')
   const [selectedId, setSelectedId] = useState('')
-  const [generationRequest, setGenerationRequest] = useState(0)
+  const [generationRequest, setGenerationRequest] = useState<{intent?:GenerationIntent}>()
+  const [receipts,setReceipts]=useState<Record<string,string>>({})
+  const onReceipt=useCallback((turn:string,id:string)=>{
+    setReceipts(prev=>prev[turn]===id ? prev : {...prev,[turn]:id})
+  },[])
   const [folderExpanded,setFolderExpanded] = useState<Set<string>>(() => new Set())
   const [reading,setReading] = useState<SourceFile>()
   const [opened,setOpened] = useState<{note:NoteDigest; source:FixedSource}>()
@@ -216,7 +221,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>}
       <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
-        showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest(n=>n+1)}}/>
+        showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest({})}}/>
       {!visible.length && !folders.length && !error && <p className="empty-state" role="status">{busy
         ? '正在读取资料…' : more ? '已加载资料中没有这一层的文件。' : '这里暂时没有可查看的资料。'}</p>}
       {(more || error) && <div className="paging">
@@ -225,8 +230,10 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       </div>}
     </main>
   </div>}
-  {owner && <div className="generation-dock" hidden={Boolean(reading || local)}>
-    <GenerateBar file={selected} requestSerial={generationRequest} openSaved={(source,label,note)=>{
+  {owner && <div className="generation-dock" hidden={Boolean((reading || local) && (!generationRequest?.intent || editing))}>
+    <GenerateBar file={selected} request={generationRequest} onReceipt={onReceipt} dismiss={()=>setGenerationRequest(undefined)}
+      openSaved={(source,label,note)=>{
+      setGenerationRequest(undefined)
       ++localRead.current
       setReference(undefined)
       setOpened({source,note})
@@ -244,6 +251,11 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" onClick={()=>setDiscovery(false)}><Icon name="close"/></button>
     </header>
     <AgentChat source={reading || (!local ? selected : undefined)} fixed={reference?.source}
+      receipts={receipts} generate={intent=>{
+        if(editing)return
+        setGenerationRequest({intent})
+        if(window.innerWidth<=1080)setDiscovery(false)
+      }}
       folder={folder} owner={owner} open={openEvidence} editTarget={editTarget} clearEdit={()=>setEditTarget(undefined)} editing={editing}/>
   </aside>
   </div>

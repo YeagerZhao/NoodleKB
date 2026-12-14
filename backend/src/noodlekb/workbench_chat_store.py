@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from .access import require_read
 from .errors import KnowledgeError
+from .generation_models import GenerationJob
 from .models import Base, FileRevision, ParsedView
 
 threads = Table(
@@ -46,9 +47,10 @@ class ExecutionEnded(Exception):
 
 LEASE_SECONDS = 120
 ACTIVE = "running"
+CHAT_GENERATION_PREFIX = "chat-gen:"
 TERMINAL = {
     "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
-    "forbidden", "failed", "interrupted", "edit_preview",
+    "forbidden", "failed", "interrupted", "edit_preview", "generation_ready",
 }
 
 
@@ -77,7 +79,14 @@ def project(session, actor, row):
         authorized(session, actor, row["scope"])
     except KnowledgeError:
         return {**data, "status": "forbidden", "question": None, "result": None}
-    return {**data, "question": row["question"], "result": row["result"], "source_count": len(row["scope"])}
+    result = row["result"]
+    if row["status"] == "generation_ready":
+        # The durable job key is the link. No second write after accepting a job.
+        key = CHAT_GENERATION_PREFIX + row["turn_id"]
+        job_id = session.scalar(select(GenerationJob.job_id).where(GenerationJob.idempotency_key == key))
+        result = {**result, "generation": {**result["generation"], "turn_id": row["turn_id"],
+                                          "key": key, "job_id": job_id}}
+    return {**data, "question": row["question"], "result": result, "source_count": len(row["scope"])}
 
 
 def _event(seq, stage, **fields):

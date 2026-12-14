@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .access import require_read
 from .models import ParsedView, SourceFile
-from .retrieval import _scope_conditions
+from .retrieval import _scope_conditions, check_retrieval_scope
 from .workbench_discovery import _note_titles
 
 from .context_service import assemble_context, context_counter
@@ -34,6 +34,15 @@ def _selection(actor, selected_sources):
                        for value in source)):
             raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "资料必须指定文件、版本和解析视图。", 422)
     return tuple(sorted(set(selected_sources)))
+
+
+def generation_source(service, actor, scope):
+    scoped = replace(actor, selected_retrieval=_selection(actor, scope))
+    check_retrieval_scope(service, scoped, need_index=False)
+    with Session(service.engine) as session:
+        source = session.get(SourceFile, scope[0][0])
+        if source and source.kind == "PDF":
+            return {"source": dict(zip(SOURCE_KEYS, scope[0])), "label": source.relative_path}
 
 
 def snapshot_scope(service, actor, selection):

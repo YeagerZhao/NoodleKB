@@ -565,3 +565,9 @@ candidate with a new request key instead of resuming a v1 test job.
 The H1 vision evidence tools are unchanged. Candidate creation alone
 does not grant publication rights: use the separately authorized
 `NoodleKB_HostCandidatePrepare` and `NoodleKB_HostCandidatePublish` tools.
+
+### 从工作台对话提交单篇 PDF
+
+本人在 `POST /v1/workbench/chat/turns` 的 `selected_sources` 指定一份当前 PDF 并发送“生成笔记”。读取轮次得到 `generation_ready` 时，`result.generation` 包含固定来源、显示路径、`turn_id`、`key` 和可空的 `job_id`。这是对话终态。目录、全库和多选都不能代替明确选择。
+
+用户确认后向 `POST /v1/note-generation` 提交原有文件、相对路径、文档类型、预览哈希和图像许可，另传 `chat_turn_id=turn_id`、`idempotency_key=key` 和 `allow_text_cloud=true`。服务保留 `chat-gen:` 前缀用于此入口。新任务校验原文修订和解析视图，预览过期或路径占用时拒绝。未受理可改正设置。受理后，同键同参数返回原任务，换参数返回 409。丢失回执可用原键查询，或重读轮次取得任务 ID。只有已完成且同时有 `note_id`、`revision_id` 才能打开正式笔记。

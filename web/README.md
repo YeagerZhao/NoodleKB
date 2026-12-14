@@ -27,6 +27,14 @@ to 200 currently indexed, readable source revisions per turn. Select a
 smaller folder if the scope exceeds that cap. Local lookup and opening an
 explicit PDF page do not require an answer model. The home search is separate.
 
+As the owner, add one current parsed PDF and send **生成笔记**. Confirm the
+preview, choose an unused Markdown path under the allowed notes directory,
+and grant text processing and saving in the generation bar. Images need
+separate permission when required. Chat permissions never cover this step.
+Open **查看生成任务** in the same conversation to recover an accepted job.
+Reloading only checks progress. To make a second note, send **再生成一份笔记**
+and choose a new path. A readable draft may still be blocked from publication.
+
 The browser can recover the same turn after reload without resending the
 question. Re-select scope before the next turn. Cloud answering requires an
 owner session, backend configuration and explicit permission for that turn.

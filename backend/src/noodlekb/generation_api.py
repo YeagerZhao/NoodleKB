@@ -1,5 +1,6 @@
 """Owner-only asynchronous note generation; existing MCP contract is unchanged."""
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from .access import Actor
 from .errors import KnowledgeError
 from .workbench_session import COOKIE
+from .workbench_chat_store import ChatStore, CHAT_GENERATION_PREFIX
 from .generation_document_plan import service_document_output_preview
 from .generation_book_runner import submit_book
 from .generation_material import read_pdf_material
@@ -24,6 +26,8 @@ class PreviewPdfRequest(BaseModel):
 
 class GenerateNoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    chat_turn_id: UUID | None = None
+    allow_text_cloud: StrictBool = False
     source_file_id: str = Field(min_length=1, max_length=36)
     relative_path: str = Field(min_length=1, max_length=4096)
     idempotency_key: str = Field(min_length=1, max_length=128)
@@ -121,6 +125,8 @@ def response(job, status=200):
             visible.update(generation_state="draft",save_state="blocked",stage="figures")
         else:
             visible.update(generation_state="incomplete",save_state="not_requested")
+    if job["state"] == "FAILED" and job["progress"].get("candidate"):
+        visible.update(generation_state="complete", save_state="failed")
     return JSONResponse(visible, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -150,6 +156,8 @@ def install_generation_routes(app, require_actor, require_owner):
 
     @router.post("/book", status_code=202)
     def book(body: GenerateBookRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        if body.idempotency_key.startswith(CHAT_GENERATION_PREFIX):
+            raise KnowledgeError("INVALID_INPUT", "对话提交键仅用于单篇笔记。", 422)
         return response(submit_book(app.state.generation, body.source_file_id, body.output_dir,
             body.idempotency_key, body.preview_hash, [x.model_dump() for x in body.outputs],
             [x.model_dump() for x in body.exclusions], actor=actor,
@@ -167,14 +175,26 @@ def install_generation_routes(app, require_actor, require_owner):
     def submit(request: Request, body: GenerateNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):
         # Existing bearer clients keep their contract. Browser writes must bind
         # to an observed preview, even if they did not come from the UI form.
-        if ("authorization" not in request.headers and COOKIE in request.cookies
+        if ((body.chat_turn_id or ("authorization" not in request.headers and COOKIE in request.cookies))
                 and (body.document_kind is None or body.preview_hash is None)):
             raise KnowledgeError("GENERATION_PREVIEW_REQUIRED", "请先确认当前原文的生成预览。", 422)
+        expected_source = None
+        if body.chat_turn_id:
+            if not body.allow_text_cloud:
+                raise KnowledgeError("GENERATION_TEXT_CONSENT_REQUIRED", "请确认本次文本生成和保存。", 403)
+            turn = ChatStore(app.state.service.engine).read(actor, str(body.chat_turn_id))
+            intent = (turn["result"] or {}).get("generation")
+            if (turn["status"] != "generation_ready" or not intent or intent["key"] != body.idempotency_key
+                    or intent["source"]["file_id"] != body.source_file_id):
+                raise KnowledgeError("CHAT_GENERATION_MISMATCH", "本次提交与对话选择的资料不一致。", 409)
+            expected_source = intent["source"]
+        elif body.idempotency_key.startswith(CHAT_GENERATION_PREFIX):
+            raise KnowledgeError("INVALID_INPUT", "对话提交键须绑定原始轮次。", 422)
         return response(app.state.generation.submit_pdf(body.source_file_id, body.relative_path,
             body.idempotency_key, actor=actor, allow_visual_cloud=body.allow_visual_cloud,
             verification_pages=body.verification_pages, document_kind=body.document_kind,
             preview_hash=body.preview_hash, atomic_concurrency=body.atomic_concurrency,
-            delivery_policy=body.delivery_policy), 202)
+            delivery_policy=body.delivery_policy, expected_source=expected_source), 202)
 
     @router.get("")
     def find(actor: Annotated[Actor, Depends(require_actor)],

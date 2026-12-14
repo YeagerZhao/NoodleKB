@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from './api'
 import type { NoteDigest, SourceFile } from './api'
 import { asEvidence, chatTracking, clearChatTracking, decideEdit, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
-import type { ChatInput, ChatTurn } from './workbenchChatTransport'
+import type { ChatInput, ChatTurn, GenerationIntent } from './workbenchChatTransport'
 import type { FixedSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
 import { Status } from './ui'
@@ -11,10 +11,12 @@ const stages: Record<string,string> = {accepted:'已提交',resolving:'正在理
   reading:'正在回读固定原页',answering:'正在根据证据回答',planning_edit:'正在选择修改步骤',
   reading_section:'正在读取目标小节',preparing_edit:'正在生成改动预览'}
 const states: Record<string,string> = {partial:'部分有据，尚未核对完整',insufficient:'选定资料没有足够证据',
-  needs_clarification:'请明确资料、问题或页码',unsupported:'本轮只支持检索、阅读和问答',
+  needs_clarification:'请明确资料、问题或页码',unsupported:'暂不支持这个操作',
   no_matches:'没有找到匹配的资料或笔记。',
   forbidden:'这轮所用的资料已不可访问',interrupted:'本轮执行已中断，可发起新一轮',failed:'本轮未能完成'}
 const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改的单节或缺少有效证据，请说得更具体。',
+  select_generation_pdf:'请只加入一份已解析的 PDF，再发送“生成笔记”。',
+  generation_owner_only:'只有资料库所有者可以发起笔记生成。',
   CHAT_EDIT_SECTION:'请指定一个不含子节、图片或复杂块的正文小节。',
   CHAT_EDIT_NO_CHANGE:'没有需要保存的改动。', CHAT_EDIT_BUDGET:'本轮已达到工具调用上限，没有修改笔记。',
   CHAT_EDIT_REPEAT:'工具动作重复，本轮已停止，没有修改笔记。',
@@ -28,8 +30,11 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
 type Selected = { ref: FixedSource; label: string }
 const errorText = (error:unknown) => error instanceof ApiError ? error.message : '连接中断。恢复只找回本轮，不会自动重新发送。'
 
-function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;decide(action:'confirm'|'reject'):void;blocked:boolean}) {
+function Reply({turn,open,decide,blocked,generate,receipt}:{turn:ChatTurn;open(e:Evidence):void;
+  decide(action:'confirm'|'reject'):void;blocked:boolean;generate(intent:GenerationIntent):void;receipt?:string}) {
   const value = turn.result
+  const intent=value?.generation
+  const jobId=intent?.job_id || receipt || null
   const evidence = value?.evidence || []
   const proposal = value?.proposal
   const location = (e:Evidence) => e.locator?.page ? '第 '+e.locator.page+' 页' : e.locator?.line_start ?
@@ -41,6 +46,12 @@ function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;d
     <div className="discover-reply">
       {turn.status === 'running' && <Status tone="active">{stages[turn.stage] || '等待结果'}</Status>}
       {states[turn.status] && <p role="status">{issues[value?.reason || ''] || states[turn.status]}</p>}
+      {intent && <div>
+        <p>{intent.label}</p>
+        <p role="status">{jobId ? '任务已受理。进度、草稿和保存结果见任务详情。' : '请在底栏确认预览、保存路径和模型授权。'}</p>
+        <button type="button" disabled={blocked} onClick={()=>generate({...intent,job_id:jobId})}>
+          {jobId?'查看生成任务':'查看生成设置'}</button>
+      </div>}
       {!!value?.matches?.length && <ul className="agent-matches" aria-label="查找结果">
         {value.matches.map((item,i)=><li key={item.note_revision_id || item.view_id+'-'+i}>
           <button type="button" className="evidence-link" onClick={()=>open(item)}>
@@ -92,7 +103,8 @@ function Reply({turn,open,decide,blocked}:{turn:ChatTurn;open(e:Evidence):void;d
   </article>
 }
 
-export function AgentChat({source, fixed, folder, owner, open, editTarget, clearEdit, editing}:{
+export function AgentChat({source, fixed, folder, owner, open, editTarget, clearEdit, editing, generate, receipts}:{
+  generate(intent:GenerationIntent):void;receipts:Record<string,string>
   source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void;
   editTarget?:{note:NoteDigest;source:FixedSource};clearEdit():void;editing:boolean
 }) {
@@ -199,7 +211,8 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
       if (input.allow_query_cloud) setQueryCloud(false)
       if (input.edit_target) clearEdit()
       setQuery(value=>value.trim()===input.text?'':value)
-      await watchChat(turn,signal,show)
+      const final=await watchChat(turn,signal,show)
+      if (final.result?.generation && owner && !editing) generate(final.result.generation)
     })
   }
   function newThread() {
@@ -212,8 +225,10 @@ export function AgentChat({source, fixed, folder, owner, open, editTarget, clear
       <div className="discover-thread" role="log" aria-label="资料对话" tabIndex={0} ref={list}
         onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48}}>
         {!turns.length && <div className="discover-empty"><h3>查找或提问</h3>
-          <p>先选资料范围。查找会列出命中，问答会附上出处。</p></div>}
+          <p>先选资料范围。查找会列出命中，问答会附上出处。</p>
+          {owner && <p>加入一份 PDF，发送“生成笔记”，再到底栏确认。</p>}</div>}
         {turns.map(turn=><Reply key={turn.turn_id} turn={turn} open={open} blocked={busy || editing || !owner}
+          generate={generate} receipt={receipts[turn.turn_id]}
           decide={decision=>void operate(async signal=>{
             const proposal=turn.result?.proposal
             if (proposal) show(await decideEdit(turn.turn_id,proposal.digest,decision,signal))

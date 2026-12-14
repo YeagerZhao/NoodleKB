@@ -60,6 +60,17 @@ class NoteService:
         self.service = service
         self.operations = NoteOperations(service)
 
+    def check_new_target(self, relative_path):
+        """Preflight only. Publication rechecks the target under its write lock."""
+        with Session(self.service.engine) as session:
+            self._check_new_target(session, relative_path)
+
+    def _check_new_target(self, session, relative_path):
+        if session.scalar(select(Note.note_id).where(Note.path_key == path_key(relative_path))):
+            raise KnowledgeError("NOTE_TARGET_CONFLICT", "该路径已有笔记，请使用编辑接口。", 409)
+        if inspect_note_file(self.service, relative_path) is not None:
+            raise KnowledgeError("TARGET_EXISTS", "新建笔记不能覆盖已有文件。", 409)
+
     def create_note(self, *, idempotency_key, relative_path, title, markdown, source_file_id,
                     source_revision_id, source_view_id, source_scope, actor=OWNER):
         return self._save_note(None, None, idempotency_key=idempotency_key, relative_path=relative_path,
@@ -130,10 +141,7 @@ class NoteService:
                 ).limit(1)):
                     raise KnowledgeError("NOTE_MANAGED_PATH", "该目标已登记为原文，不能覆盖为笔记。", 409)
                 if note_id is None:
-                    if session.scalar(select(Note.note_id).where(Note.path_key == key)):
-                        raise KnowledgeError("NOTE_TARGET_CONFLICT", "该路径已有笔记，请使用编辑接口。", 409)
-                    if inspect_note_file(self.service, payload["relative_path"]) is not None:
-                        raise KnowledgeError("TARGET_EXISTS", "新建笔记不能覆盖已有文件。", 409)
+                    self._check_new_target(session, payload["relative_path"])
                     payload.update(is_create=True, expected=None, version=1)
                 else:
                     if note is None:

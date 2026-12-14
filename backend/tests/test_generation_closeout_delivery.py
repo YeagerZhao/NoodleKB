@@ -286,6 +286,8 @@ def test_closeout_mid_run_restart_reuses_completed_steps_and_blocks_factual_erro
         blocked = gen.run(job["job_id"])
         assert len(vision.pages_called) == len(set(vision.pages_called))  # zero duplicate visual page calls on resume!
         assert blocked["state"] == "FAILED" and blocked["error_code"] == "GENERATION_DRAFT_NOT_READY"
+        assert blocked["result"]["save_state"] == "blocked" and blocked["result"]["draft_available"]
+        assert gen.read_blocked_draft(job["job_id"]).decode("utf-8").strip()
         assert count(database, NoteOperation) == 0
     finally:
         service.close()

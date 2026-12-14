@@ -118,7 +118,7 @@ class GenerationService:
 
     def submit_pdf(self, file_id, relative_path, idempotency_key, *, actor=OWNER, allow_visual_cloud=False,
                    verification_pages=None, document_kind=None, preview_hash=None, atomic_concurrency=None,
-                   delivery_policy=None):
+                   delivery_policy=None, expected_source=None):
         require_owner(actor)
         bounded_string(file_id, "source_file_id", 36)
         bounded_string(idempotency_key, "idempotency_key", 128)
@@ -162,6 +162,10 @@ class GenerationService:
         model = self._model()
         material = read_pdf_material(self.service, file_id, allow_pending_visuals=True, verification_pages=verification_pages)
         self._confirm_source(file_id)
+        if expected_source is not None:
+            if any(material[k] != expected_source[k] for k in ("file_id", "revision_id", "view_id")):
+                raise KnowledgeError("GENERATION_PREVIEW_CHANGED", "对话选定的 PDF 已变化，请重新选择。", 409)
+            self.notes.check_new_target(relative_path)
         selected_kind = None
         if preview_hash is not None:
             # Preview always binds the original parse; optional verification
