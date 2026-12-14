@@ -1,4 +1,4 @@
-# NoodleKB Web Workbench (G3-C / C0)
+# NoodleKB Web Workbench
 
 Local development only. Start the NoodleKB backend bound to loopback, then
 run `npm ci` and `npm run dev` in this directory. The default API port is
@@ -13,41 +13,70 @@ share the link. Choose cloud access or local-only access once per owner
 session. To change that choice, sign out and sign in again. Revisit
 `http://127.0.0.1:5173/` to reuse the session or use the separate reader login.
 
-Use **同步目录** to scan the configured library as the owner. This can
-withdraw missing files. Open **准备** on a row to check the current
-revision, parse status, keyword index, vector coverage and model settings.
-New PDFs wait for an explicit MinerU submission. Build the local index
-first, then send title and text chunks for embedding if needed. Reopening
-the panel checks the original parse job. Local-only sessions can sync and
-build the keyword index. See the [API contract](../backend/README.md#工作台资料准备).
+## Prepare and find sources
 
-C0 implements local sessions and authorized directory browsing; folders are
-projected from the loaded pages. C1 adds safe Markdown reading, local
-file-only preview and a fixed-revision PDF/notes reader. Open a source
-from its details, then choose a saved note from the association list.
-Reading never navigates to a download URL: the same-origin byte endpoint
-has a dedicated MIME type, no attachment header, and PDF.js draws to
-Canvas. Byte-range requests are checked against the fixed ETag; a first
-range yielding 204 may use the previous workbench's full-fetch mode.
-Original links with fixed page or heading-line anchors can drive sync;
-you can also bind the active note heading to the current source position
-for the current reading session. An ambiguous reverse mapping is skipped.
-There is no generated-note submission or chat UI in C1.
+As the owner, choose **同步目录** to scan the entire configured library.
+Missing files may be withdrawn. Use **准备** on a new PDF to start MinerU
+parsing or check the original job. On a readable file, open **••• → 资料准备与索引**
+to check the revision, keyword index, vector coverage and model settings.
+Build the keyword index locally, then send the title and text chunks for
+embedding if needed. Local-only sessions can sync and build the keyword
+index. See the [API contract](../backend/README.md#工作台资料准备).
 
-The right-hand **资料助手** panel has one input for lookup, reading, and grounded
-follow-up questions. Add an exact revision with **加入当前资料**, or explicitly
-choose the current folder or library. Folder and library requests freeze up
-to 200 currently indexed, readable source revisions per turn. Select a
-smaller folder if the scope exceeds that cap. Local lookup and opening an
-explicit PDF page do not require an answer model. The home search is separate.
+The folder tree and filename filter cover the loaded pages. Use **加载更多**
+to include more files. On the home page, press `Ctrl+P` to filter by name
+or path. Press Enter to open a single readable match. Click a folder row
+to enter it, a file row to read it, or **笔记** to choose a saved note.
+**打开本地 Markdown** previews a file in the browser without importing it.
 
-As the owner, add one current parsed PDF and send **生成笔记**. Confirm the
+Press `Ctrl+K` to search original text or saved notes. The default is local
+keyword search. Cloud access adds Fast and Enhanced for original text.
+Use ↑ and ↓ to select a hit, Enter to open it, and the reader's back button
+to return to the results. Press Esc to close search. After a note is saved,
+the workbench keeps the query and clears outdated note hits. Press Enter
+to search again. Refresh before checking changes made in another session.
+
+## Read and edit
+
+Switch between **笔记**, **PDF** or **原文**, and **对照**. The outline follows
+the active heading. Use **查找正文** for Markdown or enter a PDF page number.
+In comparison mode, sync uses unambiguous source links or page mappings.
+Use **更多 → 绑定当前小节** to bind a heading to the current source position
+for this reading session. Reading positions stay in memory until reload.
+
+On a Windows backend, the owner can edit the latest note with **更多 → 编辑 Markdown**.
+Press `Ctrl+S` to save a new version. Use **更多 → 历史版本** to inspect a prior
+revision and **回到最新版** to return.
+
+PDF.js renders the fixed revision to canvas using same-origin bytes with
+a dedicated MIME type and no attachment header. Byte-range requests check
+the fixed ETag. A first range yielding 204 may trigger a full fetch.
+
+## Use the assistant
+
+Toggle **资料助手** with `Ctrl+Shift+L`. By default, **跟随阅读** uses the
+source revision and parse view verified by the reader. Choose **固定** to
+keep it when switching documents, or **改为跟随阅读** to follow again.
+You can select up to 20 files. Folder and library requests freeze up to
+200 indexed, readable source revisions per turn. Select a smaller folder
+if the scope exceeds that cap. Local lookup and opening an explicit PDF
+page do not require an answer model.
+
+Cloud answering requires an owner session with cloud access and configured
+providers. Fast uses vector retrieval by default. Enhanced adds planning,
+hybrid retrieval, reranking and evidence selection. Preview a citation or
+click it to open its fixed source. **最近对话** tracks up to eight conversation
+IDs in this tab. Signing out clears that list. Reloading can recover the same
+turn without resending the question. Check the scope before asking again.
+
+With one current parsed PDF in scope, send **生成笔记**. Confirm the
 preview, choose an unused Markdown path under the allowed notes directory,
 and submit in the generation bar. Session consent covers text and any
 required page images. Already accepted jobs continue after sign-out.
-Open **查看生成任务** in the same conversation to recover an accepted job.
-Reloading only checks progress. To make a second note, send **再生成一份笔记**
-and choose a new path. A readable draft may still be blocked from publication.
+Open **查看生成任务** in the conversation or **任务记录 → 查看任务详情** on the
+home page to check stage times, total time and any available draft. Reloading
+only checks progress. A readable draft can still be unsaved. Wait for **笔记已保存**
+before continuing. To make another note, send **再生成一份笔记** and choose a new path.
 
 After a note is saved, try **第二节改短** in the same conversation. The
 assistant counts level-two content headings, skipping 快速导航 and 原文处理说明.
@@ -56,17 +85,10 @@ refers to the last confirmed section. Expand **本轮执行记录** to see which
 steps the program selected and which the model chose. If the target is
 ambiguous, open the note and select **更多 → 让资料助手提议修改**.
 
-The browser can recover the same turn after reload without resending the
-question. Re-select scope for questions. A follow-up edit can use a unique
-saved receipt without re-selecting its source. Cloud answering requires an
-owner session with cloud access and configured providers. Fast uses vector
-retrieval by default. Enhanced adds planning, hybrid retrieval, reranking
-and evidence selection. The home search lists ranked candidates separately.
-The legacy workbench answer HTTP handler remains for compatibility; no UI
-calls it.
+## Session boundaries
 
 The server session expires after eight hours or on process restart. Browser
 credentials are not persisted by the frontend. Only explicitly listed
 routes accept the session cookie. Existing Bearer and MCP routes retain
-their rules. This slice assumes a single local backend process; do not expose
-the dev proxy or treat it as a hosted multi-user deployment.
+their rules. The workbench uses a single local backend process. Keep the
+development proxy on loopback.
