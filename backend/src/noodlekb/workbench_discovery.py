@@ -1,7 +1,7 @@
 """Workbench search/QA adapter; use the same retrieval and fixed evidence checks."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from .access import Actor
 from .errors import KnowledgeError
+from .workbench_session import require_model_permission
 from .generation_models import GenerationJob
 from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
@@ -99,7 +100,7 @@ def install_workbench_discovery(app, require_actor):
             return JSONResponse(data,headers=HEADERS)
 
     @router.post("/search")
-    def search(body: Search, actor: Annotated[Actor, Depends(require_actor)]):
+    def search(request: Request, body: Search, actor: Annotated[Actor, Depends(require_actor)]):
         if not body.query.strip():
             raise KnowledgeError("INVALID_QUERY", "请填写检索关键词。", 422)
         actor=body.scope.checked_actor(actor)
@@ -107,6 +108,8 @@ def install_workbench_discovery(app, require_actor):
         if body.target == "notes":
             return JSONResponse({"results":_note_titles(service,actor,body.query.strip())},headers=HEADERS)
         options=body.options(actor)
+        if options["allow_query_cloud"] or options["allow_rerank_cloud"]:
+            require_model_permission(request)
         options["allow_cloud"]=options.pop("allow_query_cloud")
         result=service.search(**options,actor=actor)
         keys=("file_id","revision_id","view_id","relative_path","title","kind","text","locator")
@@ -114,7 +117,9 @@ def install_workbench_discovery(app, require_actor):
                              "tier":body.tier},headers=HEADERS)
 
     @router.post("/ask")
-    def ask(body: Ask, actor: Annotated[Actor, Depends(require_actor)]):
+    def ask(request: Request, body: Ask, actor: Annotated[Actor, Depends(require_actor)]):
+        if body.allow_query_cloud or body.allow_rerank_cloud or body.allow_generation_cloud:
+            require_model_permission(request)
         if not actor.is_owner:
             raise KnowledgeError("OWNER_REQUIRED", "正文外发问答仅对本人开放。", 403)
         if body.target != "sources":

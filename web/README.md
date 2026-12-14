@@ -1,11 +1,17 @@
 # NoodleKB Web Workbench (G3-C / C0)
 
 Local development only. Start the NoodleKB backend bound to loopback, then
-run `npm ci` and `npm run dev` in this directory. Open
-`http://127.0.0.1:5173/` and sign in using the local backend's existing
-owner or read-client credential. To use a second local backend, set
-`NOODLE_WEB_API_TARGET` to its HTTP loopback origin before starting Vite.
+run `npm ci` and `npm run dev` in this directory. The default API port is
+8000. For the backend example on port 8765, set
+`$env:NOODLE_WEB_API_TARGET='http://127.0.0.1:8765'` in PowerShell before starting Vite.
 The proxy forwards the browser request and never injects an Owner token.
+
+On Windows, double-click [Open-NoodleKB.cmd](../Open-NoodleKB.cmd) with
+the backend virtual environment and root configuration in place. It opens
+the default browser using a one-time proof valid for 60 seconds. Do not
+share the link. Choose cloud access or local-only access once per owner
+session. To change that choice, sign out and sign in again. Revisit
+`http://127.0.0.1:5173/` to reuse the session or use the separate reader login.
 
 C0 implements local sessions and authorized directory browsing; folders are
 projected from the loaded pages. C1 adds safe Markdown reading, local
@@ -29,15 +35,17 @@ explicit PDF page do not require an answer model. The home search is separate.
 
 As the owner, add one current parsed PDF and send **生成笔记**. Confirm the
 preview, choose an unused Markdown path under the allowed notes directory,
-and grant text processing and saving in the generation bar. Images need
-separate permission when required. Chat permissions never cover this step.
+and submit in the generation bar. Session consent covers text and any
+required page images. Already accepted jobs continue after sign-out.
 Open **查看生成任务** in the same conversation to recover an accepted job.
 Reloading only checks progress. To make a second note, send **再生成一份笔记**
 and choose a new path. A readable draft may still be blocked from publication.
 
 The browser can recover the same turn after reload without resending the
 question. Re-select scope before the next turn. Cloud answering requires an
-owner session, backend configuration and explicit permission for that turn.
+owner session with cloud access and configured providers. Fast uses vector
+retrieval by default. Enhanced adds planning, hybrid retrieval, reranking
+and evidence selection. The home search lists ranked candidates separately.
 The legacy workbench answer HTTP handler remains for compatibility; no UI
 calls it.
 

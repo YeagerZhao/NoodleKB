@@ -1,7 +1,7 @@
 """Loopback-only browser sessions. Existing bearer and MCP auth are independent."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
-from secrets import token_urlsafe
+from secrets import compare_digest, token_hex, token_urlsafe
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
@@ -12,10 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .access import OWNER
 from .errors import KnowledgeError
+from .workbench_launch import WORKBENCH, sign_launch
 
 COOKIE = "noodlekb_workbench"
 TTL_SECONDS = 8 * 60 * 60
 MAX_SESSIONS = 128
+LAUNCH_SECONDS = 60
 COOKIE_ROUTES = frozenset({
     ("GET", "/v1/files"),
     ("GET", "/v1/workbench/capabilities"),
@@ -49,6 +51,23 @@ class Login(BaseModel):
     credential: SecretStr = Field(min_length=1, max_length=512)
 
 
+class Launch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    challenge: str = Field(pattern=r"^[a-f0-9]{64}$")
+    proof: SecretStr = Field(min_length=64, max_length=64)
+
+
+class ModelPermission(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cloud: bool
+
+
+def require_model_permission(request: Request):
+    # Called after authentication. Bearer requests keep their own explicit policies.
+    if "authorization" not in request.headers and getattr(request.state, "workbench_cloud", None) is not True:
+        raise KnowledgeError("WEB_CLOUD_DISABLED", "本次登录未授权模型服务，请退出后重新选择。", 403)
+
+
 def _origin(request: Request) -> str:
     # The dev proxy preserves Host; do not trust caller-supplied forwarded host.
     try:
@@ -75,12 +94,33 @@ class BrowserSession:
     origin: str
     expires: float
     client_digest: str | None
+    cloud: bool | None = None
 
 
 class BrowserSessions:
     def __init__(self):
         self._sessions: dict[str, BrowserSession] = {}
+        self._launches: dict[str, float] = {}
         self._lock = Lock()
+
+    def challenge(self):
+        value = token_hex(32)
+        with self._lock:
+            now = monotonic()
+            self._launches = {k: v for k, v in self._launches.items() if v > now}
+            if len(self._launches) >= MAX_SESSIONS:
+                raise KnowledgeError("LAUNCH_CAPACITY", "请稍后再打开工作台。", 429)
+            self._launches[value] = now + LAUNCH_SECONDS
+        return value
+
+    def redeem(self, body, owner_key, origin):
+        expected = sign_launch(owner_key, origin, body.challenge)
+        denied = KnowledgeError("LAUNCH_INVALID", "打开链接已失效，请重新双击 Open-NoodleKB.cmd。", 401)
+        if not compare_digest(expected.encode(), body.proof.get_secret_value().encode()):
+            raise denied
+        with self._lock:
+            if self._launches.pop(body.challenge, 0) <= monotonic():
+                raise denied
 
     @staticmethod
     def _key(token):
@@ -105,6 +145,20 @@ class BrowserSessions:
             if (existing := self._sessions.get(key)) and existing.origin == origin:
                 self._sessions.pop(key)
 
+    def choose_models(self, request, cloud):
+        origin = _origin(request)
+        _require_same_origin(request, origin)
+        key = self._key(request.cookies.get(COOKIE))
+        with self._lock:
+            session = self._sessions.get(key)
+            if not session or session.origin != origin or session.expires <= monotonic():
+                raise KnowledgeError("AUTH_REQUIRED", "请先登录工作台。", 401)
+            if session.client_digest is not None:
+                raise KnowledgeError("OWNER_REQUIRED", "仅本人可授权模型。", 403)
+            if session.cloud is not None and session.cloud != cloud:
+                raise KnowledgeError("WEB_PERMISSION_SET", "本次登录已选择权限，请退出后重新选择。", 409)
+            self._sessions[key] = replace(session, cloud=cloud)
+
     def authenticate(self, request, access):
         origin = _origin(request)
         if request.method not in {"GET", "HEAD"}:
@@ -117,10 +171,34 @@ class BrowserSessions:
                 session = None
         if not session or session.origin != origin:
             raise KnowledgeError("AUTH_REQUIRED", "请先登录工作台。", 401)
+        request.state.workbench_cloud = session.cloud
         return access.authenticate_client_digest(session.client_digest) if session.client_digest else OWNER
 
 
 def install_workbench_sessions(app: FastAPI, sessions: BrowserSessions):
+    def signed_in(request, origin, digest):
+        token = sessions.issue(origin, digest, request.cookies.get(COOKIE))
+        response = JSONResponse({"role": "owner" if digest is None else "reader"},
+                                headers={"Cache-Control": "no-store"})
+        response.set_cookie(COOKIE, token, max_age=TTL_SECONDS, path="/v1", httponly=True,
+                            secure=request.url.scheme == "https", samesite="strict")
+        return response
+
+    @app.get("/v1/workbench/launch")
+    def launch_challenge(request: Request):
+        if _origin(request) != WORKBENCH:
+            raise KnowledgeError("WEB_ORIGIN_REQUIRED", "请使用本机工作台地址。", 403)
+        return JSONResponse({"challenge": sessions.challenge()}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/workbench/launch")
+    def launch(request: Request, body: Launch):
+        origin = _origin(request)
+        _require_same_origin(request, origin)
+        if origin != WORKBENCH:
+            raise KnowledgeError("WEB_ORIGIN_REQUIRED", "请使用本机工作台地址。", 403)
+        sessions.redeem(body, app.state.access.owner_key, origin)
+        return signed_in(request, origin, None)
+
     @app.post("/v1/workbench/session")
     def sign_in(request: Request, body: Login):
         origin = _origin(request)
@@ -128,18 +206,20 @@ def install_workbench_sessions(app: FastAPI, sessions: BrowserSessions):
         credential = body.credential.get_secret_value()
         actor = app.state.access.authenticate(credential)
         digest = None if actor.is_owner else sha256(credential.encode()).hexdigest()
-        token = sessions.issue(origin, digest, request.cookies.get(COOKIE))
-        response = JSONResponse({"role": "owner" if actor.is_owner else "reader"},
-                                headers={"Cache-Control": "no-store"})
-        response.set_cookie(COOKIE, token, max_age=TTL_SECONDS, path="/v1", httponly=True,
-                            secure=request.url.scheme == "https", samesite="strict")
-        return response
+        return signed_in(request, origin, digest)
 
     @app.get("/v1/workbench/session")
     def current_session(request: Request):
         actor = sessions.authenticate(request, app.state.access)
-        return JSONResponse({"role": "owner" if actor.is_owner else "reader"},
-                            headers={"Cache-Control": "no-store"})
+        info = {"role": "owner" if actor.is_owner else "reader"}
+        if request.state.workbench_cloud is not None:
+            info["cloud"] = request.state.workbench_cloud
+        return JSONResponse(info, headers={"Cache-Control": "no-store"})
+
+    @app.put("/v1/workbench/session/models")
+    def choose_models(request: Request, body: ModelPermission):
+        sessions.choose_models(request, body.cloud)
+        return JSONResponse({"role": "owner", "cloud": body.cloud}, headers={"Cache-Control": "no-store"})
 
     @app.delete("/v1/workbench/session", status_code=204)
     def sign_out(request: Request):

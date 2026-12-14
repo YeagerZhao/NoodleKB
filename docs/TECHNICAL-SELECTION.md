@@ -382,3 +382,9 @@ Windows 隔离 PostgreSQL 回归 `test_edit_keeps_citations_from_distinct_search
 [Fast](../backend/src/noodlekb/rag_search.py) 在核对前五条来源与严格分数过滤之后去重，重复项从 3 条降到 0，不从第六名补位。[Enhanced](../backend/src/noodlekb/part_retrieval.py) 在各子问 RRF 前 20 内去重，避免重复定义占满重排前五。两处共用同一文件、修订、视图、物理页和精确文本判定，保留首条及跨页命中。仍有一题缺少的原句没有进入任一路前 20，去重无法恢复。
 
 [右栏](../backend/src/noodlekb/workbench_chat_evidence.py)直接调用 G2，保留实时检查与内部块定位。真实模型接口复测同一比较题，Fast 有命中、回答部分支持，Enhanced 引用两处原文答全。另一缺证题在筛选后停止，未调用回答模型。覆盖范围限隔离库接口，未验证日常库配置。
+
+## 2026-12-14 本机登录与浏览器验收
+
+选择[启动器](../backend/src/noodlekb/workbench_launch.py)签发一次性证明，避免在页面反复输入本人密钥。直接信任本机地址会让其他本地调用者获得相同身份。[服务端](../backend/src/noodlekb/workbench_session.py)核验签名、来源和有效期，按登录会话保存模型许可。对话可切换取证方式，资料范围、版本和保存确认仍单独检查。隔离测试覆盖过期、重放、错误来源、只读越权及仅本地模式拒绝云请求。
+
+在日常库的一份自建公开 Markdown（4 个切片均有向量）上，用内置浏览器和真实服务验证。测试时只替换启动器打开浏览器的方式，定向交付一次链接。登录后一次授权，跨对话及刷新有效，退出后刷新回到登录页。右栏 Fast 单章命中 1 处，Enhanced 跨章命中 2 处，均可从出处回读。Enhanced 缺证时停止，未调用回答模型。首页两档均把相关段落排在首位，列表仍包含其他候选。上述结果用于核实调用链，不推断大库召回率、PDF 质量或生产部署状态。

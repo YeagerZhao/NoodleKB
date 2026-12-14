@@ -1,5 +1,5 @@
 import type { FixedSource } from './readerModel'
-export type Session = { role: 'owner' | 'reader' }
+export type Session = { role: 'owner' | 'reader'; cloud?:boolean }
 export type SourceFile = {
   file_id: string
   relative_path: string
@@ -51,6 +51,9 @@ const sessionPath = '/v1/workbench/session'
 export const api = {
   capabilities: (signal:AbortSignal) => request<{edit_saved_note:boolean}>('/v1/workbench/capabilities',{signal}),
   session: () => request<Session>(sessionPath),
+  chooseModels: (cloud:boolean) => request<Session>(sessionPath + '/models', json('PUT', {cloud})),
+  launch: (challenge:string, proof:string) =>
+    request<Session>('/v1/workbench/launch', json('POST', {challenge, proof})),
   signIn: (credential: string) => request<Session>(sessionPath, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential}),
   }),

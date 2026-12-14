@@ -2,9 +2,8 @@
 
 from test_hybrid_search import SyntheticEmbeddings, indexed_documents
 from test_pdf_ingest import FIXTURES, FakeParser, complete
-from test_read_access import OWNER_KEY
 from test_workbench_chat import BASE, FakeModel, body, client_for, public
-from test_workbench_session import SAME, login
+from test_workbench_session import SAME, login_with_models
 
 
 def test_workbench_reuses_fast_with_query_only_consent(database, roots):
@@ -20,7 +19,7 @@ def test_workbench_reuses_fast_with_query_only_consent(database, roots):
             "outside.md": "# Hidden\n\nSEMANTIC restricted evidence.\n",
         })
         scope = [docs["orchid.md"], docs["match.md"]]
-        login(client, OWNER_KEY)
+        login_with_models(client)
         provider.calls.clear()
 
         def submit(key, question, *, consent=False, thread=None, selected=scope):
@@ -113,7 +112,7 @@ def test_enhanced_uses_selected_units_only_and_checks_turn_before_egress(databas
         service.rerank_client = Ranker()
         service.answer_client = Choices({"needle": choice(["E2"], "partial")})
         service.allow_translation_cloud = service.allow_generation_cloud = service.allow_rerank_cloud = True
-        login(client, OWNER_KEY)
+        login_with_models(client)
         data = body("multi", [docs["a.md"], docs["b.md"]], "What is a needle?") | dict(
             allow_query_cloud=True, allow_rerank_cloud=True, allow_generation_cloud=True, preset="enhanced")
 

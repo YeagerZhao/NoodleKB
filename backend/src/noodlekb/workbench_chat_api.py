@@ -18,6 +18,7 @@ from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
 from .workbench_discovery import Scope
 from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
+from .workbench_session import require_model_permission
 
 
 class Source(Contract):
@@ -146,7 +147,9 @@ def install_workbench_chat(app, require_actor, model):
         return ChatStore(app.state.service.engine)
 
     @router.post("/turns", status_code=202)
-    def submit(body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
+    def submit(request: Request, body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
+        if body.allow_query_cloud or body.allow_generation_cloud or body.allow_rerank_cloud:
+            require_model_permission(request)
         scope = tuple(sorted({(s.file_id, s.revision_id, s.view_id) for s in body.selected_sources}))
         store = db()
         service = app.state.service

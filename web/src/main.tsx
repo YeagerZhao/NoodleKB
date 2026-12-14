@@ -24,7 +24,7 @@ const Reader = lazy(() => import('./Reader').then(module => ({default:module.Rea
 const PAGE_SIZE = 50
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试。'
 
-function Login({ onLogin }: { onLogin(session: Session): void }) {
+function Login({ onLogin, notice }: { onLogin(session: Session): void; notice:string }) {
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -43,15 +43,42 @@ function Login({ onLogin }: { onLogin(session: Session): void }) {
     <section className="login">
       <p className="wordmark">NoodleKB</p>
       <h1>打开你的资料库</h1>
-      <p>使用本机服务的本人凭证或只读凭证进入；可见资料以实际授权为准。</p>
-      <form onSubmit={submit}>
-        <label htmlFor="credential">访问凭证</label>
-        <input id="credential" type="password" required maxLength={512} ref={field} autoComplete="off" />
-        <button className="primary" disabled={busy}>{busy ? '正在验证…' : '进入工作台'}</button>
-        {error && <p role="alert" className="error">{error}</p>}
-      </form>
+      {notice && <p className="error" role="alert">{notice}</p>}
+      <p>在项目文件夹双击 <strong>Open-NoodleKB.cmd</strong>，即可在默认浏览器中以本人身份进入。</p>
+      <p>本机会话有效期为 8 小时。退出或重启服务后，重新双击即可。</p>
+      <details>
+        <summary>只读访问或其他登录方式</summary>
+        <form onSubmit={submit}>
+          <label htmlFor="credential">访问凭证</label>
+          <input id="credential" type="password" required maxLength={512} ref={field} autoComplete="off" />
+          <button className="primary" disabled={busy}>{busy ? '正在验证…' : '进入工作台'}</button>
+          {error && <p role="alert" className="error">{error}</p>}
+        </form>
+      </details>
     </section>
   </main>
+}
+
+function ModelAccess({ enter }: {enter(session:Session):void}) {
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  async function choose(cloud:boolean) {
+    setBusy(true)
+    try { enter(await api.chooseModels(cloud)) }
+    catch (failure) { setError(errorText(failure));setBusy(false) }
+  }
+  return <main className="entrance"><section className="login">
+    <p className="wordmark">NoodleKB · 本人</p>
+    <h1>本次登录如何使用模型？</h1>
+    <p>授权后，所有对话共用此设置。Fast 使用向量检索，Enhanced 还会规划问题、重排并筛选原文。</p>
+    <p>问答、检索与改写可将问题、相关历史、所选资料的必要片段、标题、相对路径和目标笔记小节发送至已配置的云服务。提交 PDF 生成任务时还可发送必要页图，可能产生费用。</p>
+    <p>修改笔记仍需确认。退出后可重新选择，已受理的任务会继续运行。</p>
+    {error && <p role="alert" className="error">{error}</p>}
+    <div className="login-actions">
+      <button className="primary" disabled={busy} onClick={()=>void choose(true)}>授权并进入工作台</button>
+      <button disabled={busy} onClick={()=>void choose(false)}>仅本地阅读与查找</button>
+    </div>
+  </section></main>
 }
 
 function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
@@ -97,6 +124,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     (sort==='recent'?(b.last_sync_at || '').localeCompare(a.last_sync_at || ''):0) ||
     a.relative_path.localeCompare(b.relative_path,'zh-CN'))
   const owner = session.role === 'owner'
+  const cloud = owner && session.cloud === true
 
   async function loadPage(offset: number) {
     if (controller.current) return
@@ -142,7 +170,20 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     setSelectedId(file.file_id);setOpenFailure('');++localRead.current
     setLocal(undefined);setOpened(preference);setReference(undefined);setReading(file)
   }
+  // Both panels occupy the same drawer below the desktop breakpoint.
+  useEffect(()=>{
+    if (!homeSearch || !discovery) return
+    const narrow = window.matchMedia('(max-width: 1080px)')
+    function keepAssistant() { if (narrow.matches) setHomeSearch(false) }
+    keepAssistant()
+    narrow.addEventListener('change', keepAssistant)
+    return ()=>narrow.removeEventListener('change', keepAssistant)
+  }, [homeSearch, discovery])
   function toggleDiscovery() {setOpenFailure('');setDiscovery(x=>!x)}
+  function toggleHomeSearch() {
+    if (!homeSearch && window.innerWidth<=1080) setDiscovery(false)
+    setHomeSearch(value=>!value)
+  }
 
   function openEvidence(item:Evidence) {
     if (editing) { setOpenFailure('先保存或退出笔记编辑，再打开出处。');return }
@@ -183,7 +224,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <div className="wordmark"><span aria-hidden="true" className="mark"><Icon name="book" /></span>NoodleKB</div>
       <div className="account"><button type="button" aria-expanded={discovery} aria-controls="workbench-discovery"
         onClick={toggleDiscovery}><Icon name="book" />资料助手</button>
-        <button type="button" aria-expanded={homeSearch} onClick={()=>setHomeSearch(value=>!value)}>
+        <button type="button" aria-expanded={homeSearch} onClick={toggleHomeSearch}>
           <Icon name="search" />搜索资料</button><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
         onChange={async event => {
           const input = event.currentTarget, file = input.files?.[0]
@@ -197,7 +238,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
             const markdown = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
             if (token === localRead.current) setLocal({name:file.name,markdown})
           } catch { if (token === localRead.current) setError('无法读取此文件，请使用 UTF-8 Markdown。') }
-        }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{session.role === 'owner' ? '本人' : '只读'}</span>
+        }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{owner ? (cloud ? '本人 · 模型已授权' : '本人 · 仅本地') : '只读'}</span>
         <button onClick={signOut} disabled={signingOut}>{signingOut ? '正在退出…' : '退出'}</button></div>
     </header>
     <FolderRail expandedRail={foldersOpen} toggleRail={()=>setFoldersOpen(v=>!v)} width={folderWidth} resize={setFolderWidth} files={files} current={folder} expanded={folderExpanded} partial={more && files.length>0}
@@ -217,8 +258,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         </select></label>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      {homeSearch && <section className="home-search"><Discovery hidden={false} owner={owner}
-        close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>}
+      <section className="home-search" hidden={!homeSearch}><Discovery hidden={!homeSearch} cloud={cloud}
+        close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>
       <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
         showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest({})}}/>
@@ -231,7 +272,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     </main>
   </div>}
   {owner && <div className="generation-dock" hidden={Boolean((reading || local) && (!generationRequest?.intent || editing))}>
-    <GenerateBar file={selected} request={generationRequest} onReceipt={onReceipt} dismiss={()=>setGenerationRequest(undefined)}
+    <GenerateBar cloud={cloud} file={selected} request={generationRequest} onReceipt={onReceipt} dismiss={()=>setGenerationRequest(undefined)}
       openSaved={(source,label,note)=>{
       setGenerationRequest(undefined)
       ++localRead.current
@@ -256,7 +297,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         setGenerationRequest({intent})
         if(window.innerWidth<=1080)setDiscovery(false)
       }}
-      folder={folder} owner={owner} open={openEvidence} editTarget={editTarget} clearEdit={()=>setEditTarget(undefined)} editing={editing}/>
+      folder={folder} owner={owner} cloud={cloud} open={openEvidence} editTarget={editTarget} clearEdit={()=>setEditTarget(undefined)} editing={editing}/>
   </aside>
   </div>
   </div>
@@ -264,13 +305,18 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
 
 function App() {
   const [session, setSession] = useState<Session>()
+  const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
   const [connectionError, setConnectionError] = useState('')
   function restore() {
     setLoading(true)
     setConnectionError('')
-    api.session().then(setSession).catch(error => {
-      if (!(error instanceof ApiError && error.status === 401)) setConnectionError(errorText(error))
+    const ticket = /^#launch=([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(location.hash)
+    if (location.hash.startsWith('#launch=')) history.replaceState(null, '', location.pathname + location.search)
+    const login = ticket ? api.launch(ticket[1], ticket[2]) : api.session()
+    login.then(setSession).catch(error => {
+      if (ticket) setNotice(errorText(error))
+      else if (!(error instanceof ApiError && error.status === 401)) setConnectionError(errorText(error))
     }).finally(() => setLoading(false))
   }
   useEffect(restore, [])
@@ -278,7 +324,9 @@ function App() {
   if (connectionError) return <main className="entrance"><section className="login">
     <h1>未能连接工作台</h1><p role="alert">{connectionError}</p><button onClick={restore}>重试</button>
   </section></main>
-  return session ? <Workbench session={session} onEnd={() => setSession(undefined)} /> : <Login onLogin={setSession} />
+  if (session?.role === 'owner' && session.cloud === undefined) return <ModelAccess enter={setSession}/>
+  return session ? <Workbench session={session} onEnd={() => {setNotice('');setSession(undefined)}} />
+    : <Login onLogin={setSession} notice={notice} />
 }
 
 createRoot(document.getElementById('root')!).render(<App />)

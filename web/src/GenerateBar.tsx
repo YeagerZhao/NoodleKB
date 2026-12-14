@@ -72,7 +72,8 @@ function errorReason(code:string) {
 }
 const terminal = (state?:string) => state === 'FAILED' || state === 'COMPLETED' || state === 'CANCELLED'
 
-export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, dismiss}: {
+export function GenerateBar({cloud, file:libraryFile, request, openSaved, onReceipt, dismiss}: {
+  cloud:boolean
   file?:SourceFile; request?:{intent?:GenerationIntent}; openSaved(source:FixedSource,label:string,note:NoteDigest):void
   onReceipt(turn:string,job:string):void; dismiss():void
 }) {
@@ -83,8 +84,7 @@ export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, di
   const [expanded,setExpanded] = useState(false)
   const [detailsOpen,setDetailsOpen] = useState(false)
   const observedRequest = useRef(request)
-  const [input,setInput] = useState<{kind:Kind; path:string; allowText:boolean; allowVisual:boolean}>(
-    {kind:'auto',path:'',allowText:false,allowVisual:false})
+  const [input,setInput] = useState<{kind:Kind; path:string}>({kind:'auto',path:''})
   const [preview,setPreview] = useState<Preview>()
   const [tracked,setTracked] = useState(restore)
   const [job,setJob] = useState<Generation>()
@@ -135,7 +135,7 @@ export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, di
   },[request,tracked,libraryFile,stopped,busy])
 
   useEffect(() => {
-    setInput({kind:'auto',path:relative ? 'notes/'+relative.split('/').at(-1)!.replace(/\.pdf$/i,'-学习笔记.md') : '',allowText:false,allowVisual:false})
+    setInput({kind:'auto',path:relative ? 'notes/'+relative.split('/').at(-1)!.replace(/\.pdf$/i,'-学习笔记.md') : ''})
   }, [selected, revision, relative, intent?.turn_id])
   useEffect(() => {
     setPreview(undefined)
@@ -241,15 +241,15 @@ export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, di
     setJob(value); setUnknown(false); setWatchError('');setDetailsOpen(true)
   }
   async function submit() {
-    if (!preview || !eligible || tracked || !input.allowText || !input.path.trim() ||
+    if (!preview || !eligible || tracked || !cloud || !input.path.trim() ||
         preview.source.file_id !== selected || preview.source.revision_id !== revision ||
         preview.state !== 'PLANNED' || preview.document_kind === 'book') return
     await perform(async () => {
       const record:Tracked = {source:{file_id:preview.source.file_id,revision_id:preview.source.revision_id,
         view_id:preview.source.view_id},label:file!.relative_path, turnId:intent?.turn_id, request:{
-        ...(intent && {chat_turn_id:intent.turn_id,allow_text_cloud:input.allowText}),
+        ...(intent && {chat_turn_id:intent.turn_id,allow_text_cloud:cloud}),
         source_file_id:preview.source.file_id, document_kind:kind, preview_hash:preview.preview_hash,
-        relative_path:input.path.trim(), idempotency_key:intent?.key ?? crypto.randomUUID(), allow_visual_cloud:input.allowVisual,
+        relative_path:input.path.trim(), idempotency_key:intent?.key ?? crypto.randomUUID(), allow_visual_cloud:cloud,
       }}
       try { sessionStorage.setItem(SLOT,JSON.stringify(record)) }
       catch { throw new ApiError(409,'浏览器未允许保留提交回执。为避免刷新后重复提交，本次没有发送。') }
@@ -301,11 +301,8 @@ export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, di
         '检测到书籍。本轮工作台不支持按章提交，请使用书籍工作流。' :
         preview.state !== 'PLANNED' ? '无法自动确定类型，请选课件或论文重新预览。' :
         '将使用当前解析版本，第 '+preview.outputs[0]?.start_page+'–'+preview.outputs[0]?.end_page+' 页。完成后自动保存，不覆盖已有文件。'}</p>
-      <label><input type="checkbox" checked={input.allowText} onChange={e=>setInput({...input,allowText:e.target.checked})}/>
-        允许服务将必要原文片段交给已配置的文本模型，并保存笔记</label>
-      <label><input type="checkbox" checked={input.allowVisual} onChange={e=>setInput({...input,allowVisual:e.target.checked})}/>
-        若任务需要读图，允许将必要原文页图交给已配置的视觉模型</label>
-      <button type="submit" className="primary" disabled={busy || !input.allowText || !input.path.trim() ||
+      <p>{cloud ? '提交后将使用已授权的文本模型，必要时发送页图给视觉模型。' : '仅本地模式无法生成笔记。'}</p>
+      <button type="submit" className="primary" disabled={busy || !cloud || !input.path.trim() ||
         preview?.state !== 'PLANNED' || preview.document_kind === 'book' ||
         preview?.source.file_id !== selected || preview.source.revision_id !== revision}>开始生成</button>
     </form>}
@@ -318,9 +315,9 @@ export function GenerateBar({file:libraryFile, request, openSaved, onReceipt, di
       {job?.diagnostics?.feedback.length ? <ul>{job.diagnostics.feedback.map((line,i)=><li key={i}>{line}</li>)}</ul>:null}
       {saved && <button className="primary" onClick={()=>openSaved(tracked.source,tracked.label,
         {note_id:result!.note_id!,revision_id:result!.revision_id!,title:''})}>打开已保存笔记</button>}
-      {unknown && !job && <button disabled={busy} onClick={()=>void perform(()=>send(tracked))}>用同一提交键重试</button>}
+      {unknown && !job && <button disabled={busy || !cloud} onClick={()=>void perform(()=>send(tracked))}>用同一提交键重试</button>}
       {!stopped && watchError && <button disabled={busy} onClick={()=>setWatch(x=>x+1)}>重新查询</button>}
-      {job?.state === 'FAILED' && !figurePending && <button disabled={busy} onClick={()=>void perform(async ()=>{
+      {job?.state === 'FAILED' && !figurePending && <button disabled={busy || !cloud} onClick={()=>void perform(async ()=>{
         setDraft(undefined);setJob(await api.resume(job.job_id))
       })}>从已有进度继续</button>}
       {job?.state === 'FAILED' && (result?.draft_available === true) &&

@@ -76,15 +76,13 @@ function Turn({item,open}:{item:Run;open(item:Evidence):void}) {
   </article>
 }
 
-export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
-  owner:boolean; hidden:boolean; close():void; source?:SourceFile;fixed?:FixedSource;folder:string;open(item:Evidence):void
+export function Discovery({cloud,hidden,close,source,fixed,folder,open}:{
+  cloud:boolean; hidden:boolean; close():void; source?:SourceFile;fixed?:FixedSource;folder:string;open(item:Evidence):void
 }) {
   const [selection,setSelection]=useState<Selection>()
   const [tier,setTier]=useState<Tier>('local')
   const [target,setTarget]=useState<'sources'|'notes'>('sources')
   const [query,setQuery]=useState('')
-  const [queryCloud,setQueryCloud]=useState(false)
-  const [rerank,setRerank]=useState(false)
   const [scopeBusy,setScopeBusy]=useState(false)
   const [preflight,setPreflight]=useState('')
   const [history,setHistory]=useState<Run[]>([])
@@ -149,9 +147,9 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
     if (!selection || !question || requestRef.current || scopeBusy) return
     const effectiveTarget=target
     const effectiveTier=effectiveTarget==='notes' ? 'local' : tier
-    if (effectiveTier!=='local' && (!queryCloud || (effectiveTier==='enhanced' && !rerank))) return
+    if (effectiveTier!=='local' && !cloud) return
     const body:DiscoverRequest={scope:selection.scope,query:question,tier:effectiveTier,target:effectiveTarget,
-      allow_query_cloud:effectiveTier!=='local' && queryCloud,allow_rerank_cloud:effectiveTier==='enhanced' && rerank}
+      allow_query_cloud:effectiveTier!=='local' && cloud,allow_rerank_cloud:effectiveTier==='enhanced' && cloud}
     const id=++sequence.current,abort=new AbortController()
     requestRef.current=abort;setPreflight('');followLatest()
     setHistory(items=>[...items.slice(-15),{id,question,scope:selection.label,status:'连接资料服务…'}])
@@ -169,7 +167,7 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
     } finally {if(requestRef.current===abort)requestRef.current=null}
   }
   const chooseTier=target==='sources'
-  const allow=(!chooseTier || tier==='local' || (queryCloud && (tier!=='enhanced' || rerank)))
+  const allow=!chooseTier || tier==='local' || cloud
   const disabled=busy || scopeBusy || !selection || !query.trim() || !allow
   return <aside className="discover" id="workbench-home-search" hidden={hidden} aria-label="资料搜索"
     onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();close()}}}>
@@ -213,18 +211,13 @@ export function Discovery({owner,hidden,close,source,fixed,folder,open}:{
               <option value="sources">原文</option><option value="notes">已保存笔记</option>
             </select></label>
             {chooseTier && <label>方式 <select value={tier} onChange={e=>{
-              setTier(e.target.value as Tier);setQueryCloud(false);setRerank(false)
-            }}><option value="local">本地关键词</option>{owner&&<><option value="fast">快速 · 向量</option>
+              setTier(e.target.value as Tier)
+            }}><option value="local">本地关键词</option>{cloud&&<><option value="fast">快速 · 向量</option>
               <option value="enhanced">增强 · 双语混合</option></>}</select></label>}
           </div>
         </details>
       </div>
       {preflight && <p role="alert" className="error">{preflight}</p>}
-      {chooseTier && tier!=='local' && <label className="discover-consent"><input type="checkbox" checked={queryCloud}
-        onChange={e=>setQueryCloud(e.target.checked)}/>
-        {tier==='enhanced'?'允许查询发送给向量和翻译服务':'允许查询发送给向量服务'}</label>}
-      {chooseTier && tier==='enhanced' && <label className="discover-consent"><input type="checkbox" checked={rerank}
-        onChange={e=>setRerank(e.target.checked)}/>允许候选原文片段发送给重排服务</label>}
       <div className="discover-composer">
         <textarea aria-label="关键词" rows={2} required
           value={query} onChange={e=>setQuery(e.target.value)} maxLength={512}

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from .access import Actor
 from .errors import KnowledgeError
-from .workbench_session import COOKIE
+from .workbench_session import COOKIE, require_model_permission
 from .workbench_chat_store import ChatStore, CHAT_GENERATION_PREFIX
 from .generation_document_plan import service_document_output_preview
 from .generation_book_runner import submit_book
@@ -179,6 +179,7 @@ def install_generation_routes(app, require_actor, require_owner):
                 and (body.document_kind is None or body.preview_hash is None)):
             raise KnowledgeError("GENERATION_PREVIEW_REQUIRED", "请先确认当前原文的生成预览。", 422)
         expected_source = None
+        require_model_permission(request)
         if body.chat_turn_id:
             if not body.allow_text_cloud:
                 raise KnowledgeError("GENERATION_TEXT_CONSENT_REQUIRED", "请确认本次文本生成和保存。", 403)
@@ -228,7 +229,8 @@ def install_generation_routes(app, require_actor, require_owner):
         return app.state.generation.review_figures(job_id,body.model_dump(),actor)
 
     @router.post("/{job_id}/resume")
-    def resume(job_id: str, actor: Annotated[Actor, Depends(require_actor)]):
+    def resume(request: Request, job_id: str, actor: Annotated[Actor, Depends(require_actor)]):
+        require_model_permission(request)
         return response(app.state.generation.resume(job_id, actor=actor), 202)
 
     app.include_router(router)

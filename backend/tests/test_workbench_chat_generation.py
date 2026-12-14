@@ -1,8 +1,8 @@
 """D3 through the real browser routes and database, with local model doubles."""
 from test_generation_api import FakeGenerationModel, request_for, source_pdf
-from test_read_access import OWNER, OWNER_KEY, create_client, grant
+from test_read_access import OWNER, create_client, grant
 from test_workbench_chat import BASE, FakeModel, body, client_for, library, public
-from test_workbench_session import SAME, login
+from test_workbench_session import SAME, login_with_models
 
 GEN = "/v1/note-generation"
 
@@ -27,7 +27,7 @@ def test_recover_lost_acceptance_and_run_again_without_overwrite(database, roots
         source = source_pdf(client, roots)
         generation = client.app.state.generation
         generation.model = FakeGenerationModel()
-        login(client, OWNER_KEY)
+        login_with_models(client)
         payload = body("first", [source], "帮我把这份 PDF 整理成一篇中文复习笔记。")
         turn = ask(client, payload, SAME)
         assert turn["status"] == "generation_ready", turn
@@ -76,7 +76,7 @@ def test_intent_scope_permissions_preview_and_version(database, roots, monkeypat
         assert ask(client, browse)["status"] == "needs_clarification"
         for key, question in (("how", "如何生成笔记？"), ("no", "不要生成笔记")):
             assert ask(client, body(key, [md], question))["status"] != "generation_ready"
-        login(client, OWNER_KEY)
+        login_with_models(client)
         turn = ask(client, body("ok", [pdf], "生成笔记"), SAME)
         post = settings(client, pdf, turn)
         for change, status in (({"allow_text_cloud": False}, 403), ({"preview_hash": None}, 422),
@@ -105,7 +105,7 @@ def test_chat_text_consent_does_not_authorize_page_images(database, roots):
         vision = FakeVision()
         client.app.state.generation = GenerationService(service, SectionModel(), vision_client=vision,
                                                          allow_vision_cloud=True)
-        login(client, OWNER_KEY)
+        login_with_models(client)
         turn = ask(client, body("images", [source], "请帮我生成这份 PDF 的笔记"), SAME)
         post = settings(client, source, turn)
         refusal = client.post(GEN, headers=SAME, json=post)

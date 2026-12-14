@@ -568,9 +568,13 @@ does not grant publication rights: use the separately authorized
 
 ### 工作台右栏取证
 
+[本机启动器](src/noodlekb/workbench_launch.py)读取根目录 `.env` 和覆盖配置 `.env.local`。它通过 `http://127.0.0.1:5173` 请求随机串，用本人密钥对用途、浏览器来源和随机串做 HMAC-SHA256 签名。浏览器仅收到 60 秒内可用一次的证明，页面立即清除地址片段，再同源提交给 `POST /v1/workbench/launch`。[会话服务](src/noodlekb/workbench_session.py)签发限 `/v1` 的 HttpOnly、SameSite=Strict Cookie。仅供受信任的本机开发环境和单进程 API 使用。
+
+本人登录后同源调用一次 `PUT /v1/workbench/session/models`，提交 `{"cloud":true}` 或 `{"cloud":false}`。未选或仅本地时，服务端拒绝浏览器外发。选择在本次登录的对话、首页检索、改写和 PDF 生成中共用。更改须退出重登。退出不取消已受理的任务。只读用户不能授权，Bearer 调用和 MCP 配置独立。下表是请求字段，浏览器根据登录选择和档位填入。
+
 `POST /v1/workbench/chat/turns` 的常规原文问答直接调用与 MCP 相同的 [G2 证据服务](src/noodlekb/rag_search.py)。右栏先解析为当前获权的文件、修订和视图，随检索条件下推。每次外发前复核轮次与选区，返回后只把筛选通过的固定位置和摘录用于回答。MCP 继续按客户端配置和请求起点快照授权。首页发现与兼容 HTTP 搜索保留原接口语义。
 
-| 本轮选择 | 请求与外发范围 |
+| 取证方式 | 请求与外发范围 |
 | --- | --- |
 | 未授权云检索 | 省略 `preset` 且 `allow_query_cloud=false`。本地词法取证。生成回答仍需独立许可 |
 | Fast | 本人设置 `allow_query_cloud=true`，可省略 `preset` 或传 `fast`。仅原问发给向量服务，严格阈值后在 Top5 内去重 |
