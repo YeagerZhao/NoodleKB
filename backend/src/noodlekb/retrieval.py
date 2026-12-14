@@ -149,6 +149,22 @@ def lexical_candidates(service, query, prefix, kind, top_k, actor):
     return bm25_candidates(service, query, prefix, kind, top_k, actor)
 
 
+def _distinct_page_hits(candidates, limit):
+    """Repeated slide captions on the same physical page should occupy one chat slot."""
+    seen, hits = set(), []
+    for item in candidates:
+        page = item["locator"].get("page")
+        if page is not None:
+            key = (item["file_id"], item["revision_id"], item["view_id"], page, item["text"])
+            if key in seen:
+                continue
+            seen.add(key)
+        hits.append(item)
+        if len(hits) == limit:
+            break
+    return hits
+
+
 def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=None, allow_cloud=False, allow_rerank_cloud=False, preset=None):
     """No hidden indexing, query expansion, fallback algorithms or search-loop retries."""
     service._require_running()
@@ -182,10 +198,13 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
         validate_request(service, requested_mode, allow_rerank_cloud)
         actual_mode, degraded_reason, vector_info = requested_mode, None, None
         rerank_info, rerank_state = None, None
+        # Only fixed workbench selections. Reuse one ranked pool, before source reads.
+        chat = actor.selected_retrieval is not None and requested_mode in {"lexical", "hybrid"} and not allow_rerank_cloud
+        pool_size = 20 if chat else top_k
         if requested_mode == "lexical":
             if not query_expression(query):
                 raise KnowledgeError("INVALID_QUERY", "查询未包含可检索的词。", 422)
-            candidates = lexical_candidates(service, query, prefix, kind, top_k, actor)
+            candidates = lexical_candidates(service, query, prefix, kind, pool_size, actor)
         else:
             from .vector_retrieval import vector_candidates
             vectors, vector_info = vector_candidates(service, query, prefix, kind,
@@ -200,7 +219,9 @@ def search(service, query, prefix=None, kind=None, top_k=5, actor=OWNER, mode=No
                     pool, rerank_info, rerank_state = rerank_candidates(service, query, lexical, vectors, actor, prefix, kind, vector_info)
                     candidates = pool[:top_k]
                 else:
-                    candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=top_k)]
+                    candidates = [item | {"score": item["rrf_score"]} for item in rrf_merge(lexical, vectors, limit=pool_size)]
+        if chat:
+            candidates = _distinct_page_hits(candidates, top_k)
     verified = []
     for candidate in candidates:
         args = _read_args(candidate["file_id"], candidate["revision_id"], candidate["view_id"], candidate["locator"])

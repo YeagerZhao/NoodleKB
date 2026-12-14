@@ -10,7 +10,7 @@ from noodlekb.access import Actor, OWNER
 from noodlekb.errors import KnowledgeError
 from noodlekb.parsing.pdf import normalize_blocks
 from noodlekb.workbench_chat_evidence import read_source_page, search_in_scope
-from test_pdf_ingest import FakeParser, complete
+from test_pdf_ingest import FIXTURES, FakeParser, complete
 from test_read_access import app_for, create_client, grant
 
 KEYS = ("file_id", "revision_id", "view_id")
@@ -56,6 +56,28 @@ def test_model_free_search_and_same_page_citations(monkeypatch):
     assert len(service.calls) == 2  # Pinned page read reused by both independent spans.
     packed = search_in_scope(service, OWNER, (A,), "Orchid", budget=1)
     assert packed == {"evidence": [], "ranked_hit_count": 2, "budget_limited": True}
+
+
+def test_pg_repeated_pdf_labels_leave_room_for_other_evidence(database, roots):
+    class Slides(FakeParser):
+        def download(self, url, page_count, policy):
+            self._call("download", policy)
+            return normalize_blocks([
+                *[{"type": "text", "text": "Link distance minimum", "page_idx": 0} for _ in range(6)],
+                {"type": "text", "text": "Link distance minimum", "page_idx": 1},
+                {"type": "text", "text": "Link distance maximum", "page_idx": 1},
+            ], page_count)
+
+    with TestClient(app_for(database, roots)) as client:
+        service = client.app.state.service
+        (roots[0] / "slides.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+        doc = complete(service, Slides(), service.sync_pdf("slides.pdf", allow_cloud=True)["job_id"])
+        service.index_documents()
+        hits = search_in_scope(service, OWNER, (source_key(doc),), "Link distance")["evidence"]
+        assert len(hits) == 3
+        assert {(h["locator"]["page"], h["quote"]) for h in hits} == {
+            (1, "Link distance minimum"), (2, "Link distance minimum"), (2, "Link distance maximum")}
+        assert len(service.search("Link distance", mode="lexical")["matches"]) == 5
 
 
 def test_rejects_empty_pre_scoped_or_unexpected_hits():
@@ -122,8 +144,6 @@ def test_pg_scope_before_ranking_and_stale_is_not_no_matches(database, roots, mo
 
 
 def test_pg_fixed_pdf_page_after_new_revision_and_revocation(database, roots):
-    from test_pdf_ingest import FIXTURES
-
     with TestClient(app_for(database, roots)) as client:
         service = client.app.state.service
         path = roots[0] / "lecture.pdf"

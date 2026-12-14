@@ -41,7 +41,9 @@ class Route(Contract):
 
 class Paragraph(Contract):
     text: str = Field(min_length=1, max_length=3000)
-    evidence_ids: list[str] = Field(min_length=1, max_length=8)
+    # A model may append an uncited gap explanation to an otherwise grounded answer.
+    # Validate each paragraph against the actual retrieved IDs before displaying it.
+    evidence_ids: list[str] = Field(max_length=8)
 
 
 class Answer(Contract):
@@ -78,7 +80,8 @@ ANSWER_PROMPT = (
     "只有正文时明确未核对图表，不把正文数字当成图表数据。冲突分别陈述并引用。"
     '只输出 JSON {"status":"answered|partial|insufficient","paragraphs":'
     '[{"text":"中文段落","evidence_ids":["evidence_id"]}]}。'
-    "每个事实段落引用实际支持它的证据；完全缺证返回 insufficient 和空段落。"
+    "每段至少引用一个实际支持该段的证据 id。部分有据时返回 partial，只写有依据的部分，"
+    "不要把缺证说明放进 paragraphs。完全缺证返回 insufficient 和空数组。"
 )
 
 
@@ -257,7 +260,8 @@ def build_graph(service, actor, model, stage, guard, observe, *, allow_query_clo
         if output.status == "insufficient":
             return _outcome("insufficient", reason="model_found_no_support")
         allowed = {e["evidence_id"]: e for e in state["evidence"]}
-        paragraphs = [p for p in output.paragraphs if p.text.strip() and set(p.evidence_ids) <= allowed.keys()]
+        paragraphs = [p for p in output.paragraphs
+                      if p.text.strip() and p.evidence_ids and set(p.evidence_ids) <= allowed.keys()]
         if not paragraphs:
             return _outcome("insufficient", reason="invalid_or_missing_citations")
         refs = list(dict.fromkeys(ref for p in paragraphs for ref in p.evidence_ids))

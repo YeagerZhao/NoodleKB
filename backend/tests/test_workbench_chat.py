@@ -255,6 +255,7 @@ def test_budget_drop_not_reported_as_retrieval_miss_and_partial_keeps_valid_para
         def invoke(self, task, data, *, guard):
             answer, usage = super().invoke(task, data, guard=guard)
             answer["paragraphs"].append({"text": "Unverified table claim", "evidence_ids": ["fake"]})
+            answer["paragraphs"].append({"text": "Uncited assertion", "evidence_ids": []})
             return answer, usage
 
     with client_for(database, roots, PartialModel()) as client:
@@ -263,6 +264,7 @@ def test_budget_drop_not_reported_as_retrieval_miss_and_partial_keeps_valid_para
         result = public(client, handle)["result"]
         assert result["status"] == "partial" and len(result["paragraphs"]) == 1
         assert "Unverified table claim" not in str(result)
+        assert "Uncited assertion" not in str(result)
         monkeypatch.setattr("noodlekb.workbench_chat_graph.search_in_scope",
                             lambda *args, **kwargs: search_in_scope(*args, **kwargs, budget=1))
         handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("budget", [a])).json()
