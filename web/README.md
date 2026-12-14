@@ -85,6 +85,12 @@ refers to the last confirmed section. Expand **本轮执行记录** to see which
 steps the program selected and which the model chose. If the target is
 ambiguous, open the note and select **更多 → 让资料助手提议修改**.
 
+## Organize originals
+
+Sync the folder, then use “预览整理” on a folder row or type “先看看收件箱里哪些资料能整理” in the assistant. Check the old and new locations before saying “执行刚才可直接归位的”. For a fresh, rule-only run, say “按规则整理收件箱”. The owner can also request “智能分类收件箱” with model access enabled. Select a proposed destination and confirm the single-file plan to apply it.
+
+The tab remembers the plan ID. Reloading queries receipts without submitting another move. A partially completed batch displays each outcome. Review pending operations before starting a new plan. Use “其他预览选项” to preview a named client's access to a particular source revision and its linked note versions. A separate action confirms the grant. Rejecting the remaining proposal leaves completed items intact. See the [backend contract](../backend/README.md#原件整理).
+
 ## Session boundaries
 
 The server session expires after eight hours or on process restart. Browser

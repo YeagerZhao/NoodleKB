@@ -78,6 +78,25 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 
 本轮不批量重解析。更新代码后，已有资料仍可读；下次显式同步才按新规则生成需要的新视图。若已有双视图，不要直接退回早期只允许单视图的读取代码，应保留兼容读取逻辑再评估回退。
 
+### 原件整理
+
+升级前先停止本机 API，使用当前库配置运行上文的 `alembic upgrade head`。迁移 0011 保存移动回执和客户端撤权版本，0012 保存整理计划。若更换资料根，应使用单独的数据库和内部数据目录，不可直接替换旧库绑定。原库的客户端授权不会跨库继承。
+
+所有路径以 `/v1/workbench/organization` 开头，要求本人身份。浏览器沿用工作台同源会话。外部 MCP 未增加整理工具。
+
+| 方法与相对路径 | 用途 |
+| --- | --- |
+| `POST /preview` | 传入 UUID 格式的 `request_id`，可选 `prefix`、`file_ids`、`intelligent` 或 `share_client_id`。默认只预览已登记的 `00_inbox`。计划号即请求号，重复请求复用结果 |
+| `GET /plans/{plan_id}` | 查询原计划、逐项状态和回执，刷新不执行写入 |
+| `POST /plans/{plan_id}/assign` | 传新 `request_id`、原计划内的 `file_id` 和允许的 `destination` 目录，创建单项待核对计划 |
+| `POST /plans/{plan_id}/execute` | 仅提交原计划可执行的 `file_ids`。共享提案还须本人核对客户端、来源修订与关联笔记版本并显式提交 `confirm_share=true` |
+| `POST /plans/{plan_id}/reject` | 取消未执行的项，已完成的移动与授权保持不变 |
+| `POST /agent` | 传 `request_id`、`text`，可带当前 `prefix` 和 `plan_id`。只有明确指令触发普通归位，问答和笔记任务沿用原入口 |
+
+[本地规则](src/noodlekb/organization_plan.py)只接受 `00_inbox` 和 `sources` 树下已登记的普通 Markdown、PDF 原件。目标是已存在的四类一级目录。默认前缀为“课程- / 课件- / Lecture”“论文- / Paper”“书籍- / Book”“项目- / Project”。不从资料中执行脚本或读取规则，不整理受管笔记。未解析 PDF 可按文件名判断。智能预览需要会话和服务的云许可，仅对规则无法确定且有解析版本的原件按需读取标题和最多 900 字的摘录，PDF 限第一页。只给建议，采纳后另行执行。
+
+[移动服务](src/noodlekb/organization_operations.py)使用计划号与文件 ID 标识一次操作。每项独立提交，逐项重验身份、内容、规则、授权与占用。Windows 同卷移动不覆盖、不静默更名。已受理的 `PREPARED` 从原计划核对，`COMPLETED` 表示已登记，`CONFLICT` 需排除冲突后重新预览，`NEEDS_REVIEW` 保留现场及路径供人工核对。不要删除记录或盲目重新移动。中断的模型规划不会因查询自动重发。
+
 ## 5. 开发检查与限制
 
 从 backend 目录启动云解析消费者时，在上述 Uvicorn 命令里同时加载两个环境文件：
