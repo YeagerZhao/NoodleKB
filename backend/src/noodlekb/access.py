@@ -103,12 +103,15 @@ class AccessService:
             client = session.get(ReadClient, client_id)
             if client is None:
                 raise KnowledgeError("CLIENT_NOT_FOUND", "找不到该客户端。", 404)
+            if client.enabled and not enabled:
+                client.revocation_version += 1
             client.enabled = enabled
         return {"client_id": client_id, "enabled": enabled}
 
     def set_grant(self, client_id, file_id, revision_id, view_id, allowed):
         with self.service.job_transaction() as session:
-            if session.get(ReadClient, client_id) is None:
+            client = session.get(ReadClient, client_id)
+            if client is None:
                 raise KnowledgeError("CLIENT_NOT_FOUND", "找不到该客户端。", 404)
             revision = session.get(FileRevision, revision_id)
             view = session.get(ParsedView, view_id)
@@ -120,8 +123,12 @@ class AccessService:
             grant = session.get(ClientGrant, identity)
             if allowed and grant is None:
                 session.add(ClientGrant(client_id=client_id, file_id=file_id, revision_id=revision_id, view_id=view_id))
-            elif not allowed and grant is not None:
-                session.delete(grant)
+            elif not allowed:
+                # A pending organization approval must not re-grant access,
+                # even if this client had no active grant when it was revoked.
+                client.revocation_version += 1
+                if grant is not None:
+                    session.delete(grant)
         return {"client_id": client_id, "file_id": file_id, "revision_id": revision_id, "view_id": view_id,
                 "allowed": allowed}
 

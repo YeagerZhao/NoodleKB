@@ -17,6 +17,7 @@ class ReadClient(Base):
     client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
     enabled: Mapped[bool] = mapped_column(Boolean)
+    revocation_version: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
 class ClientGrant(Base):
@@ -26,6 +27,24 @@ class ClientGrant(Base):
     file_id: Mapped[str] = mapped_column(String(36), ForeignKey("files.file_id"), primary_key=True)
     revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"), primary_key=True)
     view_id: Mapped[str] = mapped_column(String(36), ForeignKey("parsed_views.view_id"), primary_key=True)
+
+
+class OrganizationOperation(Base):
+    __tablename__ = "organization_operations"
+    __table_args__ = (
+        CheckConstraint("state IN ('PREPARED','COMPLETED','CONFLICT','NEEDS_REVIEW')",
+                        name="ck_organization_operation_state"),
+        Index("ix_organization_pending", "state", postgresql_where=text("state IN ('PREPARED','NEEDS_REVIEW')")),
+    )
+
+    operation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    request_digest: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(String(16))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class LibraryBinding(Base):

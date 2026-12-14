@@ -61,6 +61,11 @@ def _discover(service: FileService, errors: list):
 
 
 def sync_folder(service: FileService) -> dict:
+    with service._inventory_lock:
+        return _sync_inventory(service)
+
+
+def _sync_inventory(service: FileService) -> dict:
     service._require_running()
     files, errors = [], []
     candidates, visited, unsupported = _discover(service, errors)

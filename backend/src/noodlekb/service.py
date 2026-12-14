@@ -74,6 +74,9 @@ class FileService:
         self.enhanced_min_score = parse_threshold(enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE")
         self._guard = None
         self._write_lock = threading.Lock()
+        # A discovery snapshot must not race a managed rename. Always take
+        # this before _write_lock and never reacquire it from single-file sync.
+        self._inventory_lock = threading.Lock()
         self.warmup_timing = {}
 
     def start(self):
@@ -174,6 +177,9 @@ class FileService:
         ))
 
     def _check_input_identity(self, session, file, identity, key, fingerprint):
+        from .file_lifecycle import pending_move_paths
+        if key in pending_move_paths(session):
+            raise KnowledgeError("ORGANIZATION_PENDING", "归档操作尚待核对，请先恢复原操作。", 409)
         require_same_identity(file, identity)
         if file is not None and file.fs_identity is None and file.observed_revision_id:
             previous = session.get(FileRevision, file.observed_revision_id)

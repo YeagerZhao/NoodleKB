@@ -1,0 +1,260 @@
+"""Owner-only organization. Preview freezes a candidate, execution trusts only its stored copy."""
+import re
+from threading import Lock
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import organization_operations as moves
+from .access import OWNER
+from .errors import KnowledgeError
+from .organization_commands import assignment, intent
+from .organization_plan import build_plan, check_destination, current_rule_digest
+from .organization_store import read_plan, reject_plan, reserve_plan
+from .workbench_session import require_model_permission
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Preview(Body):
+    request_id: UUID
+    prefix: str = Field(default="00_inbox", min_length=1, max_length=4096)
+    file_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=200)
+    intelligent: bool = Field(default=False, strict=True)
+    share_client_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class Assign(Body):
+    request_id: UUID
+    file_id: UUID
+    destination: str = Field(max_length=100)
+
+
+class Execute(Body):
+    file_ids: list[UUID] = Field(min_length=1)
+    confirm_share: bool = Field(default=False, strict=True)
+
+
+class Command(Body):
+    request_id: UUID
+    text: str = Field(min_length=1, max_length=512)
+    prefix: str | None = Field(default=None, min_length=1, max_length=4096)
+    plan_id: UUID | None = None
+
+
+def _fail(code, message):
+    raise KnowledgeError("ORGANIZATION_" + code, message, 409)
+
+
+def _key(plan, item):
+    return f"{plan['plan_id']}:{item['file_id']}"
+
+
+def _public(service, plan):
+    receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in plan["items"]))
+    items = []
+    for item in plan["items"]:
+        data = {k: v for k, v in item.items() if k not in {"fs_identity", "impact_digest", "observation_error"}}
+        if receipt := receipts.get(_key(plan, item)):
+            data["operation"] = receipt
+        items.append(data)
+    return {**plan, "items": items}
+
+
+def _check_plan(service, plan):
+    if plan["rejected"]:
+        _fail("REJECTED", "该计划已取消，请重新预览。")
+    if plan["rule_digest"] != current_rule_digest(service):
+        _fail("RULE_CHANGED", "整理规则已变化，请重新预览。")
+
+
+def _impact(service, item, client_id):
+    item["share_client_id"] = client_id
+    if item["status"] == "keep":
+        return
+    if client_id and not item["view_id"]:
+        item.update(status="keep", reason="尚无可授权的解析版本，本次不移动或共享。", code="view_required")
+        return
+    snapshot = moves.share_impact(service, item["file_id"], item["revision_id"], item["view_id"], client_id)
+    item["impact_digest"] = snapshot["impact_digest"]
+    if client_id:
+        item["sharing_changed"] = snapshot["sharing_changed"]
+        item["affected_notes"] = snapshot["affected_notes"]
+        if item["status"] == "ready":
+            item["reason"] = "仅在确认后移动并向指定客户端授权此修订及关联笔记。"
+
+
+def _preview(service, body, request, *, action="preview", model=None):
+    if body.intelligent:
+        require_model_permission(request)
+        if not service.allow_generation_cloud:
+            raise KnowledgeError("ORGANIZATION_CLOUD_DISABLED", "服务未允许使用模型分类。", 403)
+
+    def build():
+        ids = None if body.file_ids is None else [str(i) for i in body.file_ids]
+        plan = build_plan(service, OWNER, prefix=body.prefix, file_ids=ids)
+        if body.intelligent:
+            from .organization_graph import enrich_plan
+
+            plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model)
+        for item in plan["items"]:
+            _impact(service, item, body.share_client_id)
+        return plan
+
+    return reserve_plan(service, str(body.request_id), [action, body.model_dump(mode="json")], build)
+
+
+def _assigned(service, plan_id, body):
+    def build():
+        plan = read_plan(service, plan_id)
+        _check_plan(service, plan)
+        receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in plan["items"]))
+        if any(receipt["state"] == "PREPARED" for receipt in receipts.values()):
+            _fail("PENDING", "请先从原计划恢复已经受理的操作。")
+        item = next((x for x in plan["items"] if x["file_id"] == str(body.file_id)), None)
+        if not item or item["status"] == "keep" or _key(plan, item) in receipts:
+            _fail("ASSIGN", "请重新预览可归位的原件。")
+        candidate = check_destination(service, item, body.destination)
+        if candidate["status"] != "ready":
+            _fail("ASSIGN", candidate["reason"])
+        candidate.update(rule_id=None, reason="本人指定目标，核对后可执行。", code="assigned")
+        _impact(service, candidate, item.get("share_client_id"))
+        return dict(items=[candidate], manual=True, prefix=plan["prefix"], rule_digest=plan["rule_digest"])
+
+    result = reserve_plan(service, str(body.request_id), ["assign", plan_id, body.model_dump(mode="json")], build)
+    # A manual destination is a new single-file proposal. An older sharing
+    # confirmation must not remain usable in another tab.
+    if result["items"][0].get("share_client_id"):
+        reject_plan(service, plan_id)
+    return result
+
+
+def _execute(service, plan, file_ids, confirm_share=False):
+    selected = set(file_ids)
+    items = [i for i in plan["items"] if i["file_id"] in selected]
+    if len(items) != len(selected) or any(i["status"] != "ready" for i in items):
+        _fail("NOT_READY", "只能执行计划内已核对的可归位项。")
+    if any(i.get("share_client_id") for i in items) and not confirm_share:
+        _fail("SHARE_REQUIRED", "请先确认共享对象、目标和受影响的来源笔记。")
+    if plan["rejected"]:
+        _fail("REJECTED", "该计划已取消，请重新预览。")
+    if plan["rule_digest"] != current_rule_digest(service):
+        # Already accepted intents must still reach recovery. No fresh moves
+        # may start with stale rules, even in a partially accepted batch.
+        receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in items))
+        items = [i for i in items if _key(plan, i) in receipts]
+        if not items:
+            _fail("RULE_CHANGED", "整理规则已变化，请重新预览。")
+    for item in items:
+        moves.execute_move(service, OWNER, {**item, "rule_digest": plan["rule_digest"]},
+                           idempotency_key=_key(plan, item), confirm_share=confirm_share)
+    return _public(service, plan)
+
+
+def _reject(service, plan_id):
+    plan = _public(service, read_plan(service, plan_id))
+    if any(i.get("operation", {}).get("state") in ("PREPARED", "NEEDS_REVIEW") for i in plan["items"]):
+        _fail("PENDING", "有操作已受理，需先核对原操作结果。")
+    reject_plan(service, plan_id)
+    return {**plan, "rejected": True}
+
+
+def _answer(action, message, plan=None):
+    return dict(action=action, message=message, plan=plan)
+
+
+def _respond(service, request, body, decisions, model):
+    text = body.text.strip()
+    action = intent(text, has_plan=bool(body.plan_id))
+    plan_id = str(body.plan_id)
+    if action == "unhandled":
+        return _answer(action, "")
+    if action == "clarify":
+        return _answer(action, "请在计划中核对具体目标。共享需要单独确认，尚未执行。")
+    if action in ("preview", "intelligent", "organize") and "共享" in text:
+        return _answer("clarify", "请先预览目录，再在“其他预览选项”指定共享客户端并核对影响。")
+    if action == "organize" and body.plan_id:
+        previous = _public(service, read_plan(service, plan_id))
+        if not previous["rejected"] and any(
+            i.get("share_client_id") and not i.get("operation") for i in previous["items"]
+        ):
+            return _answer("clarify", "请先核对共享范围并确认或拒绝。", previous)
+    if action in ("execute", "assign", "reject"):
+        with decisions:
+            if action == "reject":
+                return _answer("reject", "已取消未执行的计划项，已完成的操作保持不变。", _reject(service, plan_id))
+            plan = read_plan(service, plan_id)
+            if action == "assign":
+                choice = assignment(text, plan["items"])
+                if not choice:
+                    return _answer("clarify", "请指定一份原件，例如“第2项放到课程”。")
+                new = _assigned(service, plan_id, Assign(request_id=body.request_id, file_id=choice[0],
+                                                         destination=choice[1]))
+                return _answer("assign", "已更新该项的目标，请核对后执行。", _public(service, new))
+            if any(i.get("share_client_id") for i in plan["items"]):
+                return _answer("clarify", "请在计划中明确确认共享范围。", _public(service, plan))
+    else:
+        if re.search("当前目录|这个目录|当前文件夹|这个文件夹", text) and not body.prefix:
+            return _answer("clarify", "请先在资料库选择收件箱或原件目录。")
+        prefix = body.prefix or "00_inbox"
+        if re.search("收件箱|待整理区|00_inbox", text, re.I):
+            prefix = "00_inbox"
+        elif "sources" in text.lower():
+            prefix = "sources"
+        plan = _preview(service, Preview(request_id=body.request_id, prefix=prefix,
+                                        intelligent=action == "intelligent"), request, action=action, model=model)
+        if action != "organize":
+            return _answer("preview", "已生成整理建议，原件未移动。", _public(service, plan))
+    with decisions:
+        # A previous identical request or another tab may have cancelled the plan.
+        current = read_plan(service, plan["plan_id"])
+        ready = [i["file_id"] for i in current["items"] if i["status"] == "ready"]
+        if not ready:
+            return _answer("preview", "没有可直接归位的原件，请检查计划或先同步目录。", _public(service, current))
+        result = _execute(service, current, ready)
+        done = sum(i.get("operation", {}).get("state") == "COMPLETED" for i in result["items"])
+        return _answer("execute", f"本计划已归位 {done} 份，另有 {len(result['items']) - done} 份未完成。", result)
+
+
+def install_organization(app, require_owner, *, model=None):
+    routes = APIRouter(prefix="/v1/workbench/organization", dependencies=[Depends(require_owner)])
+    # FileService already enforces a single running local instance per database.
+    # Serialize rejection/assignment with execution, not with model inference.
+    decisions = Lock()
+
+    @routes.post("/preview")
+    def preview(body: Preview, request: Request):
+        service = app.state.service
+        return _public(service, _preview(service, body, request, model=model))
+
+    @routes.get("/plans/{plan_id}")
+    def read(plan_id: UUID):
+        service = app.state.service
+        return _public(service, read_plan(service, str(plan_id)))
+
+    @routes.post("/plans/{plan_id}/assign")
+    def assign(plan_id: UUID, body: Assign):
+        service = app.state.service
+        with decisions:
+            return _public(service, _assigned(service, str(plan_id), body))
+
+    @routes.post("/plans/{plan_id}/execute")
+    def execute(plan_id: UUID, body: Execute):
+        service = app.state.service
+        with decisions:
+            return _execute(service, read_plan(service, str(plan_id)),
+                            [str(i) for i in body.file_ids], body.confirm_share)
+
+    @routes.post("/plans/{plan_id}/reject")
+    def reject(plan_id: UUID):
+        with decisions:
+            return _reject(app.state.service, str(plan_id))
+
+    @routes.post("/agent")
+    def agent(body: Command, request: Request):
+        return _respond(app.state.service, request, body, decisions, model)
+
+    app.include_router(routes)

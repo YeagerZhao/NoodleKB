@@ -107,7 +107,7 @@ def identity_of(stream) -> str:
     return identity
 
 
-def _windows_stream(target, *, create, writable):
+def _windows_stream(target, *, create, writable, for_rename=False):
     import ctypes
     from ctypes import wintypes
     import msvcrt
@@ -121,6 +121,8 @@ def _windows_stream(target, *, create, writable):
     close_handle.argtypes = [wintypes.HANDLE]
     close_handle.restype = wintypes.BOOL
     access = 0x80000000 | (0x40000000 if writable else 0)  # GENERIC_READ/WRITE
+    if for_rename:
+        access |= 0x00010000  # DELETE is required to rename the opened file.
     handle = create_file(str(target), access, 0, None, 1 if create else 3,
                          0x80 | 0x00200000, None)  # NORMAL | OPEN_REPARSE_POINT
     if handle == ctypes.c_void_p(-1).value:

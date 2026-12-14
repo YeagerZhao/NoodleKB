@@ -10,11 +10,22 @@ from pathlib import Path
 from sqlalchemy import select
 
 from .errors import KnowledgeError
-from .models import FileRevision, SourceFile
+from .models import FileRevision, OrganizationOperation, SourceFile
 
 
 def path_key(path: str) -> str:
     return os.path.normcase(path).replace("\\", "/")
+
+
+def pending_move_paths(session):
+    plans = session.scalars(select(OrganizationOperation.payload).where(
+        OrganizationOperation.state.in_(("PREPARED", "NEEDS_REVIEW"))))
+    return {path_key(plan[key]) for plan in plans for key in ("from_path", "to_path")}
+
+
+def update_position(file, displayed, target_key, now):
+    file.relative_path, file.path_key = displayed, target_key
+    file.withdrawn_at, file.observation_error, file.last_sync_at = None, None, now
 
 
 def file_identity(info) -> str | None:
@@ -84,9 +95,13 @@ def reconcile_paths(service, candidates, complete):
     observed = {path_key(path.as_posix()): path for path in candidates}
     moved, withdrawn = [], []
     with service.job_transaction() as session:
+        # The durable operation is authoritative until its owner recovers it.
+        # Neither path can be claimed or withdrawn by ordinary reconciliation.
+        reserved = pending_move_paths(session)
+        held = [observed.pop(key) for key in sorted(reserved & observed.keys())]
         by_path = {file.path_key: file for file in session.scalars(
             select(SourceFile).where(SourceFile.withdrawn_at.is_(None))
-        )}
+        ) if file.path_key not in reserved}
         new = observed.keys() - by_path.keys()
         available = set(new)
         try:
@@ -103,7 +118,7 @@ def reconcile_paths(service, candidates, complete):
 
             if not complete:
                 pending = available if displaced or by_path.keys() - observed.keys() else set()
-                return moved, withdrawn, [observed[key] for key in sorted(pending)], True
+                return moved, withdrawn, held + [observed[key] for key in sorted(pending)], True
 
             targets = defaultdict(list)
             if any(file.fs_identity for file in displaced.values()):
@@ -139,7 +154,7 @@ def reconcile_paths(service, candidates, complete):
         except (OSError, KnowledgeError) as error:
             if isinstance(error, KnowledgeError) and error.status >= 500:
                 raise
-            return moved, withdrawn, [observed[key] for key in sorted(available)], True
+            return moved, withdrawn, held + [observed[key] for key in sorted(available)], True
 
         now = datetime.now(timezone.utc)
         for file in displaced.values():
@@ -155,6 +170,5 @@ def reconcile_paths(service, candidates, complete):
             displayed, target_key, revision_id = match
             moved.append({"from_path": file.relative_path, "to_path": displayed,
                           "file_id": file.file_id, "revision_id": revision_id})
-            file.relative_path, file.path_key = displayed, target_key
-            file.withdrawn_at, file.observation_error, file.last_sync_at = None, None, now
-        return moved, withdrawn, [], False
+            update_position(file, displayed, target_key, now)
+        return moved, withdrawn, held, bool(reserved)
