@@ -79,11 +79,11 @@ class NoteService:
                                source_scope=source_scope, actor=actor)
 
     def edit_note(self, note_id, *, base_revision_id, idempotency_key, relative_path, title, markdown,
-                  source_file_id, source_revision_id, source_view_id, source_scope, actor=OWNER):
+                  source_file_id, source_revision_id, source_view_id, source_scope, actor=OWNER, before_edit=None):
         return self._save_note(note_id, base_revision_id, idempotency_key=idempotency_key, relative_path=relative_path,
                                title=title, markdown=markdown, source_file_id=source_file_id,
                                source_revision_id=source_revision_id, source_view_id=source_view_id,
-                               source_scope=source_scope, actor=actor)
+                               source_scope=source_scope, actor=actor, before_edit=before_edit)
 
     def create_generated_note(self, *, idempotency_key, relative_path, title, markdown, source_file_id,
                               source_revision_id, source_view_id, source_scope, generation_job_id,
@@ -95,7 +95,7 @@ class NoteService:
                                source_scope=source_scope, actor=actor,
                                _generated=(generation_job_id, assembly_manifest))
 
-    def _save_note(self, note_id, base_revision_id, *, actor, _generated=None, **request):
+    def _save_note(self, note_id, base_revision_id, *, actor, _generated=None, before_edit=None, **request):
         if not actor.is_owner and _generated is None:
             require_owner(actor)
         self.service._require_running()
@@ -123,6 +123,9 @@ class NoteService:
                     operation_id = None
             if operation_id is not None:
                 return self.operations._apply_locked(operation_id)
+            # Recheck the live source under the same lock as sync, only for new edits.
+            if before_edit is not None:
+                before_edit()
             if note_id is not None:
                 # Deterministic capability failures must not reserve the path.
                 require_note_edit_supported()

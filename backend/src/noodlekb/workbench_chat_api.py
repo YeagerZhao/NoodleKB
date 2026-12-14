@@ -13,7 +13,8 @@ from starlette.concurrency import run_in_threadpool
 from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
-from .workbench_chat_edit import Target, build_edit_graph, decide_proposal
+from .workbench_chat_edit import MAX_TOOLS, Target, build_edit_graph, check_current_source, decide_proposal
+from .workbench_chat_followup import bind_edit, edit_request
 from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
 from .workbench_discovery import Scope
 from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
@@ -75,6 +76,9 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     turn_id = handle["turn_id"]
     start = monotonic()
     stages, calls = [], []
+    task = (handle.get("result") or {}).get("task")
+    tools = []
+    sends = 0
 
     def update(stage, **fields):
         if not store.advance(actor, turn_id, execution_id, stage, **fields):
@@ -82,6 +86,17 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
 
     def guard():
         store.guard(actor, turn_id, execution_id)
+        if task and edit_target:
+            check_current_source(service, actor, scope)
+            if notes.read_note(edit_target.note_id, actor=actor)["revision_id"] != edit_target.revision_id:
+                raise KnowledgeError("NOTE_VERSION_CONFLICT", "笔记已更新，请重新打开。", 409)
+
+    def count_send():
+        nonlocal sends
+        sends += 1
+
+    # The provider adapter calls this once per physical POST, including retries.
+    guard.reserve_physical_send = count_send
 
     def stage(label):
         stages.append((label, monotonic()))
@@ -93,12 +108,17 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     try:
         guard()
         scope = store.execution_scope(actor, turn_id)
-        history = store.model_history(actor, handle["thread_id"], turn_id, scope) if edit_target is None else []
+        if task and not task.get("reason"):
+            edit_target = Target(note_id=task["note_id"], revision_id=task["revision_id"])
+            guard()
         with tracing_context(enabled=False):
-            if edit_target is not None:
+            if task and task.get("reason"):
+                outcome = {"status": "needs_clarification", "reason": task["reason"]}
+            elif edit_target is not None:
                 outcome = build_edit_graph(service, notes, actor, model, stage, guard, observe,
-                                           question, scope, edit_target, turn_id)
+                                           question, scope, edit_target, turn_id, task=task, tools=tools)
             else:
+                history = store.model_history(actor, handle["thread_id"], turn_id, scope)
                 final = build_graph(service, actor, model, stage, guard, observe,
                                     authorized_preset=authorized_preset).invoke(
                     {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
@@ -125,6 +145,11 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         status = "failed"
         outcome = {"status": status, "reason": "CHAT_EXECUTION_FAILED"}
     end = monotonic()
+    if task:
+        outcome["task"] = task
+    if task or edit_target:
+        outcome["trace"] = {"tools": tools, "tool_limit": MAX_TOOLS, "model_steps": len(calls),
+                            "model_sends": sends, "stop": outcome.get("reason", status)}
     timing = {"total_seconds": round(end - start, 4), "model_calls": calls, "stages": [
         {"stage": label, "seconds": round((stages[i + 1][1] if i + 1 < len(stages) else end) - tick, 4)}
         for i, (label, tick) in enumerate(stages)
@@ -180,9 +205,16 @@ def install_workbench_chat(app, require_actor, model):
             selector = body.browse_scope.checked_actor(actor)
         browse_key = None if selector is None else {"browse": body.browse_scope.kind,
                                                     "folder": selector.folder_retrieval}
+        number = edit_request(body.text) if body.edit_target is None and body.thread_id else None
+
+        def followup(session, thread_id, selected):
+            return bind_edit(session, actor, thread_id, selected, number, browse=selector is not None,
+                             permitted=body.allow_generation_cloud)
+
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
             body.allow_generation_cloud, browse_scope=browse_key, authorized_preset=authorized_preset,
-            resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector),
+            resolve_scope=None if selector is None or number is not None else lambda: snapshot_scope(service, actor, selector),
+            resolve_task=followup if number is not None else None,
             edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,

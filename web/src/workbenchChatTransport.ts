@@ -17,7 +17,7 @@ export type ChatInput = {
 }
 export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
 export type EditProposal = {digest:string; title:string; heading:string; before:string; after:string;
-  expires_at:string; state:'pending'|'rejected'|'saved'; receipt?:{note_id:string;revision_id:string;version:number}}
+  expires_at:string; state:'pending'|'rejected'|'saved'; receipt?:{note_id:string;revision_id:string;version:number;operation_id?:string}}
 export type GenerationIntent = {turn_id:string; key:string; source:FixedSource; label:string; job_id:string|null}
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
@@ -26,6 +26,9 @@ export type ChatTurn = {
     retrieval?: {mode:"lexical"|"hybrid"|"fast"|"enhanced"; reason?:string; complete?:boolean;
       status?:"matched"|"partial"|"no_results"}
     proposal?: EditProposal
+    task?: {from_turn_id?:string; job_id?:string|null}
+    trace?: {model_steps:number;model_sends:number;tool_limit:number;stop:string
+      tools:{action:string;remaining_before:number;result:string;selected_by?:'runtime'|'model'}[]}
     generation?: GenerationIntent
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]

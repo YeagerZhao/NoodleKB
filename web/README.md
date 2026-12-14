@@ -49,8 +49,16 @@ Open **查看生成任务** in the same conversation to recover an accepted job.
 Reloading only checks progress. To make a second note, send **再生成一份笔记**
 and choose a new path. A readable draft may still be blocked from publication.
 
+After a note is saved, try **第二节改短** in the same conversation. The
+assistant counts level-two content headings, skipping 快速导航 and 原文处理说明.
+Review the evidence and proposed change, then confirm or reject. **继续精简这一节**
+refers to the last confirmed section. Expand **本轮执行记录** to see which
+steps the program selected and which the model chose. If the target is
+ambiguous, open the note and select **更多 → 让资料助手提议修改**.
+
 The browser can recover the same turn after reload without resending the
-question. Re-select scope before the next turn. Cloud answering requires an
+question. Re-select scope for questions. A follow-up edit can use a unique
+saved receipt without re-selecting its source. Cloud answering requires an
 owner session with cloud access and configured providers. Fast uses vector
 retrieval by default. Enhanced adds planning, hybrid retrieval, reranking
 and evidence selection. The home search lists ranked candidates separately.

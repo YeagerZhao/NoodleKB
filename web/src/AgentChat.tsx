@@ -15,6 +15,13 @@ const states: Record<string,string> = {partial:'部分有据，尚未核对完�
   no_matches:'没有找到匹配的资料或笔记。',
   forbidden:'这轮所用的资料已不可访问',interrupted:'本轮执行已中断，可发起新一轮',failed:'本轮未能完成'}
 const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改的单节或缺少有效证据，请说得更具体。',
+  CHAT_CONTINUE_PERMISSION:'仅本人启用模型后可接着修改笔记。',
+  CHAT_CONTINUE_SCOPE:'请清除目录、全库或多选范围，再指定一份原文。',
+  CHAT_CONTINUE_UNSAVED:'上次生成还没有保存回执，请先在底栏检查任务。',
+  CHAT_CONTINUE_PENDING:'请先确认或拒绝上一次修改预览。',
+  CHAT_CONTINUE_MISSING:'本对话没有对应的已保存笔记。请打开目标笔记，从“更多”发起修改。',
+  CHAT_CONTINUE_AMBIGUOUS:'本对话有多篇候选。请打开目标笔记，从“更多”发起修改。',
+  NOTE_EXTERNAL_CHANGE:'磁盘上的笔记已变化，请重新核对内容。',
   select_generation_pdf:'请只加入一份已解析的 PDF，再发送“生成笔记”。',
   generation_owner_only:'只有资料库所有者可以发起笔记生成。',
   CHAT_EDIT_SECTION:'请指定一个不含子节、图片或复杂块的正文小节。',
@@ -34,6 +41,9 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
   CHAT_MODEL_TIMEOUT:'问答模型响应超时。',CHAT_MODEL_RATE_LIMITED:'问答模型暂时限流，请稍后重试。',
   CHAT_MODEL_INPUT_BUDGET:'本轮超出输入预算，请缩小范围。'}
 type Selected = { ref: FixedSource; label: string }
+const labels: Record<string,string> = {read_note_section:'读笔记小节',read_source_page:'读原页',
+  search_sources:'查原文',propose_note_edit:'提议修改',clarify:'追问',unknown:'未知动作',
+  read:'已读取',edit_preview:'已生成预览',no_evidence:'无证据'}
 const errorText = (error:unknown) => error instanceof ApiError ? error.message : '连接中断。恢复只找回本轮，不会自动重新发送。'
 
 function Reply({turn,open,decide,blocked,generate,receipt}:{turn:ChatTurn;open(e:Evidence):void;
@@ -97,6 +107,17 @@ function Reply({turn,open,decide,blocked,generate,receipt}:{turn:ChatTurn;open(e
       {evidence.length > 0 && !value?.page_only && <details className="answer-sources"><summary>查看证据片段</summary>
         <ul>{evidence.map((item,i)=><li key={item.evidence_id}><button type="button" className="evidence-link"
           onClick={()=>open(asEvidence(item))}>出处 {i+1} · {location(asEvidence(item))}</button><span>{item.quote}</span></li>)}</ul>
+      </details>}
+      {value?.trace && <details className="answer-sources"><summary>本轮执行记录</summary>
+        <p>工具上限 {value.trace.tool_limit} 步 · 模型调用 {value.trace.model_steps} 次 · 实际发送 {value.trace.model_sends} 次</p>
+        <ol>{value.trace.tools.map((tool,i)=><li key={i}>{tool.selected_by==='runtime'?'程序定位':'模型选择'} · {labels[tool.action]} · {labels[tool.result] || issues[tool.result] || tool.result}
+          （执行前剩 {tool.remaining_before} 步）</li>)}</ol>
+        <p>结束原因 · {labels[value.trace.stop] || issues[value.trace.stop] || value.trace.stop}</p>
+        <div style={{overflowWrap:'anywhere'}}>本轮 {turn.turn_id}
+          {value.task?.from_turn_id && <div>接续自 {value.task.from_turn_id}</div>}
+          {value.task?.job_id && <div>生成任务 {value.task.job_id}</div>}
+          {proposal?.receipt?.operation_id && <div>保存操作 {proposal.receipt.operation_id}</div>}
+        </div>
       </details>}
       {value?.retrieval && <p className="discover-hint">{value.retrieval.mode==='fast' || value.retrieval.mode==='enhanced'
         ? (value.retrieval.mode==='fast' ? 'Fast · 纯向量检索' : 'Enhanced · 双语混合检索与证据筛选')
@@ -204,7 +225,9 @@ export function AgentChat({source, fixed, folder, owner, cloud, open, editTarget
     } catch (failure) { if (!controller.signal.aborted) setError(errorText(failure)) }
     finally {if(selectOp.current===controller){selectOp.current=null;setSelecting(false)}}
   }
-  const disabled=busy || selecting || (editTarget ? editing || !cloud : !scope.length && !browse) || !query.trim() || Boolean(tracking.current.pending)
+  const canContinue=owner && cloud && !editing && !browse && scope.length<=1 && turns.some(turn=>
+    turn.result?.proposal?.state==='saved' || turn.result?.generation?.job_id || receipts[turn.turn_id])
+  const disabled=busy || selecting || (editTarget ? editing || !cloud : !scope.length && !browse && !canContinue) || !query.trim() || Boolean(tracking.current.pending)
   async function send(input:ChatInput) {
     await operate(async signal=>{
       retry.current=input
@@ -269,6 +292,7 @@ export function AgentChat({source, fixed, folder, owner, cloud, open, editTarget
         {!!scope.length && <ul className="agent-scope-list">{scope.map(item=><li key={item.ref.file_id}>
           <span title={item.label}>{item.label}</span><button type="button" aria-label={'移除 '+item.label} disabled={busy}
             onClick={()=>setScope(items=>items.filter(other=>other!==item))}>移除</button></li>)}</ul>}
+        {canContinue && <p className="discover-hint">保存后可说“把刚才那篇的第二节改短”。按正文二级标题计数，确认后才写入。{!scope.length && '其他问题请先选资料。'}</p>}
       </fieldset>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="discover-composer">

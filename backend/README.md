@@ -599,3 +599,11 @@ does not grant publication rights: use the separately authorized
 本人在 `POST /v1/workbench/chat/turns` 的 `selected_sources` 指定一份当前 PDF 并发送“生成笔记”。读取轮次得到 `generation_ready` 时，`result.generation` 包含固定来源、显示路径、`turn_id`、`key` 和可空的 `job_id`。这是对话终态。目录、全库和多选都不能代替明确选择。
 
 用户确认后向 `POST /v1/note-generation` 提交原有文件、相对路径、文档类型、预览哈希和图像许可，另传 `chat_turn_id=turn_id`、`idempotency_key=key` 和 `allow_text_cloud=true`。服务保留 `chat-gen:` 前缀用于此入口。新任务校验原文修订和解析视图，预览过期或路径占用时拒绝。未受理可改正设置。受理后，同键同参数返回原任务，换参数返回 409。丢失回执可用原键查询，或重读轮次取得任务 ID。只有已完成且同时有 `note_id`、`revision_id` 才能打开正式笔记。
+
+### 在同一对话接着修改笔记
+
+使用同一 `thread_id` 和新的 `client_turn_id`，本人授权模型后发送“第二节改短”。`selected_sources` 可为空或仅含对应的同版来源。显式 `edit_target` 优先。没有显式目标时只看本对话最近 50 轮的生成完成回执和已确认保存回执，按笔记身份合并。多个候选、目录、全库或多选均需澄清。草稿和待确认提案不能作为新版本。确认后可说“继续精简这一节”。这里只识别直接的单节修改指令。
+
+序号按正文二级标题计数，跳过“快速导航”和“原文处理说明”。带子节、图或复杂块的目标仍受单节编辑限制。生成清单或同节上次确认的证据可指向唯一物理页时，程序可先回读该页。显式指定页码时交给原有编辑工具选择。每次都要取得本轮证据，不能凭历史正文保存。新版或来源已变需重新选择。
+
+轮次 `result.task` 记录接续来源或澄清原因，`result.trace` 记录动作、选择方、执行前预算、结果类别、模型调用和实际发送次数。四步上限包含程序定位、取证和提案。模型调用与 HTTP 发送可因重试或发送前拒绝而不同。预览仍需通过 `edit-decision` 确认，保存回执含 `operation_id`。重读同一轮只恢复记录，中断不会自动重放模型。

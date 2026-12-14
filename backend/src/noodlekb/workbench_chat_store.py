@@ -108,7 +108,7 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None, resolve_task=None):
         actor_id = owner(actor)
         identity = [thread_id, question, scope if browse_scope is None else browse_scope]
         if allow_generation_cloud:
@@ -150,10 +150,14 @@ class ChatStore:
             else:
                 thread_id = str(uuid4())
                 session.execute(insert(threads).values(thread_id=thread_id, owner_id=actor_id))
+            context = None
+            if resolve_task is not None:
+                scope, task = resolve_task(session, thread_id, scope)
+                context = {"task": task}
             turn_id, execution_id = str(uuid4()), str(uuid4())
             row = session.execute(insert(turns).values(
                 thread_id=thread_id, turn_id=turn_id, owner_id=actor_id, client_turn_id=client_turn_id,
-                fingerprint=fingerprint, question=question, scope=scope, status=ACTIVE, stage="accepted",
+                fingerprint=fingerprint, question=question, scope=scope, status=ACTIVE, stage="accepted", result=context,
                 sequence=1, events=[_event(1, "accepted")], execution_id=execution_id,
                 lease_expires_at=func.clock_timestamp() + func.make_interval(0, 0, 0, 0, 0, 0, LEASE_SECONDS),
             ).returning(turns)).mappings().one()
@@ -242,5 +246,5 @@ class ChatStore:
             change = session.execute(update(turns).where(
                 lease, turns.c.sequence == row["sequence"], turns.c.lease_expires_at > func.clock_timestamp(),
             ).values(stage=stage, sequence=seq, status=stage if terminal else ACTIVE,
-                     result=result if terminal else None, events=row["events"] + [_event(seq, stage, **fields)]))
+                     result=result if terminal else row["result"], events=row["events"] + [_event(seq, stage, **fields)]))
             return change.rowcount == 1
