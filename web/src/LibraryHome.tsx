@@ -112,7 +112,8 @@ function FileDetails({file,prepare,expanded}:{
   </>
 }
 
-export function LibraryRows({active,files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath,cloud,updateStatus,notesEpoch}:{
+export function LibraryRows({active,files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath,cloud,updateStatus,notesEpoch,allowPreview,preview,previewBusy}:{
+  allowPreview(name:string):boolean;preview(name:string):void;previewBusy:boolean
   notesEpoch:number
   cloud:boolean;updateStatus(id:string,status:string,revision?:string):void
   active:boolean;files:SourceFile[];folders:string[];showPath:boolean;selected:string;owner:boolean;busy:boolean;select(id:string):void;
@@ -159,7 +160,9 @@ export function LibraryRows({active,files,folders,selected,owner,busy,select,ope
         </button></th>
         <td><span className="table-folder-label">文件夹</span></td>
         <td className="sync-time">—</td>
-        <td><Icon name="chevronRight" className="folder-enter" size={16}/></td>
+        <td>{allowPreview(name) ? <button type="button" className="quiet-button" aria-label={'预览整理 '+name}
+          disabled={previewBusy} onClick={()=>preview(name)}>预览整理</button> :
+          <Icon name="chevronRight" className="folder-enter" size={16}/>}</td>
       </tr>)}
       {files.map(row=>{
         const name=fileName(row.relative_path), readable=canOpen(row), open=row.file_id===expanded

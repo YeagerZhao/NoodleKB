@@ -6,6 +6,9 @@ import type { ChatInput, ChatTurn, GenerationIntent, EditProposal } from './work
 import type { FixedSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
 import { canOpen, fileName } from './LibraryHome'
+import type { Organization } from './organization'
+import { inbox, organizationIntent } from './organization'
+import { OrganizationPanel } from './OrganizationPanel'
 import { Icon, Status } from './ui'
 
 const ChatMarkdown=lazy(()=>import('./ChatMarkdown'))
@@ -220,7 +223,8 @@ function Reply({turn,files,open,decide,blocked,generate,receipt}:{turn:ChatTurn;
   </article>
 }
 
-export function AgentChat({readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, editTarget, clearEdit, editing, generate, receipts}:{
+export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, editTarget, clearEdit, editing, generate, receipts}:{
+  organization:Organization
   readFailed?:boolean; visible:boolean; following?:boolean; onSaved?:(note:NoteDigest)=>void; files:SourceFile[];cloud:boolean
   generate(intent:GenerationIntent):void;receipts:Record<string,string>
   source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void;
@@ -244,8 +248,14 @@ export function AgentChat({readFailed,visible, following, onSaved, files, source
   const [browse,setBrowse]=useState<ChatInput['browse_scope']>()
   const [question,setQuestion]=useState('')
   const [instruction,setInstruction]=useState('')
-  const query=editTarget ? instruction : question
-  const setQuery=editTarget ? setInstruction : setQuestion
+  const [command,setCommand]=useState('')
+  const organizing=owner && !!organization.prefix && !editTarget
+  const query=editTarget ? instruction : organizing ? command : question
+  const setQuery=editTarget ? setInstruction : organizing ? setCommand : setQuestion
+  useEffect(()=>{
+    setCommand('')
+    setPanel(undefined)
+  },[organization.plan?.plan_id,organizing])
   useEffect(()=>{setInstruction('')}, [editTarget?.note.revision_id])
   const [tier,setTier]=useState<'fast'|'enhanced'>('fast')
   const queryCloud=cloud && !editTarget
@@ -340,7 +350,11 @@ export function AgentChat({readFailed,visible, following, onSaved, files, source
   const selected=auto && current ? [current] : scope
   const canContinue=owner && cloud && !editing && !browse && scope.length<=1 && turns.some(turn=>
     turn.result?.proposal?.state==='saved' || turn.result?.generation?.job_id || receipts[turn.turn_id])
-  const disabled=busy || selecting || (editTarget ? editing || !cloud : auto ? !current : !scope.length && !browse && !canContinue) || !query.trim() || Boolean(tracking.current.pending)
+  const intent=owner && !editing && !editTarget && organizationIntent(query.trim(),organizing)
+  const requiresSource=auto ? !current : !scope.length && !browse && !canContinue
+  const disabled=busy || selecting || !!organization.busy || (editTarget ? editing || !cloud :
+    organizing ? editing || !!organization.unknown || (!!organization.hold && !intent) : !intent && requiresSource) ||
+    !query.trim() || (!organizing && !!tracking.current.pending)
   async function send(input:ChatInput) {
     await operate(async signal=>{
       retry.current=input
@@ -380,7 +394,39 @@ export function AgentChat({readFailed,visible, following, onSaved, files, source
     })
   }
 
+  async function submit() {
+    if (disabled) return
+    setPanel(undefined)
+    const text=query.trim()
+    if (intent) {
+      const handled=await organization.command(text,folder)
+      if (handled) {
+        setQuery(value=>value.trim()===text?'':value)
+        return
+      }
+    }
+    if (organizing) {
+      if (!organization.close()) return
+      if (question || requiresSource || tracking.current.pending) {
+        if (!question) setQuestion(text)
+        setError(question?'已回到对话，保留了原来的草稿。':'请核对资料范围或上次发送的回执，再继续提问。')
+        return
+      }
+    } else if (intent && requiresSource) {
+      setError('请选择资料后提问，或输入“预览整理收件箱”。')
+      return
+    }
+    pinned.current=true
+    await send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
+      text,selected_sources:editTarget ? [editTarget.source] : selected.map(item=>item.ref),
+      browse_scope:editTarget ? undefined : browse,allow_generation_cloud:cloud,
+      allow_query_cloud:queryCloud,
+      preset:queryCloud ? tier : undefined,
+      allow_rerank_cloud:queryCloud && tier==='enhanced',
+      edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
+  }
   return <>
+    {organizing ? <OrganizationPanel state={organization} cloud={cloud}/> : <>
     <section ref={context} onKeyDown={e=>{
       if(e.key==='Escape' && panel) {
         e.preventDefault()
@@ -432,6 +478,8 @@ export function AgentChat({readFailed,visible, following, onSaved, files, source
         {folder && <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'folder',folder});setChoosing(false)}}>
           <Icon name="folder"/>当前文件夹 · {folder}</button>}
         <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'all'});setChoosing(false)}}><Icon name="book"/>选择全库</button>
+        {owner && !editing && <button type="button" disabled={busy||selecting||!!organization.busy}
+          onClick={()=>void organization.preview(inbox)}><Icon name="folder"/>预览整理收件箱</button>}
         <p>{auto?'选择下方资料将切换为固定范围':'已加载的可读资料'}</p>
         {files.filter(canOpen).map(file=><button key={file.file_id} disabled={busy||selecting||scope.length>=20||
           scope.some(x=>x.ref.file_id===file.file_id && x.ref.revision_id===file.observed_revision_id)}
@@ -460,37 +508,30 @@ export function AgentChat({readFailed,visible, following, onSaved, files, source
           })}/>)}
       </div>
     </div>
-    <form className="discover-form" ref={form} onSubmit={event=>{
-      event.preventDefault(); if(disabled)return
-      pinned.current=true;setChoosing(false)
-      void send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
-        text:query.trim(),selected_sources:editTarget ? [editTarget.source] : selected.map(item=>item.ref),
-        browse_scope:editTarget ? undefined : browse,allow_generation_cloud:cloud,
-        allow_query_cloud:queryCloud,
-        preset:queryCloud ? tier : undefined,
-        allow_rerank_cloud:queryCloud && tier==='enhanced',
-        edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
-    }}>
-      {!editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
-      {error && <p className="error" role="alert">{error}</p>}
+    </>}
+    <form className="discover-form" ref={form} onSubmit={event=>{event.preventDefault();void submit()}}>
+      {!organizing && !editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
+      {!organizing && error && <p className="error" role="alert">{error}</p>}
+      {!organizing && organization.busy && <p role="status">{organization.busy}</p>}
       <div className="discover-composer">
         <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
-          placeholder={editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':!cloud?'查找资料或笔记…':'输入问题，或提出修改要求…'} onKeyDown={event=>{
+          placeholder={organizing?'例如，执行刚才可直接归位的…':editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':!cloud?'查找资料或笔记…':'输入问题，或提出修改要求…'} onKeyDown={event=>{
             if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode!==229) {
               event.preventDefault();if(!disabled)form.current?.requestSubmit()
             }
           }}/>
         <div className="discover-submit">
-          {cloud && !editTarget && <label className="discover-consent">
+          {cloud && !editTarget && !organizing && !intent && <label className="discover-consent">
             <select aria-label="取证方式" value={tier} disabled={busy} onChange={e=>setTier(e.target.value as typeof tier)}>
               <option value="fast">Fast · 向量</option>
               <option value="enhanced">Enhanced · 双语混合</option>
             </select></label>}
-          {!cloud && <span className="discover-hint">仅本地查找与阅读，未启用云模型</span>}
+          {organizing || intent ? <span className="discover-hint">整理原件 · {cloud?'按需分类':'仅本地规则'}</span> :
+            !cloud && <span className="discover-hint">仅本地查找与阅读，未启用云模型</span>}
           <button type="submit" className="primary" disabled={disabled} aria-label="发送" title="发送 (Enter)">发送</button>
         </div>
       </div>
-      <div className="scope-actions">
+      <div className="scope-actions" hidden={organizing}>
         {busy ? <button type="button" onClick={()=>op.current?.abort()}>停止等待</button> :
           canReconnect && (error || tracking.current.pending || turns.some(t=>t.status==='running')) && <button type="button" onClick={()=>void operate(restore)}>重新连接</button>}
         {!busy && error && retry.current && (!retry.current.allow_generation_cloud || cloud) && <button type="button" onClick={()=>{

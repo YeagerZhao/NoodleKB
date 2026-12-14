@@ -10,6 +10,7 @@ import { SyncLibrary } from './Preparation'
 import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
 import { AgentChat } from './AgentChat'
+import { canOrganize, trackOrganization, useOrganization } from './organization'
 import { clearChatTracking } from './workbenchChatTransport'
 import type { GenerationIntent } from './workbenchChatTransport'
 import { useReaderNavigation } from './useReaderNavigation'
@@ -74,6 +75,7 @@ function ModelAccess({ enter }: {enter(session:Session):void}) {
     <p>授权后，所有对话共用此设置。Fast 使用向量检索，Enhanced 还会规划问题、重排并筛选原文。</p>
     <p>主动解析会将所选 PDF 原件发送至 MinerU，建立向量索引会将该版本的正文切片与标题发送至向量服务。同步目录本身不上传文件。</p>
     <p>问答、检索与改写可将问题、相关历史、必要片段、标题、相对路径和目标笔记小节发送至已配置的云服务。生成笔记时还可发送必要页图，可能产生费用。</p>
+    <p>整理预览默认只用本地规则。明确选择智能分类时可将必要内容发给模型。按规则执行整理会移动原件，扩大共享需另行确认。</p>
     <p>修改笔记仍需确认。退出后可重新选择，已受理的任务会继续运行。</p>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="login-actions">
@@ -128,6 +130,18 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     a.relative_path.localeCompare(b.relative_path,'zh-CN'))
   const owner = session.role === 'owner'
   const cloud = owner && session.cloud === true
+  const organization=useOrganization(owner,()=>{
+    // A page read started before the move may still contain the old paths.
+    controller.current?.abort()
+    controller.current=null
+    notesChanged()
+    setSourcesEpoch(n=>n+1)
+    void loadPage(0)
+  })
+  function previewFolder(path:string) {
+    setDiscovery(true)
+    void organization.preview(path)
+  }
 
   async function loadPage(offset: number) {
     if (controller.current) return
@@ -250,7 +264,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   }
   async function signOut() {
     setSigningOut(true)
-    try { await api.signOut(); clearGenerationTracking(); clearChatTracking(); controller.current?.abort(); onEnd() }
+    try { await api.signOut(); clearGenerationTracking(); clearChatTracking(); trackOrganization(); controller.current?.abort(); onEnd() }
     catch (error) { setNotice(errorText(error)) }
     finally { setSigningOut(false) }
   }
@@ -262,6 +276,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     file={reading} local={page.local} owner={owner} cloud={cloud} positions={positions} initialMode={page.mode}
     leftOpen={foldersOpen} setLeftOpen={setFoldersOpen} onOpenDiscovery={discovery ? undefined : toggleDiscovery}
     onProposeEdit={cloud ? (note,source)=>{
+        if (!organization.close()) {setDiscovery(true);return}
       setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
         source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}})
       setDiscovery(true)
@@ -320,6 +335,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
           <option value="name">按名称</option><option value="recent">最近同步</option>
         </select></label>
         <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
+        {owner && canOrganize(folder) && <button type="button" className="quiet-button" disabled={!!organization.busy || !!organization.hold}
+          onClick={()=>previewFolder(folder)}>预览整理</button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <div className="library-notice" role="alert">{notice}
@@ -330,6 +347,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
           setFiles(prev=>prev.map(f=>f.file_id===id && f.observed_revision_id===revision && f.status!==status?{...f,status}:f))
         }}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
+        preview={path=>previewFolder(prefix+path)} allowPreview={name=>owner && canOrganize(prefix+name)} previewBusy={!!organization.busy || !!organization.hold}
         showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest({})}}/>
       {!visible.length && !folders.length && !error && <p className="empty-state" role="status">{busy
         ? '正在读取资料…' : more ? '已加载资料中没有这一层的文件。' : '这里暂时没有可查看的资料。'}</p>}
@@ -360,7 +378,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <div className="discover-heading"><h2>资料助手</h2></div>
       <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" title="收起资料助手 (Ctrl+Shift+L)" aria-expanded={true} aria-controls="workbench-discovery" onClick={toggleDiscovery}><Icon name="chevronRight"/></button>
     </header>
-    <AgentChat visible={discovery} files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
+    <AgentChat organization={organization} visible={discovery} files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
       source={reading || (!page ? selected : undefined)} fixed={readSource ?? undefined} readFailed={readSource===null}
       receipts={receipts} generate={intent=>{
         if(editing)return

@@ -1,0 +1,30 @@
+.organize-folder,.organize-name,.organize-target {
+  display:flex; align-items:baseline; gap:7px; min-width:0; overflow-wrap:anywhere
+}
+.organize-folder,.organize-target { color:var(--accent-strong); margin-top:6px }
+.organize-folder { align-items:center }
+.organize-folder button,.organize-name .ui-status { flex:none; margin-left:auto }
+.organize-plan { font-size:13px; line-height:1.5; overflow-wrap:anywhere }
+.organize-plan h3 { font-size:15px; margin:0 }
+.organize-plan p { margin:5px 0; color:var(--quiet) }
+.organize-plan ul { list-style:none; margin:12px 0 0; padding:0 }
+.organize-plan li { padding:13px 0; border-top:1px solid var(--line) }
+.organize-plan small { font-size:12px; color:var(--quiet) }
+.organize-name strong { font-size:14px }
+.organize-target svg { flex-shrink:0; align-self:flex-start; margin-top:2px }
+.organize-folder svg { flex-shrink:0 }
+.organize-plan button,.organize-plan select { font-size:13px; padding:6px 9px }
+.organize-plan details { margin:7px 0; color:var(--quiet); font-size:12px }
+.organize-plan summary { display:flex; align-items:center; gap:6px; padding:4px 0; color:var(--accent-strong); min-height:28px }
+.organize-plan summary::before { content:'▸' }
+.organize-plan details[open] > summary::before { content:'▾' }
+.organize-plan label { display:grid; gap:4px; margin:7px 0 }
+.organize-plan li details { margin-bottom:0 }
+.organize-plan .organize-share,.organize-decide {
+  background:var(--warning-soft); border-left:3px solid var(--warning);
+  color:var(--warning); padding:10px; margin:8px 0
+}
+.organize-plan :is(.organize-share,.organize-decide) p { color:inherit; font-size:12px }
+.organize-plan .organize-decide button { margin:6px 5px 0 0 }
+.organize-assign { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 0 }
+.organize-assign select { flex:1 1 9.5rem }
