@@ -15,6 +15,7 @@ from sqlalchemy import create_engine
 from .workbench_chat_api import install_workbench_chat
 from .workbench_reading import install_workbench_reading
 from .workbench_discovery import install_workbench_discovery
+from .workbench_preparation import install_preparation
 from .workbench_session import BrowserSessions, COOKIE, COOKIE_ROUTES, install_workbench_sessions
 from .access_logging import install_access_log_filter
 from .errors import KnowledgeError
@@ -331,6 +332,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
     install_note_routes(app, require_actor, require_owner)
     install_generation_routes(app, require_actor, require_owner)
     install_workbench_sessions(app, sessions)
+    install_preparation(app, require_owner)
     install_workbench_reading(app, require_actor)
     install_workbench_discovery(app, require_actor)
     install_workbench_chat(app, require_actor, workbench_chat_model)

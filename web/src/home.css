@@ -6,6 +6,18 @@
 .library-heading { margin: 0 0 1.2rem; }
 .library-heading h1 { margin: .22rem 0 .44rem; }
 .library-heading p { font-size: .87rem; color: var(--quiet); margin: 0; }
+.sync-open { font-size:.83rem; color:var(--accent-strong) }
+.sync-dialog { max-width:min(28rem,90vw); padding:1.4rem; border:1px solid var(--line); background:var(--paper); color:inherit; border-radius:1rem; overflow-wrap:anywhere }
+.sync-dialog::backdrop { background:#101e3655 }
+.sync-dialog h2 { font-size:1.12rem; margin:0 0 .75rem }
+.sync-dialog p { margin:.6rem 0; line-height:1.65 }
+.prepare-actions, .source-prep header { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap }
+.sync-dialog .prepare-actions { justify-content:flex-end; margin-top:1.15rem }
+.source-prep { padding:.35rem .5rem; line-height:1.55; overflow-wrap:anywhere }
+.source-prep header { justify-content:space-between }
+.source-prep dl { display:flex; gap:.6rem 1.6rem; flex-wrap:wrap; margin:.65rem 0 .9rem }
+.source-prep dt,.source-prep small { color:var(--quiet); font-size:.78rem }
+.source-prep dd { margin:.14rem 0 0; font-weight:600 }
 .crumbs [aria-current=location] { color: var(--quiet); font-weight: 675; }
 .folder-rail ul { display: grid; align-content: start; list-style: none; padding: 0; margin: .19rem 0 0; }
 .folder-rail li { min-width: 0; }

@@ -13,6 +13,14 @@ share the link. Choose cloud access or local-only access once per owner
 session. To change that choice, sign out and sign in again. Revisit
 `http://127.0.0.1:5173/` to reuse the session or use the separate reader login.
 
+Use **同步目录** to scan the configured library as the owner. This can
+withdraw missing files. Open **准备** on a row to check the current
+revision, parse status, keyword index, vector coverage and model settings.
+New PDFs wait for an explicit MinerU submission. Build the local index
+first, then send title and text chunks for embedding if needed. Reopening
+the panel checks the original parse job. Local-only sessions can sync and
+build the keyword index. See the [API contract](../backend/README.md#工作台资料准备).
+
 C0 implements local sessions and authorized directory browsing; folders are
 projected from the loaded pages. C1 adds safe Markdown reading, local
 file-only preview and a fixed-revision PDF/notes reader. Open a source

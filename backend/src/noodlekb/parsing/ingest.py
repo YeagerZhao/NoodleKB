@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..errors import KnowledgeError
 from ..jobs import profile_hash
 from ..models import FileRevision, ParseJob, ParsedView, SourceFile
-from .mineru import KNOWN_BATCH_RETRY_CODES, MINERU_PROFILE
+from .mineru import KNOWN_BATCH_RETRY_CODES, MINERU_PROFILE, UNSENT_RETRY_CODES
 from .pdf import inspect_pdf, validate_artifact
 
 MAX_PDF_BYTES = 50 * 1024 * 1024
@@ -84,21 +84,32 @@ def get_pdf_job(service, job_id):
         return _job_details(job, revision.file_id)
 
 
-def set_pdf_permission(service, job_id, allowed):
+def _check_current(session, job, source):
+    if source is None:
+        return
+    file = session.get(SourceFile, source[0])
+    if (not file or file.withdrawn_at or file.observation_error or
+            file.observed_revision_id != source[1] or job.revision_id != source[1]):
+        raise KnowledgeError("INDEX_INPUT_CHANGED", "资料版本已变化，请重新同步。", 409)
+
+
+def set_pdf_permission(service, job_id, allowed, *, source=None):
     with service.job_transaction() as session:
         job = _get_job(session, job_id)
+        _check_current(session, job, source)
         job.allow_cloud = allowed
         revision = session.get(FileRevision, job.revision_id)
         return _job_details(job, revision.file_id)
 
 
-def retry_pdf_job(service, job_id):
+def retry_pdf_job(service, job_id, *, source=None):
     with service.job_transaction() as session:
         job = _get_job(session, job_id)
+        _check_current(session, job, source)
         require_pdf_permission(service, job_id, session)
         if job.status == "FAILED" and job.error_code in KNOWN_BATCH_RETRY_CODES and job.remote_batch_id:
             job.status, job.poll_count = "POLLING", 0
-        elif job.status == "FAILED" and job.error_code == "MINERU_AUTH_FAILED" and job.remote_batch_id is None:
+        elif job.status == "FAILED" and job.error_code in UNSENT_RETRY_CODES and job.remote_batch_id is None:
             job.status = "QUEUED"
         else:
             raise KnowledgeError("PDF_RETRY_UNAVAILABLE", "这项任务当前不符合重试条件。", 409)

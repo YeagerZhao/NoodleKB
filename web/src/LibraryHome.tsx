@@ -4,6 +4,7 @@ import { api } from './api'
 import type { NoteDigest, SourceFile } from './api'
 import type { FixedSource } from './readerModel'
 import { Icon, Status } from './ui'
+import { PrepareSource } from './Preparation'
 
 export const fileName=(path:string)=>path.split('/').at(-1)||path
 export const isPdf=(file:SourceFile)=>/\.pdf$/i.test(file.relative_path)
@@ -59,15 +60,18 @@ export function FolderRail({files,current,expanded,partial,open,toggle,expandedR
   </aside>
 }
 
-const stateLabel:Record<string,string>={READY:'已就绪',PARSED:'已解析',OBSERVATION_FAILED:'无法读取',
-  PENDING:'待处理',QUEUED:'排队中',FAILED:'处理失败',PARSING:'解析中',UNPARSED:'待解析'}
+const stateLabel:Record<string,string>={READY:'可阅读',PARSED:'已解析',OBSERVATION_FAILED:'无法读取',
+  PENDING:'待处理',QUEUED:'待解析',FAILED:'处理失败',PARSING:'解析中',UNPARSED:'待解析',
+  NEEDS_REVIEW:'待核对',RESERVING:'申请解析中',UPLOADING:'上传中',POLLING:'解析中'}
 type Preference={source:FixedSource;note:NoteDigest}
 type NoteState={key:string;source?:FixedSource;notes?:NoteDigest[];error?:string}
-export function LibraryRows({files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath}:{
+export function LibraryRows({files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath,cloud,updateStatus}:{
+  cloud:boolean;updateStatus(id:string,status:string):void
   files:SourceFile[];folders:string[];showPath:boolean;selected:string;owner:boolean;busy:boolean;select(id:string):void;
   openFolder(name:string):void;openFile(file:SourceFile,preference?:Preference):void;generate(file:SourceFile):void
 }) {
   const [expanded,setExpanded]=useState('')
+  const [preparing,setPreparing]=useState('')
   const [noteState,setNoteState]=useState<NoteState>()
   const file=files.find(item=>item.file_id===expanded)
   const revision=file?.observed_revision_id, pdf=file && isPdf(file)
@@ -113,7 +117,7 @@ export function LibraryRows({files,folders,selected,owner,busy,select,openFolder
               <span>{name}{showPath && row.relative_path.includes('/') && <small>{row.relative_path.split('/').slice(0,-1).join('/')}</small>}{selected===row.file_id && row.observed_revision_id &&
                 <small>修订 {row.observed_revision_id.slice(0,8)}</small>}</span>
             </button></th>
-            <td><Status tone={readable?'success':/FAILED/.test(row.status)?'warning':'plain'}>
+            <td><Status tone={readable?'success':/FAILED|NEEDS_REVIEW/.test(row.status)?'warning':'plain'}>
               {stateLabel[row.status]||row.status}</Status></td>
             <td><div className="library-actions">
               {readable && <button type="button" className="quiet-button" aria-label={'阅读 '+name}
@@ -122,9 +126,16 @@ export function LibraryRows({files,folders,selected,owner,busy,select,openFolder
                 aria-expanded={open} onClick={()=>toggle(row)}>笔记</button>}
               {owner && readable && isPdf(row) && <button type="button" className="quiet-button"
                 aria-label={'生成笔记 '+name} onClick={()=>generate(row)}><Icon name="spark" size={15}/>生成</button>}
-              {!readable && <span className="table-folder-label">暂不可读</span>}
+              {owner && row.observed_revision_id && row.status!=='OBSERVATION_FAILED' &&
+                <button type="button" className="quiet-button" aria-label={'准备 '+name}
+                  aria-expanded={preparing===row.file_id} onClick={()=>setPreparing(preparing===row.file_id?'':row.file_id)}>准备</button>}
+              {!readable && !owner && <span className="table-folder-label">暂不可读</span>}
             </div></td>
           </tr>
+          {owner && preparing===row.file_id && <tr className="library-notes"><td colSpan={3}>
+            <PrepareSource key={row.observed_revision_id} file={row} cloud={cloud} pdf={isPdf(row)}
+              update={status=>{if (status!==row.status) updateStatus(row.file_id,status)}}/>
+          </td></tr>}
           {open && readable && <tr className="library-notes"><td colSpan={3}>
             {noteState?.key!==key ? <p role="status">正在读取关联笔记…</p>:
               noteState?.error ? <p className="error" role="alert">{noteState.error}</p>:

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 from ..errors import KnowledgeError
 from .pdf import normalize_blocks, safe_member
@@ -30,6 +31,7 @@ BODY_DEADLINE = 60
 DOWNLOAD_RETRY = "MINERU_DOWNLOAD_RETRY"
 # Historic jobs could fail before result transfer had a dedicated error code.
 KNOWN_BATCH_RETRY_CODES = {DOWNLOAD_RETRY, "MINERU_REJECTED", "MINERU_RESULT_LIMIT"}
+UNSENT_RETRY_CODES = {"MINERU_AUTH_FAILED", "MINERU_CONNECT_FAILED"}
 PENDING_STATES = {"waiting-file", "pending", "running", "converting"}
 
 MINERU_PROFILE = {
@@ -71,6 +73,18 @@ def _signed_target(url: str, hosts: set[str]) -> tuple[str, str]:
     return parsed.hostname, parsed.path + ("?" + parsed.query if parsed.query else "")
 
 
+def _connection(host):
+    # HTTPS over an HTTP CONNECT tunnel. TLS still authenticates the allowlisted target.
+    proxy = getproxies().get("https")
+    if proxy and not proxy_bypass(host):
+        parsed = urlsplit(proxy)
+        if parsed.scheme == "http" and parsed.hostname and parsed.username is None:
+            connection = http.client.HTTPSConnection(parsed.hostname, parsed.port or 80, timeout=SOCKET_TIMEOUT)
+            connection.set_tunnel(host, 443)
+            return connection
+    return http.client.HTTPSConnection(host, timeout=SOCKET_TIMEOUT)
+
+
 def _request(
     method: str, host: str, path: str, policy: Callable[[], None], *, limit: int,
     headers: dict | None = None, body: bytes | None = None, check_response=None,
@@ -78,8 +92,13 @@ def _request(
     # No redirect handler or request logging is installed. Signed URLs and provider
     # error bodies must not appear in job state or exception details.
     policy()
-    connection = http.client.HTTPSConnection(host, timeout=SOCKET_TIMEOUT)
+    connection = _connection(host)
     try:
+        if method == "POST":
+            try:
+                connection.connect()
+            except (OSError, http.client.HTTPException):
+                raise KnowledgeError("MINERU_CONNECT_FAILED", "连接解析服务失败，申请尚未发送。", 502) from None
         connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
         if not 200 <= response.status < 300 and not (check_response and response.status in {412, 416}):

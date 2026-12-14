@@ -78,6 +78,7 @@ def _envelope(data):
 
 
 def _mock_connection(monkeypatch, responses, events):
+    monkeypatch.setattr(mineru, "getproxies", lambda: {})
     responses = iter(responses)
 
     class Response(BytesIO):
@@ -100,6 +101,9 @@ def _mock_connection(monkeypatch, responses, events):
         def __init__(self, host, *, timeout):
             self.host = host
 
+        def connect(self):
+            pass
+
         def request(self, method, path, *, body, headers):
             events.append((method, self.host, path, body, headers))
 
@@ -111,6 +115,21 @@ def _mock_connection(monkeypatch, responses, events):
             pass
 
     monkeypatch.setattr(mineru.http.client, "HTTPSConnection", Connection)
+
+
+def test_tunnel_keeps_target_host_and_does_not_send_on_connect_failure(monkeypatch):
+    monkeypatch.setattr(mineru, "getproxies", lambda: {"https": "http://127.0.0.1:8050"})
+    monkeypatch.setattr(mineru, "proxy_bypass", lambda host: False)
+    conn = mineru._connection(mineru.API_HOST)
+    assert (conn.host, conn.port, conn._tunnel_host) == ("127.0.0.1", 8050, "mineru.net")
+    monkeypatch.setattr(mineru, "_connection", lambda host: conn)
+    def timeout():
+        raise TimeoutError
+    monkeypatch.setattr(conn, "connect", timeout)
+    monkeypatch.setattr(conn, "request", lambda *a, **kw: pytest.fail("unexpected send"))
+    with pytest.raises(KnowledgeError) as error:
+        mineru.MinerUParser("test").reserve("file.pdf", "job", lambda: None)
+    assert error.value.code == "MINERU_CONNECT_FAILED"
 
 
 def test_protocol_correlation_and_policy_at_each_network_operation(monkeypatch):

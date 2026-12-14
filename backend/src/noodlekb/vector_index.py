@@ -145,7 +145,7 @@ def _embed(service, state, prefix, client, config, calls):
     return vectors
 
 
-def index_embeddings(service, prefix=None, allow_cloud=False, actor=OWNER):
+def index_embeddings(service, prefix=None, allow_cloud=False, actor=OWNER, *, source=None):
     """Owner explicitly authorizes this fixed provider and each file's current input."""
     service._require_running()
     if not actor.is_owner or allow_cloud is not True:
@@ -161,6 +161,9 @@ def index_embeddings(service, prefix=None, allow_cloud=False, actor=OWNER):
         query = select(SourceFile.file_id, SourceFile.observed_revision_id, SourceFile.indexed_view_id,
                        SourceFile.indexed_profile_hash, SourceFile.status, SourceFile.observation_error).where(
                            SourceFile.withdrawn_at.is_(None))
+        if source:
+            query = query.where(SourceFile.file_id == source[0], SourceFile.observed_revision_id == source[1],
+                                SourceFile.indexed_view_id == source[2])
         if prefix:
             query = query.where(prefix_filter(prefix))
         candidates = list(session.execute(query.order_by(SourceFile.path_key)))

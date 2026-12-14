@@ -8,6 +8,13 @@ export type SourceFile = {
   last_sync_at?:string
 }
 export type FixedRead = FixedSource & {text:string; page_count?:number}
+export type SyncReport = {status:string;success:number;failed:number;pending:number;withdrawn:number;
+  errors:{path:string;code:string}[]}
+export type PrepareAction = 'parse'|'retry'|'index'|'embed'
+export type Preparation = {revision_id:string;view_id:string|null;status:string;indexed:boolean;
+  chunks:number;vectors:number;parser:boolean;embedding:boolean;query:boolean;enhanced:boolean;
+  answer:boolean;generation:boolean;vision:boolean;
+  parse:{job_id:string;status:string;allowed:boolean;error:string|null;retryable:boolean}|null}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
 export type SavedNote = NoteDigest & {
   source_stale?:boolean; assembly_manifest?:{source_pages?:number[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
@@ -58,6 +65,12 @@ export const api = {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential}),
   }),
   signOut: () => request<void>(sessionPath, {method: 'DELETE'}),
+  sync: () => request<SyncReport>('/v1/workbench/sync',{method:'POST'}),
+  preparation: (id:string,signal:AbortSignal) =>
+    request<Preparation>('/v1/workbench/sources/'+encodeURIComponent(id)+'/preparation',{signal}),
+  prepare: (id:string, state:Preparation, action:PrepareAction) =>
+    request<Preparation>('/v1/workbench/sources/'+encodeURIComponent(id)+'/preparation',
+      json('POST',{action,revision_id:state.revision_id,view_id:state.view_id})),
   files: (offset: number, signal: AbortSignal) => request<SourceFile[]>(
     '/v1/files?' + new URLSearchParams({limit: '50', offset: String(offset)}), {signal}),
   source: (id:string, revision:string, pdf:boolean, signal:AbortSignal, view?:string) => request<FixedRead>(

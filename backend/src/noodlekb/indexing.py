@@ -93,13 +93,15 @@ def _publish(service, file_id, document, specs, prefix=None):
     return "indexed"
 
 
-def index_documents(service, prefix=None):
+def index_documents(service, prefix=None, *, source=None):
     """Explicit owner operation; parsing and cloud upload are never started here."""
     service._require_running()
     prefix = normalize_prefix(prefix)
     with Session(service.engine) as session:
         query = select(SourceFile.file_id, SourceFile.observed_revision_id, SourceFile.kind,
                        SourceFile.status, SourceFile.observation_error).where(SourceFile.withdrawn_at.is_(None))
+        if source:
+            query = query.where(SourceFile.file_id == source[0], SourceFile.observed_revision_id == source[1])
         if prefix:
             query = query.where(prefix_filter(prefix))
         candidates = list(session.execute(query.order_by(SourceFile.path_key)))
@@ -111,6 +113,8 @@ def index_documents(service, prefix=None):
             continue
         try:
             document = service.read_revision(file_id, revision_id=revision_id)
+            if source and document["view_id"] != source[2]:
+                raise KnowledgeError("INDEX_INPUT_CHANGED", "解析版本已变化，请刷新。", 409)
             if kind not in {"MARKDOWN", "PDF"}:
                 result["skipped_count"] += 1
                 continue

@@ -21,6 +21,9 @@ LAUNCH_SECONDS = 60
 COOKIE_ROUTES = frozenset({
     ("GET", "/v1/files"),
     ("GET", "/v1/workbench/capabilities"),
+    ("POST", "/v1/workbench/sync"),
+    ("GET", "/v1/workbench/sources/{file_id}/preparation"),
+    ("POST", "/v1/workbench/sources/{file_id}/preparation"),
     ("POST", "/v1/workbench/search"),
     ("GET", "/v1/workbench/generation-history"),
     ("POST", "/v1/workbench/ask"),

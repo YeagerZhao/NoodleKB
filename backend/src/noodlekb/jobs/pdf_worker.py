@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 
 from ..errors import KnowledgeError
 from ..models import EvidenceAnchor, FileRevision, ParseJob, ParsedView, SourceFile
-from ..parsing.mineru import DOWNLOAD_RETRY, MINERU_PROFILE
+from ..parsing.mineru import DOWNLOAD_RETRY, MINERU_PROFILE, UNSENT_RETRY_CODES
 from ..parsing.pdf import validate_artifact
 
 
@@ -162,7 +162,7 @@ class PdfWorker:
         except KnowledgeError as error:
             if error.code in _PAUSE_CODES:
                 self._mark(work, "QUEUED", error.code)
-            elif error.code in {"MINERU_REJECTED", "MINERU_AUTH_FAILED"}:
+            elif error.code == "MINERU_REJECTED" or error.code in UNSENT_RETRY_CODES:
                 self._mark(work, "FAILED", error.code)
             else:
                 self._mark(work, "NEEDS_REVIEW", "MINERU_SUBMISSION_UNKNOWN")

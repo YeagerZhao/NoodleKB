@@ -566,6 +566,18 @@ The H1 vision evidence tools are unchanged. Candidate creation alone
 does not grant publication rights: use the separately authorized
 `NoodleKB_HostCandidatePrepare` and `NoodleKB_HostCandidatePublish` tools.
 
+### 工作台资料准备
+
+以下入口限本人。浏览器写入要求同源，启动解析、重试和向量化还需要本次登录已允许云服务。只读客户端不能操作。浏览器会话没有开放原有全库建索引和客户端管理接口。
+
+| 入口 | 作用 |
+| --- | --- |
+| `POST /v1/workbench/sync` | 复用目录同步，返回处理、撤回、待确认和失败计数及前五个错误。新 PDF 登记为未许可任务，重复同步保留原任务和原许可 |
+| `GET /v1/workbench/sources/{file_id}/preparation` | 只读检查修订、默认解析视图、本地切片及当前向量配置的覆盖数量。模型状态依据本机配置，未主动探测供应商 |
+| `POST /v1/workbench/sources/{file_id}/preparation` | 传入上面取得的 `revision_id`、`view_id`（待解析时为 null）和 `action`。可选 `parse`、`retry`、`index`、`embed`，一次处理一个固定目标 |
+
+解析走已有 PDF 后台任务，索引沿用单文件发布检查。工作台同一进程内串行受理准备写请求，繁忙时返回 409。重连先查状态，已建好的同版向量可复用。MinerU 支持经系统或环境配置的免认证 HTTP 代理建立 HTTPS 隧道，保留目标主机校验。申请阶段若建连失败，尚未发送请求，可手动重试原任务。发送后回执不明仍需核对，不自动重发。
+
 ### 工作台右栏取证
 
 [本机启动器](src/noodlekb/workbench_launch.py)读取根目录 `.env` 和覆盖配置 `.env.local`。它通过 `http://127.0.0.1:5173` 请求随机串，用本人密钥对用途、浏览器来源和随机串做 HMAC-SHA256 签名。浏览器仅收到 60 秒内可用一次的证明，页面立即清除地址片段，再同源提交给 `POST /v1/workbench/launch`。[会话服务](src/noodlekb/workbench_session.py)签发限 `/v1` 的 HttpOnly、SameSite=Strict Cookie。仅供受信任的本机开发环境和单进程 API 使用。

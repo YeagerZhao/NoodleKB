@@ -8,6 +8,7 @@ import type { Session, SourceFile } from './api'
 import { GenerateBar, clearGenerationTracking } from './GenerateBar'
 import type { NoteDigest } from './api'
 import { FolderRail, LibraryRows } from './LibraryHome'
+import { SyncLibrary } from './Preparation'
 import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
 import { AgentChat } from './AgentChat'
@@ -71,7 +72,8 @@ function ModelAccess({ enter }: {enter(session:Session):void}) {
     <p className="wordmark">NoodleKB · 本人</p>
     <h1>本次登录如何使用模型？</h1>
     <p>授权后，所有对话共用此设置。Fast 使用向量检索，Enhanced 还会规划问题、重排并筛选原文。</p>
-    <p>问答、检索与改写可将问题、相关历史、所选资料的必要片段、标题、相对路径和目标笔记小节发送至已配置的云服务。提交 PDF 生成任务时还可发送必要页图，可能产生费用。</p>
+    <p>主动解析会将所选 PDF 原件发送至 MinerU，建立向量索引会将该版本的正文切片与标题发送至向量服务。同步目录本身不上传文件。</p>
+    <p>问答、检索与改写可将问题、相关历史、必要片段、标题、相对路径和目标笔记小节发送至已配置的云服务。生成笔记时还可发送必要页图，可能产生费用。</p>
     <p>修改笔记仍需确认。退出后可重新选择，已受理的任务会继续运行。</p>
     {error && <p role="alert" className="error">{error}</p>}
     <div className="login-actions">
@@ -252,6 +254,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <div className="library-heading">
         <div><h1>{pathParts.at(-1) || '资料库'}</h1>
         <p>当前显示 {visible.length} 份资料 · {folders.length} 个子文件夹</p></div>
+        {owner && <SyncLibrary busy={busy} refresh={()=>loadPage(0)}/>}
         <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
         <label>排序 <select value={sort} onChange={e=>setSort(e.target.value as typeof sort)}>
           <option value="name">按名称</option><option value="recent">最近同步</option>
@@ -261,6 +264,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <section className="home-search" hidden={!homeSearch}><Discovery hidden={!homeSearch} cloud={cloud}
         close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>
       <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
+        cloud={cloud} updateStatus={(id,status)=>setFiles(prev=>prev.map(f=>f.file_id===id?{...f,status}:f))}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
         showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest({})}}/>
       {!visible.length && !folders.length && !error && <p className="empty-state" role="status">{busy

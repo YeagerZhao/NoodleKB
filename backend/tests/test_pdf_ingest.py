@@ -78,20 +78,21 @@ def complete(service, parser, job_id):
     return job
 
 
-def test_retry_after_reservation_auth_failure(pdf_service):
+@pytest.mark.parametrize("code", ["MINERU_AUTH_FAILED", "MINERU_CONNECT_FAILED"])
+def test_retry_after_reservation_failure_before_acceptance(pdf_service, code):
     service, _, _ = pdf_service
     job_id = service.sync_pdf("book.pdf", allow_cloud=True)["job_id"]
 
     class ExpiredCredential(FakeParser):
         def reserve(self, filename, job_id, policy):
             self._call("reserve", policy)
-            raise KnowledgeError("MINERU_AUTH_FAILED", "Test credential expired.", 502)
+            raise KnowledgeError(code, "Test reservation failure.", 502)
 
     expired = ExpiredCredential()
     worker = PdfWorker(service, expired, poll_seconds=0)
     assert worker.run_once()
     failed = service.get_pdf_job(job_id)
-    assert (failed["status"], failed["error_code"], expired.calls) == ("FAILED", "MINERU_AUTH_FAILED", ["reserve"])
+    assert (failed["status"], failed["error_code"], expired.calls) == ("FAILED", code, ["reserve"])
     assert not worker.run_once()
     service.set_pdf_permission(job_id, False)
     with pytest.raises(KnowledgeError, match="外发授权"):
