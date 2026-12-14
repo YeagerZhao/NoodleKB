@@ -566,6 +566,18 @@ The H1 vision evidence tools are unchanged. Candidate creation alone
 does not grant publication rights: use the separately authorized
 `NoodleKB_HostCandidatePrepare` and `NoodleKB_HostCandidatePublish` tools.
 
+### 工作台右栏取证
+
+`POST /v1/workbench/chat/turns` 的常规原文问答直接调用与 MCP 相同的 [G2 证据服务](src/noodlekb/rag_search.py)。右栏先解析为当前获权的文件、修订和视图，随检索条件下推。每次外发前复核轮次与选区，返回后只把筛选通过的固定位置和摘录用于回答。MCP 继续按客户端配置和请求起点快照授权。首页发现与兼容 HTTP 搜索保留原接口语义。
+
+| 本轮选择 | 请求与外发范围 |
+| --- | --- |
+| 未授权云检索 | 省略 `preset` 且 `allow_query_cloud=false`。本地词法取证。生成回答仍需独立许可 |
+| Fast | 本人设置 `allow_query_cloud=true`，可省略 `preset` 或传 `fast`。仅原问发给向量服务，严格阈值后在 Top5 内去重 |
+| Enhanced | 本人显式传 `preset="enhanced"` 并允许 `allow_query_cloud`、`allow_rerank_cloud` 和 `allow_generation_cloud`。规划原问，编码子问，对候选正文重排，结合标题、相对路径等判断证据。服务端还要分别配置并允许向量、规划、重排、生成 |
+
+显式选择云档位但缺少授权或向量索引时会报错，服务失败不会自动换档。涉及历史的改写只走本地词法。精确读页、找笔记和单节改写不借用问答的云检索许可。右栏的 `result.retrieval.status` 表示检索结果，`complete` 表示有切片的资料是否都有向量索引，最终回答状态单独判断。Fast 有命中仍可能只答出一半。Enhanced 仅部分支持或索引覆盖不全时，有据回答最多标为部分支持。
+
 ### 从工作台对话提交单篇 PDF
 
 本人在 `POST /v1/workbench/chat/turns` 的 `selected_sources` 指定一份当前 PDF 并发送“生成笔记”。读取轮次得到 `generation_ready` 时，`result.generation` 包含固定来源、显示路径、`turn_id`、`key` 和可空的 `job_id`。这是对话终态。目录、全库和多选都不能代替明确选择。

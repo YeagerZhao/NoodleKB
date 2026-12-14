@@ -150,7 +150,7 @@ def lexical_candidates(service, query, prefix, kind, top_k, actor):
 
 
 def _distinct_page_hits(candidates, limit):
-    """Repeated slide captions on the same physical page should occupy one chat slot."""
+    """Keep the first exact PDF repeat per pinned page, preserving rank and other pages."""
     seen, hits = set(), []
     for item in candidates:
         page = item["locator"].get("page")

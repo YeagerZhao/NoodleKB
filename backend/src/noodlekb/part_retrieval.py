@@ -8,6 +8,7 @@ from .errors import KnowledgeError
 from .provider_http import public_error_message
 from .hybrid import rrf_merge
 from .reranking import RerankError
+from .retrieval import _distinct_page_hits
 from .vector_retrieval import merged_query_vector
 
 
@@ -33,7 +34,18 @@ def _parallel_safe(client):
     return getattr(client, "parallel_safe", False) is True
 
 
-def retrieve_parts(scope, parts, embedding, reranker, service, counter):
+def guarded_hook(hook, guard):
+    """Combine a turn's live check with existing provider policy without mutating shared clients."""
+    if guard is None:
+        return hook
+
+    def check(*args):
+        guard()
+        return hook(*args) if hook is not None else True
+    return check
+
+
+def retrieve_parts(scope, parts, embedding, reranker, service, counter, *, guard=None):
     """Return matches, routes, stats; only provider network calls run in workers.
 
     Original L20/V20 admission, RRF parameters, tie order and per-part Top5 are
@@ -53,7 +65,7 @@ def retrieve_parts(scope, parts, embedding, reranker, service, counter):
                                 "execution_mode": "empty"}
     stopped = Event()
     permission_checked, permitted = Event(), Event()
-    hook, hook_lock = service.embedding_before_send, Lock()
+    hook, hook_lock = guarded_hook(service.embedding_before_send, guard), Lock()
     def permit_embedding():
         try:
             with hook_lock:
@@ -114,6 +126,8 @@ def retrieve_parts(scope, parts, embedding, reranker, service, counter):
         timing["lexical_seconds"] = lexical_seconds
         begun = perf_counter()
         pool = rrf_merge(lexical, vectors, k=10, limit=20, weights=(2.0, 3.0))
+        # No refill or cross-question suppression. Re-rank exactly the surviving documents.
+        pool = _distinct_page_hits(pool, 20)
         timing["fusion_seconds"] = perf_counter() - begun
         for key in ("vector_seconds", "fusion_seconds"):
             stats[key] += timing[key]
@@ -130,7 +144,7 @@ def retrieve_parts(scope, parts, embedding, reranker, service, counter):
 
     hook_lock, counter_lock = Lock(), Lock()
     first_error = []
-    hook = service.rerank_before_send
+    hook = guarded_hook(service.rerank_before_send, guard)
     def safe_count(text):
         with counter_lock:
             return counter(text)

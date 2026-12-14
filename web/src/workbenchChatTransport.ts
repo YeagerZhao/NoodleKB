@@ -10,6 +10,8 @@ export type ChatInput = {
   thread_id: string | null; client_turn_id: string; text: string
   selected_sources: FixedSource[]; allow_generation_cloud: boolean
   allow_query_cloud?: boolean
+  preset?: "fast"|"enhanced"
+  allow_rerank_cloud?: boolean
   edit_target?: {note_id:string; revision_id:string}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
 }
@@ -21,7 +23,8 @@ export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
   result: null | {
-    retrieval?: {mode:"lexical"|"hybrid"; reason?:string; complete?:boolean}
+    retrieval?: {mode:"lexical"|"hybrid"|"fast"|"enhanced"; reason?:string; complete?:boolean;
+      status?:"matched"|"partial"|"no_results"}
     proposal?: EditProposal
     generation?: GenerationIntent
     matches?: Evidence[]

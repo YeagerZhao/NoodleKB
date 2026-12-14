@@ -8,7 +8,9 @@ from typing import Literal, Protocol, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import KnowledgeError
-from .workbench_chat_evidence import SOURCE_KEYS, generation_source, lookup_in_scope, read_source_page, search_in_scope
+from .workbench_chat_evidence import (
+    SOURCE_KEYS, generation_source, lookup_in_scope, read_source_page, search_in_scope, search_preset_in_scope,
+)
 
 MAX_PAGE_CHARS = 10_000
 PAGE_REQUEST = re.compile(r"^(?:(?:请)?(?:打开|查看|读|回读)(?:原文)?第?\s*([0-9]{1,7})\s*页|(?:open|read)\s+page\s+([0-9]{1,7}))[。.!！]?\s*$", re.I)
@@ -130,7 +132,7 @@ def _page_evidence(doc):
     return evidence, False
 
 
-def build_graph(service, actor, model, stage, guard, observe, *, allow_query_cloud=False):
+def build_graph(service, actor, model, stage, guard, observe, *, authorized_preset=None):
     # Only compiled for D1b execution; no LangGraph service, persistence, or tracing.
     from langgraph.graph import END, START, StateGraph
 
@@ -201,10 +203,12 @@ def build_graph(service, actor, model, stage, guard, observe, *, allow_query_clo
         query = state["route"].query or state["question"]
         guard()
         # Query-only consent covers the literal question, not rewrites with history.
-        found = search_in_scope(service, actor, state["scope"], query,
-                               allow_query_cloud=allow_query_cloud and query == state["question"])
+        if authorized_preset and query == state["question"]:
+            found = search_preset_in_scope(service, actor, state["scope"], query, authorized_preset, guard)
+        else:
+            found = search_in_scope(service, actor, state["scope"], query)
         meta = {"retrieval": found["retrieval"]} if "retrieval" in found else {}
-        if allow_query_cloud and query != state["question"]:
+        if authorized_preset and query != state["question"]:
             meta = {"retrieval": {"mode": "lexical", "reason": "rewritten_query_local"}}
         evidence = found["evidence"]
         # A body hit may sit next to a table without containing its rows. For
@@ -265,7 +269,9 @@ def build_graph(service, actor, model, stage, guard, observe, *, allow_query_clo
         if not paragraphs:
             return _outcome("insufficient", reason="invalid_or_missing_citations")
         refs = list(dict.fromkeys(ref for p in paragraphs for ref in p.evidence_ids))
-        status = "partial" if len(paragraphs) != len(output.paragraphs) or state["budget_limited"] else output.status
+        retrieval = state.get("retrieval", {})
+        incomplete = retrieval.get("status") == "partial" or retrieval.get("complete") is False
+        status = "partial" if incomplete or len(paragraphs) != len(output.paragraphs) or state["budget_limited"] else output.status
         return _outcome(status, paragraphs=[p.model_dump() for p in paragraphs],
                         evidence=[allowed[key] for key in refs], budget_limited=state["budget_limited"])
 

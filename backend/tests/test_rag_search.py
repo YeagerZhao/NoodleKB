@@ -260,7 +260,7 @@ def test_enhanced_wire_keeps_questions_and_shared_source_but_internal_partial(mo
     service.answer_client = Choices({p["question"]:choice([] if status=="no_match" else ["E1"], status)
                                     for p,status in zip(parts,statuses)})
     monkeypatch.setattr(rag_search,"plan_query",lambda *args,**kwargs:(parts,{}))
-    monkeypatch.setattr(rag_search,"retrieve_parts",lambda *args:( [hit],routes,{"retrieval_wall_seconds":0.0}))
+    monkeypatch.setattr(rag_search,"retrieve_parts",lambda *args,guard:([hit],routes,{"retrieval_wall_seconds":0.0}))
     result,audit = rag_search.search_knowledge(service,"Q1 and Q2",preset="enhanced",scope=scope,allow_evidence_cloud=True)
     assert result["preset"] == "enhanced" and result["questions"] == ["Q1","Q2"]
     assert result["status"] == expected_status

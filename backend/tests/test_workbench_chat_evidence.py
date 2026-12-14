@@ -79,6 +79,18 @@ def test_pg_repeated_pdf_labels_leave_room_for_other_evidence(database, roots):
             (1, "Link distance minimum"), (2, "Link distance minimum"), (2, "Link distance maximum")}
         assert len(service.search("Link distance", mode="lexical")["matches"]) == 5
 
+        from test_hybrid_search import SyntheticEmbeddings
+        from noodlekb.rag_search import search_knowledge
+        provider = SyntheticEmbeddings(service)
+        provider.install()
+        provider.vectors = {"maximum": (0.9, 0.1)}
+        service.index_embeddings(allow_cloud=True)
+        result, trace = search_knowledge(service, "Link distance")
+        assert len(trace["matches"]) == 5
+        pages = {hit["locator"]["page"] for hit in trace["matches"]}
+        assert len(result["results"]) == len(pages)
+        assert all(row["text"] == "Link distance minimum" for row in result["results"])
+
 
 def test_rejects_empty_pre_scoped_or_unexpected_hits():
     service = Fixture()

@@ -108,15 +108,18 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, allow_query_cloud=False):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None):
         actor_id = owner(actor)
         identity = [thread_id, question, scope if browse_scope is None else browse_scope]
         if allow_generation_cloud:
             identity.append(True)
         if edit_target:
             identity.append({"edit": edit_target})
-        if allow_query_cloud:
+        if authorized_preset:
+            # Preserve existing query-only receipts across upgrades. Enhanced adds permissions.
             identity.append({"query_cloud": True})
+            if authorized_preset == "enhanced":
+                identity.append({"preset": "enhanced"})
         fingerprint = sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.

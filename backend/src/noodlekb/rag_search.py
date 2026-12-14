@@ -1,4 +1,4 @@
-"""One scoped evidence service shared by MCP and future in-process agents."""
+"""Scoped evidence shared by MCP and the in-process workbench agent."""
 from time import perf_counter
 
 from .access import OWNER
@@ -10,7 +10,8 @@ from .evidence_selection import select_matches
 from .provider_http import public_error_message
 from .qa_context import assemble_units, build_context
 from .query_planning import plan_query
-from .part_retrieval import _round_robin, retrieve_parts
+from .part_retrieval import _round_robin, guarded_hook, retrieve_parts
+from .retrieval import _distinct_page_hits
 from .part_evidence import select_part_evidence
 from .request_scope import RequestScope
 from .semantic_evidence import evidence_result
@@ -47,12 +48,21 @@ def _wire_result(preset, questions, selected, *, status=None):
             "questions": list(questions), "results": results}
 
 
+def selected_units(audit):
+    """Recover only delivered evidence, with internal block/line locators for citations."""
+    units = audit.get("context", {}).get("units", [])
+    if not units or audit["preset"] == "fast":
+        return units
+    by_id = {u["citation"]["citation_id"]: u for u in units}
+    return [by_id[key] for key in audit["selection"]["selected_ids"]]
+
+
 def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
-                     allow_evidence_cloud=False, scope=None, planning=True, expansion="passage"):
+                     allow_evidence_cloud=False, scope=None, planning=True, expansion="passage", guard=None):
     """Return (minimal wire result, private diagnostic trace). Provider retries are bounded; no search-loop retry.
 
-    Permissions/configurations are captured at entry, not re-authorized after
-    each model. Hooks can still refuse outbound calls, e.g. for a cost budget.
+    MCP uses entry-time authorization. A workbench guard also checks the live
+    turn and source versions before every outbound send, including retries.
     """
     started = perf_counter()
     timing = {key: 0.0 for key in ("scope_seconds", "planning_seconds", "embedding_seconds", "vector_seconds",
@@ -98,7 +108,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             texts = [query]
             try:
                 embedded = embedding.embed(texts, purpose="query", before_send=
-                    _permission(service.embedding_before_send, "query", texts))
+                    _permission(guarded_hook(service.embedding_before_send, guard), "query", texts))
             except EmbeddingError as error:
                 raise KnowledgeError(error.code.upper(), public_error_message(error, "查询向量"), 503) from None
             timing["embedding_seconds"] = perf_counter() - stage_started
@@ -108,9 +118,10 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             audit["embedding_usage"] = embedded.usage
         else:
             stage_started = perf_counter()
+            translation_hook = guarded_hook(service.translation_before_send, guard)
             if planning:
                 parts, plan = plan_query(planner, query, before_send=
-                    _permission(service.translation_before_send, query), counter=counter)
+                    _permission(translation_hook, query), counter=counter)
                 audit["planning"] = plan
             else:
                 # Controlled original-query baseline: same bilingual route, no split
@@ -119,7 +130,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                 from .query_translation import TranslationError
                 try:
                     translated = service.translation_client.translate(query, before_send=
-                        _permission(service.translation_before_send, query))
+                        _permission(translation_hook, query))
                 except TranslationError as error:
                     raise KnowledgeError(error.code.upper(), public_error_message(error, "查询翻译"), 503) from None
                 import re
@@ -127,7 +138,8 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                 parts = [{"question": query, "zh": zh, "en": en}]
                 audit["translation"] = {"usage": translated.usage, "seconds": translated.elapsed_seconds}
             timing["planning_seconds"] = perf_counter() - stage_started
-            matches, routes, retrieval_stats = retrieve_parts(scope, parts, embedding, reranker, service, counter)
+            matches, routes, retrieval_stats = retrieve_parts(scope, parts, embedding, reranker, service, counter,
+                                                              guard=guard)
             audit["routes"] = routes
             audit["retrieval_detail"] = retrieval_stats
             # Enhanced work overlaps: only the group wall belongs in the serial
@@ -148,6 +160,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                 "dropped_chunk_ids": [hit["chunk_id"] for hit in audit["matches"] if hit["chunk_id"] not in kept],
                 "threshold_source": "mcp_default" if configured is None else "configured",
                 "embedding_profile_hash": getattr(scope, "embedding_profile_hash", None)}
+            matches = _distinct_page_hits(matches, 5)
         context = build_context(scope, matches, actor, counter, budget=None, expansion=expansion)
         for unit in context["units"]:
             citation = unit["citation"]
@@ -164,7 +177,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             selection = {"usage": "not_requested", "method": "vector_threshold"}
         else:
             selected, selection = select_part_evidence(answer, query, context, routes, counter=counter,
-                                                      before_send=service.answer_before_send)
+                                                      before_send=guarded_hook(service.answer_before_send, guard))
             result = _wire_result(preset, [part["question"] for part in parts], selected["results"],
                                   status=selected["status"])
         audit["selection"] = selection

@@ -69,6 +69,24 @@ def service(embedding_hook=None, rerank_hook=None):
                            index_profile=SimpleNamespace(embedding_input=lambda title,section,text:"\n".join([title,*section,text])))
 
 
+def test_duplicate_pdf_text_is_removed_before_rerank_within_each_route_only():
+    class Slides(Scope):
+        def vector(self, vector, limit):
+            return [hit("a"), hit("b") | {"text": "source a"},
+                    hit("c") | {"text": "source a", "locator": {"page": 2}}, hit("d")]
+
+        def lexical(self, query, translation, limit):
+            return []
+
+    ranker = Ranker()
+    matches, routes, _ = retrieve_parts(Slides(), parts(), Embeddings(), ranker, service(), len)
+    assert len(ranker.calls) == 2
+    for _, docs, _ in ranker.calls:
+        assert docs == ["Source\nsource a", "Source\nsource a", "Source\nsource d"]
+    assert all([h["chunk_id"] for h in r["pool"]] == ["a", "c", "d"] for r in routes)
+    assert all(h["query_parts"] == [0, 1] for h in matches)
+
+
 def test_one_batch_preserves_language_pair_mapping_and_charges_usage_once():
     scope,embedding,ranker=Scope(),Embeddings(),Ranker()
     queries=parts();queries[1]["en"]=queries[1]["zh"]

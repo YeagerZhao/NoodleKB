@@ -33,6 +33,8 @@ class Submit(Contract):
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
     allow_generation_cloud: bool = False
     allow_query_cloud: bool = False
+    preset: Literal["fast", "enhanced"] | None = None
+    allow_rerank_cloud: bool = False
     browse_scope: Scope | None = None
     edit_target: Target | None = None
 
@@ -66,7 +68,7 @@ def _usage(value):
     return "unknown"
 
 
-def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None, allow_query_cloud=False):
+def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None, authorized_preset=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -97,7 +99,7 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                                            question, scope, edit_target, turn_id)
             else:
                 final = build_graph(service, actor, model, stage, guard, observe,
-                                    allow_query_cloud=allow_query_cloud).invoke(
+                                    authorized_preset=authorized_preset).invoke(
                     {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
                     config={"recursion_limit": 12},
                 )
@@ -158,6 +160,13 @@ def install_workbench_chat(app, require_actor, model):
             if body.browse_scope is not None or len(scope) != 1:
                 raise KnowledgeError("CHAT_EDIT_SOURCE", "编辑时请选择该笔记的同版原文。", 422)
         allow_query_cloud = actor.is_owner and body.allow_query_cloud and body.edit_target is None
+        if body.preset == "enhanced" and not (
+            allow_query_cloud and body.allow_rerank_cloud and body.allow_generation_cloud
+        ):
+            raise KnowledgeError("ENHANCED_NOT_AUTHORIZED", "增强检索需要本人授权问题规划、向量、正文重排和证据判断。", 403)
+        if body.preset == "fast" and not allow_query_cloud:
+            raise KnowledgeError("EMBEDDING_NOT_AUTHORIZED", "快速检索需要本人授权本次查询向量外发。", 403)
+        authorized_preset = (body.preset or "fast") if allow_query_cloud else None
         selector = None
         if body.browse_scope is not None:
             if scope or body.browse_scope.kind == "source" or (
@@ -169,13 +178,13 @@ def install_workbench_chat(app, require_actor, model):
         browse_key = None if selector is None else {"browse": body.browse_scope.kind,
                                                     "folder": selector.folder_retrieval}
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
-            body.allow_generation_cloud, browse_scope=browse_key, allow_query_cloud=allow_query_cloud,
+            body.allow_generation_cloud, browse_scope=browse_key, authorized_preset=authorized_preset,
             resolve_scope=None if selector is None else lambda: snapshot_scope(service, actor, selector),
             edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
                                 body.text, selected_model, body.thread_id is not None, selector is not None,
-                                app.state.notes, body.edit_target, allow_query_cloud)
+                                app.state.notes, body.edit_target, authorized_preset)
         return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/turns/{turn_id}/edit-decision")
