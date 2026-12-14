@@ -1,240 +1,193 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { api, ApiError } from './api'
 import type { SourceFile } from './api'
 import { search } from './discoveryTransport'
 import type { DiscoverRequest, Evidence, Scope, Tier } from './discoveryTransport'
-import { Icon, Status } from './ui'
- import type { FixedSource } from './readerModel'
+import { canOpen, isPdf } from './LibraryHome'
+import type { FixedSource } from './readerModel'
+import { Icon, Segmented } from './ui'
 import './discovery.css'
+import './search.css'
 
-
-
-type Selection = {scope:Scope; label:string}
-type Run = {id:number; question:string; scope:string; status:string; error?:string;
-  results?:Evidence[]}
+type Target = DiscoverRequest['target']
+type SearchOptions = {query:string; scopeKey:string; target:Target; tier:Tier}
+type Run = SearchOptions & {label:string; results:Evidence[]; epoch:number}
+type SearchRange = {key:string; label:string} & (
+  {file:SourceFile; fixed?:FixedSource} | {scope:Scope}
+)
 
 const position=(e:Evidence)=>e.locator?.page ? '第 '+e.locator.page+' 页'
-  : e.locator?.line_start ? '第 '+e.locator.line_start+' 行' : '打开笔记'
-const fileLabel=(e:Evidence)=>e.relative_path || e.title || '原文'
+  : e.locator?.line_start ? '第 '+e.locator.line_start+' 行' : e.note_id ? '已保存笔记' : '原文'
 
-function ScopePicker({selection,source,folder,working,choose,chooseSource}:{
-  selection?:Selection; source?:SourceFile; folder:string; working:boolean
-  choose(next:Selection):void; chooseSource():void
-}) {
-  return <fieldset className="scope-picker">
-    <legend>检索范围</legend>
-    <div className="scope-actions">
-      <button type="button" disabled={!source?.observed_revision_id || working} aria-pressed={selection?.scope.kind==='source' &&
-        selection.scope.file_id===source?.file_id} onClick={chooseSource}>当前资料</button>
-      <button type="button" disabled={!folder} aria-pressed={selection?.scope.kind==='folder' && selection.scope.folder===folder}
-        onClick={()=>choose({scope:{kind:'folder',folder},label:'文件夹 / '+folder})}>当前文件夹</button>
-      <button type="button" aria-pressed={selection?.scope.kind==='all'}
-        onClick={()=>choose({scope:{kind:'all'},label:'全库 · 仅有权访问的资料'})}>全库</button>
-    </div>
-    <p className="scope-label">{working ? '正在核对选中文档版本…' : '换资料不会改变已发送的问题范围。'}</p>
-  </fieldset>
+function fileRange(file:SourceFile,fixed?:FixedSource):SearchRange {
+  return {key:[file.file_id,file.observed_revision_id,fixed?.view_id].join(':'),label:file.relative_path,file,fixed}
 }
 
-function groupHits(results:Evidence[]) {
-  const groups=new Map<string,{hit:Evidence; count:number}>()
-  for (const hit of results) {
-    const key=hit.note_id ? hit.note_id + ':' + hit.note_revision_id :
-      [hit.file_id,hit.revision_id,hit.view_id,hit.locator?.page,hit.locator?.line_start,
-        hit.locator?.line_end].join(':')
-    const first=groups.get(key)
-    if(first)first.count++
-    else groups.set(key,{hit,count:1})
+async function resolveScope(range:SearchRange,signal:AbortSignal):Promise<Scope> {
+  if ('scope' in range) return range.scope
+  const {file,fixed}=range
+  if (!file.observed_revision_id) throw new Error('请重新选择已解析的资料。')
+  const {file_id,revision_id,view_id}=fixed ?? await api.source(file.file_id,file.observed_revision_id,isPdf(file),signal)
+  if (file_id!==file.file_id || revision_id!==file.observed_revision_id || !view_id) {
+    throw new Error('资料版本已变化，请重新选择范围。')
   }
-  return [...groups.values()]
+  return {kind:'source',file_id,revision_id,view_id}
 }
 
-function EvidenceButton({item,onOpen,label}:{
-  item:Evidence; onOpen(item:Evidence):void; label?:string
+export function Discovery({cloud,hidden,close,source,fixed,folder,files,open,notesEpoch,sourcesEpoch}:{
+  notesEpoch:number; sourcesEpoch:number
+  cloud:boolean; hidden:boolean; close():void; source?:SourceFile; fixed?:FixedSource;
+  folder:string; files:SourceFile[]; open(item:Evidence):void
 }) {
-  return <button className="evidence-link" type="button" onClick={()=>onOpen(item)}
-    title={fileLabel(item)}>{label || position(item)}</button>
-}
-
-function Turn({item,open}:{item:Run;open(item:Evidence):void}) {
-  return <article className="discover-result" aria-label="一轮检索">
-    <header className="discover-turn-head">
-      <div className="discover-question">{item.question}</div>
-      <div className="discover-attribution"><Icon name="folder" size={13}/>{item.scope}</div>
-    </header>
-    <div className="discover-reply">
-      <div className="discover-reply-label"><Icon name="search" size={16}/>
-        检索结果</div>
-      {item.status && <div className="discover-progress" role="status"><Status tone="active">{item.status}</Status></div>}
-      {item.error && <p className="error" role="alert">{item.error}</p>}
-      {item.results && (item.results.length ? <ul className="search-results">{groupHits(item.results).map(({hit,count},i)=>
-        <li key={i}><strong>{hit.title || fileLabel(hit)}</strong>{hit.source_stale && <span className="discover-hint">原文已有新版</span>}
-          <small>{fileLabel(hit)}{count>1 ? ' · '+count+' 处匹配' : ''}</small>
-          {hit.text && <p>{hit.text}</p>}
-          <EvidenceButton item={hit} onOpen={open} label={hit.note_id?'打开已保存笔记':undefined}/>
-        </li>)}</ul> : <p>这个范围没有检索结果。可换个关键词，或调整范围。</p>)}
-    </div>
-  </article>
-}
-
-export function Discovery({cloud,hidden,close,source,fixed,folder,open}:{
-  cloud:boolean; hidden:boolean; close():void; source?:SourceFile;fixed?:FixedSource;folder:string;open(item:Evidence):void
-}) {
-  const [selection,setSelection]=useState<Selection>()
-  const [tier,setTier]=useState<Tier>('local')
-  const [target,setTarget]=useState<'sources'|'notes'>('sources')
   const [query,setQuery]=useState('')
-  const [scopeBusy,setScopeBusy]=useState(false)
-  const [preflight,setPreflight]=useState('')
+  const [scopeKey,setScopeKey]=useState('all')
+  const [target,setTarget]=useState<Target>('sources')
+  const [tier,setTier]=useState<Tier>('local')
   const [history,setHistory]=useState<Run[]>([])
-  const [pinned,setPinned]=useState(true)
-  const pinnedRef=useRef(true)
-  const scroll=useRef<HTMLDivElement>(null)
-  const scopeDetails=useRef<HTMLDetailsElement>(null)
-  const form=useRef<HTMLFormElement>(null)
-  const closeButton=useRef<HTMLButtonElement>(null)
-  const requestRef=useRef<AbortController|null>(null)
-  const selectionRef=useRef<AbortController|null>(null)
-  const sequence=useRef(0)
-  const busy=history.some(item=>item.status && !item.results && !item.error)
+  const [active,setActive]=useState(0)
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  const dialog=useRef<HTMLDialogElement>(null)
+  const input=useRef<HTMLInputElement>(null)
+  const list=useRef<HTMLDivElement>(null)
+  const request=useRef<AbortController|null>(null)
+  const current=source && canOpen(source) ? fileRange(source,fixed) : undefined
+  const ranges:SearchRange[]=[{key:'all',label:'全库',scope:{kind:'all'}}]
+  if (folder) ranges.push({key:'folder:'+folder,label:'当前文件夹 · '+folder,scope:{kind:'folder',folder}})
+  if (current) ranges.push({...current,label:'当前资料 · '+current.label})
+  const documents=files.filter(canOpen).map(file=>fileRange(file)).filter(item=>item.key!==current?.key)
+  const range=ranges.find(item=>item.key===scopeKey) ?? documents.find(item=>item.key===scopeKey)
+  const effectiveTier=target==='notes' ? 'local' : tier
+  const question=query.trim()
+  const index=history.findIndex(item=>item.query===question && item.scopeKey===scopeKey &&
+    item.target===target && item.tier===effectiveTier)
+  // Keep recent queries, but never let Enter open old hits after a save or sync.
+  // A request finishing after the change still carries the epoch it started in.
+  const epoch=target==='notes' ? notesEpoch : sourcesEpoch
+  const stale=index!==-1 && history[index].epoch!==epoch
+  const result=range && !busy && !error && !stale ? history[index] : undefined
+  const hits=result?.results ?? []
+  const disabled=busy || !question || !range || (effectiveTier!=='local' && !cloud)
 
-  useEffect(()=>()=>{requestRef.current?.abort();selectionRef.current?.abort()},[])
-  useEffect(()=>{if (!hidden) closeButton.current?.focus()},[hidden])
-  function followLatest() {
-    pinnedRef.current=true;setPinned(true)
-    if(scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight
-  }
   useLayoutEffect(()=>{
-    if(!hidden && pinnedRef.current && scroll.current)scroll.current.scrollTop=scroll.current.scrollHeight
-  },[history,hidden])
-  function rememberScroll() {
-    const el=scroll.current
-    if(!el)return
-    const next=el.scrollHeight-el.clientHeight-el.scrollTop<=48
-    pinnedRef.current=next;setPinned(next)
-  }
+    const modal=dialog.current
+    if (!modal || hidden) return
+    modal.showModal()
+    input.current?.focus()
+    input.current?.select()
+    return ()=>modal.close()
+  },[hidden])
+  useEffect(()=>()=>request.current?.abort(),[])
   useEffect(()=>{
-    selectionRef.current?.abort()
-    selectionRef.current=null
-    setScopeBusy(false)
-  },[source?.file_id,source?.observed_revision_id])
+    if (!hidden) list.current?.children[active]?.scrollIntoView({block:'nearest'})
+  },[active,result,hidden])
 
-  function choose(next:Selection) {
-    selectionRef.current?.abort();selectionRef.current=null
-    setScopeBusy(false);setSelection(next);setPreflight('')
-    if(scopeDetails.current)scopeDetails.current.open=false
+  function resetCursor() {
+    setError('')
+    setActive(0)
+    if (list.current) list.current.scrollTop=0
   }
-  async function chooseSource() {
-    if (!source?.observed_revision_id) return
-    selectionRef.current?.abort()
-    const abort=new AbortController(); selectionRef.current=abort
-    setPreflight('');setScopeBusy(true)
-    try {
-      const value=await api.source(source.file_id,source.observed_revision_id,
-        source.relative_path.toLowerCase().endsWith('.pdf'),abort.signal)
-      if (abort.signal.aborted || selectionRef.current!==abort) return
-      setSelection({label:'原文 / '+source.relative_path,
-        scope:{kind:'source',file_id:value.file_id,revision_id:value.revision_id,view_id:value.view_id}})
-      if(scopeDetails.current)scopeDetails.current.open=false
-    } catch (err) {
-      if (!abort.signal.aborted) {
-        setSelection(undefined)
-        setPreflight(err instanceof Error ? err.message : '无法确定当前文件版本。')
-      }
-    } finally {if(selectionRef.current===abort){selectionRef.current=null;setScopeBusy(false)}}
+  function restore(run:Run) {
+    setQuery(run.query)
+    setScopeKey(run.scopeKey)
+    setTier(run.tier)
+    setTarget(run.target)
+    resetCursor()
+    input.current?.focus()
   }
   async function run() {
-    const question=query.trim()
-    if (!selection || !question || requestRef.current || scopeBusy) return
-    const effectiveTarget=target
-    const effectiveTier=effectiveTarget==='notes' ? 'local' : tier
-    if (effectiveTier!=='local' && !cloud) return
-    const body:DiscoverRequest={scope:selection.scope,query:question,tier:effectiveTier,target:effectiveTarget,
-      allow_query_cloud:effectiveTier!=='local' && cloud,allow_rerank_cloud:effectiveTier==='enhanced' && cloud}
-    const id=++sequence.current,abort=new AbortController()
-    requestRef.current=abort;setPreflight('');followLatest()
-    setHistory(items=>[...items.slice(-15),{id,question,scope:selection.label,status:'连接资料服务…'}])
-    const update=(patch:Partial<Run>)=>setHistory(items=>items.map(entry=>entry.id===id?{...entry,...patch}:entry))
+    if (disabled || request.current || !range) return
+    const controller=new AbortController()
+    request.current=controller
+    resetCursor()
+    setBusy(true)
     try {
-      const found=await search(body,abort.signal)
-      if (!abort.signal.aborted) update({results:found.results,status:''})
-    } catch (err) {
-      update({status:'',error:abort.signal.aborted ? '已停止等待；服务端可能仍在完成本次请求。' :
-        err instanceof ApiError ? err.message : '连接中断或服务未返回完整响应。未自动重发。'})
-      if (err instanceof ApiError && err.code==='WORKBENCH_SCOPE_CHANGED') {
-        // Don't invalidate a different scope selected while this request ran.
-        setSelection(active=>active===selection?undefined:active)
-      }
-    } finally {if(requestRef.current===abort)requestRef.current=null}
+      const scope=await resolveScope(range,controller.signal)
+      controller.signal.throwIfAborted()
+      const response=await search({scope,query:question,tier:effectiveTier,target,
+        allow_query_cloud:effectiveTier!=='local' && cloud,allow_rerank_cloud:effectiveTier==='enhanced' && cloud},controller.signal)
+      controller.signal.throwIfAborted()
+      const next:Run={query:question,scopeKey,target,tier:effectiveTier,label:range.label,results:response.results,epoch}
+      setHistory(items=>[next,...items.filter((_,i)=>i!==index)].slice(0,16))
+      input.current?.focus()
+    } catch (failure) {
+      setError(controller.signal.aborted ? '已停止等待，服务端可能仍在完成本次请求。' :
+        failure instanceof ApiError ? failure.message : failure instanceof TypeError || failure instanceof DOMException ?
+        '连接中断或超时，请稍后重试。' : failure instanceof Error ? failure.message : '检索失败，请稍后重试。')
+    } finally {
+      request.current=null
+      setBusy(false)
+    }
   }
-  const chooseTier=target==='sources'
-  const allow=!chooseTier || tier==='local' || cloud
-  const disabled=busy || scopeBusy || !selection || !query.trim() || !allow
-  return <aside className="discover" id="workbench-home-search" hidden={hidden} aria-label="资料搜索"
-    onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();close()}}}>
-    <header className="discover-header">
-      <div className="discover-heading"><span className="discover-mark"><Icon name="book" size={19}/></span>
-        <div><h2>搜索资料</h2><p>只使用你选定的资料</p></div>
+  function onKey(event:KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode===229) return
+    if (event.key==='Enter') {
+      event.preventDefault()
+      if (hits[active]) open(hits[active])
+      else void run()
+    } else if (hits.length && (event.key==='ArrowDown' || event.key==='ArrowUp')) {
+      event.preventDefault()
+      setActive((active+(event.key==='ArrowDown'?1:-1)+hits.length)%hits.length)
+    }
+  }
+  return <dialog id="workbench-home-search" ref={dialog} className="library-search" aria-label="搜索资料"
+    onCancel={event=>{event.preventDefault();close()}}
+    onClick={event=>{
+      if (event.target!==event.currentTarget) return
+      const rect=event.currentTarget.getBoundingClientRect()
+      if (event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom) close()
+    }}>
+    <div className="search-layout">
+      <div className="search-keywords">
+        <Icon name="search" size={20}/>
+        <input ref={input} aria-label="关键词" role="combobox" aria-autocomplete="none"
+          aria-controls="search-results" aria-expanded={hits.length>0}
+          aria-activedescendant={hits[active]?'search-hit-'+active:undefined}
+          placeholder={target==='notes'?'搜索笔记标题或正文':'搜索原文内容'} value={query} maxLength={512}
+          readOnly={busy} onChange={event=>{setQuery(event.currentTarget.value);resetCursor()}} onKeyDown={onKey}/>
+        {busy ? <button onClick={()=>request.current?.abort()}>停止等待</button> :
+          <button className="primary" disabled={disabled} onClick={()=>void run()}>{result?'重新搜索':'搜索'}</button>}
+        <button className="quiet-button" aria-label="关闭搜索" title="关闭搜索 (Esc)" onClick={close}><Icon name="close"/></button>
       </div>
-      <button type="button" className="quiet-button discover-close" ref={closeButton} onClick={close}
-        title="收起资料搜索" aria-label="收起资料搜索"><Icon name="close"/></button>
-     </header>
-    <>
-    <div className="discover-thread-area">
-      <div className="discover-thread" ref={scroll} role="log" aria-label="检索结果" tabIndex={0}
-        onScroll={rememberScroll}>
-        {!history.length && <div className="discover-empty"><Icon name="search" size={22}/>
-          <h3>找一段原文</h3>
-          <p>可以查原文关键词，也可以搜索已保存笔记的标题和正文。</p>
-          {!selection && <button type="button" onClick={()=>{if(scopeDetails.current)scopeDetails.current.open=true}}>
-            选择范围</button>}
-        </div>}
-        {history.map(item=><Turn key={item.id} item={item} open={open}/>)}
+      <div className="search-controls">
+        <Segmented<Target> label="搜索类型" value={target} onChange={value=>{if(!busy){setTarget(value);resetCursor()}}}
+          options={[{value:'sources',label:'原文',disabled:busy},{value:'notes',label:'已保存笔记',disabled:busy}]}/>
+        <select aria-label="检索范围" value={scopeKey} title={range?.label} disabled={busy}
+          onChange={event=>{setScopeKey(event.currentTarget.value);resetCursor()}}>
+          {!range && <option value={scopeKey} disabled>请重选范围</option>}
+          {ranges.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}
+          {documents.length>0 && <optgroup label="已加载的可读资料">
+            {documents.map(item=><option key={item.key} value={item.key}>{item.label}</option>)}
+          </optgroup>}
+        </select>
+        {target==='sources' && <select aria-label="检索方式" value={tier} disabled={busy}
+          onChange={event=>{setTier(event.currentTarget.value as Tier);resetCursor()}}>
+          <option value="local">本地关键词</option>
+          {cloud && <><option value="fast">Fast · 向量</option><option value="enhanced">Enhanced · 双语混合</option></>}
+        </select>}
       </div>
-      {!pinned && history.length>0 && <button type="button" className="discover-latest" onClick={followLatest}>回到最新结果</button>}
+      <div className="search-summary">
+        <span role="status">{busy?'正在检索…':result ? result.results.length+' 条结果 · '+result.label :
+          !range?'资料已变化，请重新选择范围。':stale?'内容已更新，按回车重新搜索。':effectiveTier==='local'?'本地检索':'使用已授权模型检索'}</span>
+        {history.length>0 && <select aria-label="最近搜索" disabled={busy} value="" onChange={event=>restore(history[Number(event.currentTarget.value)])}>
+          <option value="" disabled>最近搜索</option>
+          {history.map((run,i)=><option key={i} value={i}>{run.query} · {run.target==='sources'?'原文':'笔记'} · {run.label}</option>)}
+        </select>}
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      {result && !hits.length && <p className="search-empty">没有找到匹配内容，请换一个关键词或检索范围。</p>}
+      <div id="search-results" ref={list} className="search-hits" role="listbox" aria-label="检索结果" hidden={!hits.length}>
+        {hits.map((hit,i)=><button key={i} id={'search-hit-'+i} role="option" tabIndex={-1}
+          aria-selected={active===i} onClick={()=>{setActive(i);open(hit)}}>
+          <span className="search-hit-title"><strong>{hit.title || hit.relative_path || '原文'}</strong>
+            <span>{position(hit)}</span></span>
+          {hit.relative_path && hit.title && hit.title!==hit.relative_path && <small>{hit.relative_path}</small>}
+          {hit.source_stale && <small>原文已有新版</small>}
+          {hit.text && <span className="search-hit-text">{hit.text}</span>}
+        </button>)}
+      </div>
+      <footer>{hits.length?'↑ ↓ 选择　Enter 打开':'Enter 搜索'}　Esc 关闭</footer>
     </div>
-    <form ref={form} className="discover-form" onSubmit={e=>{e.preventDefault();void run()}}>
-      <div className="discover-form-tools">
-        <details className="discover-option" ref={scopeDetails}>
-          <summary aria-label="检索范围"><Icon name="folder" size={15}/>
-            <span title={selection?.label}>{selection?.label || '选择范围'}</span><span aria-hidden="true">⌄</span>
-          </summary>
-          <ScopePicker selection={selection} source={source} folder={folder} working={scopeBusy} choose={choose}
-            chooseSource={()=>void chooseSource()}/>
-        </details>
-        <details className="discover-option discover-tier">
-          <summary aria-label="检索设置"><Icon name="search" size={14}/>
-            {target==='notes'?'笔记检索':tier==='local'?'本地词法':tier==='fast'?'快速向量':'增强检索'}
-            <span aria-hidden="true">⌄</span>
-          </summary>
-          <div className="discover-options">
-            <label>类型 <select value={target} onChange={e=>setTarget(e.target.value as typeof target)}>
-              <option value="sources">原文</option><option value="notes">已保存笔记</option>
-            </select></label>
-            {chooseTier && <label>方式 <select value={tier} onChange={e=>{
-              setTier(e.target.value as Tier)
-            }}><option value="local">本地关键词</option>{cloud&&<><option value="fast">快速 · 向量</option>
-              <option value="enhanced">增强 · 双语混合</option></>}</select></label>}
-          </div>
-        </details>
-      </div>
-      {preflight && <p role="alert" className="error">{preflight}</p>}
-      <div className="discover-composer">
-        <textarea aria-label="关键词" rows={2} required
-          value={query} onChange={e=>setQuery(e.target.value)} maxLength={512}
-          placeholder="输入术语、短语或笔记内容"
-          onKeyDown={e=>{
-            if (e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode!==229) {
-              e.preventDefault()
-              if(!disabled)form.current?.requestSubmit()
-            }
-          }} />
-        <div className="discover-submit">
-          <span className="discover-hint">Enter 查找</span>
-          <button type="submit" className="primary" disabled={disabled}>查找资料</button>
-          {busy && <button type="button" onClick={()=>requestRef.current?.abort()}>停止等待</button>}
-        </div>
-      </div>
-    </form>
-    </>
-  </aside>
+  </dialog>
 }

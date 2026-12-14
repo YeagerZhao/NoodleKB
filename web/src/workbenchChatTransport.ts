@@ -4,6 +4,7 @@ import type { FixedSource } from './readerModel'
 
 const base = '/v1/workbench/chat'
 const key = 'noodle-workbench-chat-v1'
+const recentKey = 'noodle-workbench-recent-v1'
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value)
 type Tracking = { thread?: string; pending?: string }
 export type ChatInput = {
@@ -44,11 +45,25 @@ export function chatTracking(): Tracking {
       pending: validId(saved.pending) ? saved.pending : undefined }
   } catch { return {} }
 }
+// Only opaque IDs survive a reload. Titles come from the authorized history endpoint.
+export function recentChats():string[] {
+  try {
+    const ids:unknown = JSON.parse(sessionStorage.getItem(recentKey) || '[]')
+    return Array.isArray(ids) ? ids.filter(validId).slice(0,8) : []
+  } catch { return [] }
+}
 export function trackChat(value: Tracking) {
-  try { sessionStorage.setItem(key, JSON.stringify(value)) } catch { /* private browser mode */ }
+  try {
+    if (!value.thread && !value.pending) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, JSON.stringify(value))
+    if (validId(value.thread)) {
+      const ids = [value.thread, ...recentChats().filter(id=>id!==value.thread)]
+      sessionStorage.setItem(recentKey, JSON.stringify(ids.slice(0,8)))
+    }
+  } catch { /* private browser mode */ }
 }
 export function clearChatTracking() {
-  try { sessionStorage.removeItem(key) } catch { /* nothing local to clear */ }
+  try { sessionStorage.removeItem(key); sessionStorage.removeItem(recentKey) } catch { /* nothing local to clear */ }
 }
 export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...source, text: quote})
 const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})

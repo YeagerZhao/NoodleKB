@@ -1,6 +1,35 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+
+// A narrow window uses temporary panels. Returning to desktop restores each choice.
+export function useSidebar(breakpoint: number) {
+  const [media] = useState(() => window.matchMedia(`(max-width: ${breakpoint}px)`))
+  const [compact, setCompact] = useState(media.matches)
+  const [desktopOpen, setDesktopOpen] = useState(true)
+  const [mobileOpen, setMobileOpen] = useState(false)
+  useEffect(() => {
+    function change() {
+      setCompact(media.matches)
+      setMobileOpen(false)
+    }
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [media])
+  return compact ? [mobileOpen, setMobileOpen, true] as const : [desktopOpen, setDesktopOpen, false] as const
+}
 
 const paths = {
+  chevronLeft: <path d="m15 6-6 6 6 6"/>,
+  chevronRight: <path d="m9 6 6 6-6 6"/>,
+  rightPanel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>,
+  panel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></>,
+  plus: <path d="M5 12h14M12 5v14"/>,
+  send: <path d="M12 20V4m-7 7 7-7 7 7"/>,
+  note: <><path d="M4 4h16v11l-5 5H4z"/><path d="M15 20v-5h5M8 9h8m-8 4h3"/></>,
+  down: <path d="m6 9 6 6 6-6"/>,
+  upRight: <path d="M6 18 18 6M7 6h11v11"/>,
+  sync: <path d="M4 10a8 8 0 0 1 14-4l2 3m0-5v5h-5M20 14a8 8 0 0 1-14 4l-2-3m0 5v-5h5"/>,
+  settings: <path d="M3 8h6m4 0h8M3 16h10m4 0h4M9 5v6h4V5zM13 13v6h4v-6z"/>,
+  exit: <path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/>,
   search: <><circle cx="10.8" cy="10.8" r="6"/><path d="m15 15 4.5 4.5"/></>,
   chat: <path d="M4 5.5h16v10H9l-5 4V5.5Z"/>,
   folder: <path d="M3 7h6l2 2h10v10H3z"/>,

@@ -31,7 +31,7 @@ export function readingIndex(container: HTMLElement, entries: HTMLElement[]) {
   return active
 }
 export function jumpWithin(container: HTMLElement, target: HTMLElement, suppressed: {current: boolean}) {
-  const computed = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 4
+  const computed = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - (target.hasAttribute('data-heading') ? 28 : 4)
   const y = Math.max(0, Math.min(computed, container.scrollHeight - container.clientHeight))
   if (Math.abs(container.scrollTop - y) >= 1) {
     suppressed.current = true

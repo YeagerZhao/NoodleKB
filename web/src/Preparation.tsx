@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Icon } from './ui'
 import { api, ApiError } from './api'
 import type { Preparation, PrepareAction, SourceFile, SyncReport } from './api'
 
@@ -22,16 +23,16 @@ export function SyncLibrary({busy,refresh}:{busy:boolean;refresh():Promise<void>
   return <>
     <button className="sync-open" disabled={busy||running} onClick={()=>{
       setReport(undefined);setError('');dialog.current?.showModal()
-    }}>{running?'正在同步…':'同步目录'}</button>
+    }}><Icon name="sync" size={16}/>{running?'正在同步…':'同步目录'}</button>
     <dialog ref={dialog} className="sync-dialog" aria-label="同步资料目录"
       onCancel={e=>{if(running)e.preventDefault()}}>
       <h2>同步资料目录</h2>
       {!report && !error && <p>扫描配置的整个资料目录及子目录，登记 Markdown 和 PDF 的新增与变更，核对移动和缺失文件。缺失的资料可能会从列表撤回。新 PDF 等待你启动解析，不会自动上传。</p>}
       {report && <div role="status">
-        <strong>{report.status==='completed'&&!report.pending?'同步完成':'部分资料需要检查'}</strong>
+        <strong>{report.status==='completed'&&!report.pending&&!report.failed?'同步完成':'部分资料需要检查'}</strong>
         <p>已处理 {report.success} 份 · 撤回 {report.withdrawn} 份 · 待确认 {report.pending} 份 · 失败 {report.failed} 份</p>
         {report.errors.map(item=><p key={item.path}>{item.path} · {item.code}</p>)}
-        <p>点击文件旁的“准备”，检查解析与检索状态。</p>
+        <p>待处理资料可点击“准备”。已可阅读的资料可从“更多操作”检查索引。</p>
       </div>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="prepare-actions">
@@ -60,8 +61,8 @@ function nextAction(state:Preparation|undefined,cloud:boolean):PrepareAction|und
   if (cloud && state.embedding && state.chunks>state.vectors) return 'embed'
 }
 
-export function PrepareSource({file,cloud,pdf,update}:{
-  file:SourceFile;cloud:boolean;pdf:boolean;update(status:string):void
+export function PrepareSource({file,cloud,pdf,update,close}:{
+  file:SourceFile;cloud:boolean;pdf:boolean;update(status:string,submitted?:boolean):void;close():void
 }) {
   const [state,setState]=useState<Preparation>()
   const [error,setError]=useState('')
@@ -91,7 +92,7 @@ export function PrepareSource({file,cloud,pdf,update}:{
     try {
       const next=await api.prepare(id,state,action)
       if (next.revision_id!==revision) {setError('资料已换版，请刷新页面。');return}
-      setState(next);update(next.status)
+      setState(next);update(next.status,true)
       if (parsing(next)) setRefresh(n=>n+1)
     } catch(e) {setError(problem(e))}
     finally {setPending(false)}
@@ -105,7 +106,11 @@ export function PrepareSource({file,cloud,pdf,update}:{
   const labels={parse:'发送此 PDF 至 MinerU 解析',retry:'重试原解析任务',index:'建立本地索引',embed:'发送正文切片并建立向量索引'}
   return <section className="source-prep" aria-label="资料准备">
     <header><strong>资料准备 · 修订 {revision?.slice(0,8)}</strong>
-      <button className="quiet-button" disabled={pending} onClick={()=>setRefresh(n=>n+1)}>刷新状态</button></header>
+      <div className="prepare-actions">
+        <button type="button" className="quiet-button" disabled={pending} onClick={()=>setRefresh(n=>n+1)}>刷新状态</button>
+        <button type="button" className="quiet-button" aria-label="收起资料准备" title="收起资料准备" onClick={close}><Icon name="close"/></button>
+      </div>
+    </header>
     {error ? <p role="alert" className="error">{error}</p> : !state ? <p role="status">读取状态…</p> : <>
       <dl>
         <div><dt>阅读</dt><dd>{state.view_id?'可阅读':parsing(state)?'正在解析…':job?.error?'解析受阻':!job?'请重新同步':state.parser?'待解析':'未配置 MinerU'}</dd></div>

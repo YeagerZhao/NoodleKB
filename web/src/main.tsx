@@ -1,23 +1,23 @@
-import { ResizeHandle } from './ResizeHandle'
-import type { CSSProperties } from 'react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError } from './api'
 import type { Session, SourceFile } from './api'
 import { GenerateBar, clearGenerationTracking } from './GenerateBar'
 import type { NoteDigest } from './api'
-import { FolderRail, LibraryRows } from './LibraryHome'
+import { canOpen, FolderRail, LibraryRows } from './LibraryHome'
 import { SyncLibrary } from './Preparation'
 import type { FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
 import { AgentChat } from './AgentChat'
 import { clearChatTracking } from './workbenchChatTransport'
 import type { GenerationIntent } from './workbenchChatTransport'
-import type { Evidence, Locator } from './discoveryTransport'
-import { Icon } from './ui'
+import { useReaderNavigation } from './useReaderNavigation'
+import type { Evidence } from './discoveryTransport'
+import { Icon, useSidebar } from './ui'
 import './style.css'
 import './home.css'
+import './discovery.css'
 import './generation.css'
 import './reader.css'
 
@@ -84,13 +84,13 @@ function ModelAccess({ enter }: {enter(session:Session):void}) {
 }
 
 function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
-  const [homeSearch,setHomeSearch]=useState(false)
   const [files, setFiles] = useState<SourceFile[]>([])
+  const [notesEpoch,setNotesEpoch]=useState(0)
+  const [sourcesEpoch,setSourcesEpoch]=useState(0)
+  const notesChanged=useCallback(()=>setNotesEpoch(n=>n+1),[])
   const [folder, setFolder] = useState('')
   const [recursive,setRecursive] = useState(false)
-  const [foldersOpen,setFoldersOpen] = useState(()=>window.innerWidth>820)
-  const [folderWidth,setFolderWidth] = useState(240)
-  const [chatWidth,setChatWidth] = useState(378)
+  const [foldersOpen,setFoldersOpen] = useSidebar(820)
   const [sort,setSort]=useState<'name'|'recent'>('name')
   const [selectedId, setSelectedId] = useState('')
   const [generationRequest, setGenerationRequest] = useState<{intent?:GenerationIntent}>()
@@ -99,15 +99,15 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     setReceipts(prev=>prev[turn]===id ? prev : {...prev,[turn]:id})
   },[])
   const [folderExpanded,setFolderExpanded] = useState<Set<string>>(() => new Set())
-  const [reading,setReading] = useState<SourceFile>()
-  const [opened,setOpened] = useState<{note:NoteDigest; source:FixedSource}>()
-  const [reference,setReference] = useState<{source:FixedSource; locator?:Locator; serial:number}>()
-  const [discovery,setDiscovery] = useState(false)
-  const [editTarget,setEditTarget] = useState<{note:NoteDigest;source:FixedSource}>()
-  const [openFailure,setOpenFailure] = useState('')
-  const [editing,setEditing] = useState(false)
-  const jumpSequence=useRef(0)
-  const [local,setLocal] = useState<{name:string; markdown:string}>()
+  const [discovery,setDiscovery,compact]=useSidebar(960)
+  const assistant = useRef<HTMLDialogElement>(null)
+  const [editing,setEditing]=useState(false)
+  const {page,visit,readSource,setReadSource,homeSearch,setHomeSearch,recent,positions,editTarget,setEditTarget,
+    onNoteChange,onSaved,openFailure,setOpenFailure,backLabel,entryIndex}=useReaderNavigation(editing)
+  const reading=page?.file
+  const fixed=page?.fixed || page?.preferred?.source
+  const [notice,setNotice]=useState('')
+  const failedOffset=useRef(0)
   const picker = useRef<HTMLInputElement>(null)
   const localRead = useRef(0)
   const [busy, setBusy] = useState(false)
@@ -117,6 +117,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [signingOut, setSigningOut] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const selected = files.find(file => file.file_id === selectedId)
+  const recentFiles=recent.flatMap(id=>files.filter(file=>file.file_id===id && canOpen(file)))
   const pathParts = useMemo(() => folder ? folder.split('/') : [], [folder])
   const prefix = folder ? folder + '/' : ''
   const inFolder = files.filter(file => file.relative_path.startsWith(prefix))
@@ -135,15 +136,24 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     setBusy(true)
     setError('')
     try {
-      const page = await api.files(offset, current.signal)
-      if (current.signal.aborted) return
-      setFiles(previous => offset === 0 ? page : [...new Map([...previous,...page].map(file=>[file.file_id,file])).values()])
-      cursor.current = offset + page.length
-      setMore(page.length === PAGE_SIZE)
+      // On sync, replace the complete window the user has already browsed.
+      const limit = offset===0 ? Math.max(PAGE_SIZE,cursor.current) : offset+PAGE_SIZE
+      const rows:SourceFile[]=[]
+      let next=offset, hasMore=true
+      while (next<limit && hasMore) {
+        const batch=await api.files(next,current.signal)
+        if (current.signal.aborted) return
+        rows.push(...batch)
+        next+=batch.length
+        hasMore=batch.length===PAGE_SIZE
+      }
+      setFiles(previous=>[...new Map([...(offset ? previous : []),...rows].map(file=>[file.file_id,file])).values()])
+      cursor.current=next
+      setMore(hasMore)
     } catch (error) {
       if (current.signal.aborted) return
       if (error instanceof ApiError && error.status === 401) onEnd()
-      else setError(errorText(error))
+      else { failedOffset.current=offset; setError(errorText(error)) }
     } finally {
       if (controller.current === current) {
         controller.current = null
@@ -156,7 +166,8 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     return () => { controller.current?.abort(); controller.current = null }
   }, [])
   function openFolder(next: string) {
-    if(window.innerWidth<=820)setFoldersOpen(false);setFolder(next);setSelectedId('');setOpenFailure('')
+    if(window.innerWidth<=820) setFoldersOpen(false)
+    setFolder(next);setSelectedId('');setOpenFailure('')
     if (!next) return
     const parts=next.split('/')
     setFolderExpanded(previous=>new Set([...previous,...parts.map((_,i)=>parts.slice(0,i+1).join('/'))]))
@@ -169,25 +180,59 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     })
   }
   function openFile(file:SourceFile, preference?:{source:FixedSource; note:NoteDigest}) {
-    setSelectedId(file.file_id);setOpenFailure('');++localRead.current
-    setLocal(undefined);setOpened(preference);setReference(undefined);setReading(file)
-  }
-  // Both panels occupy the same drawer below the desktop breakpoint.
-  useEffect(()=>{
-    if (!homeSearch || !discovery) return
-    const narrow = window.matchMedia('(max-width: 1080px)')
-    function keepAssistant() { if (narrow.matches) setHomeSearch(false) }
-    keepAssistant()
-    narrow.addEventListener('change', keepAssistant)
-    return ()=>narrow.removeEventListener('change', keepAssistant)
-  }, [homeSearch, discovery])
-  function toggleDiscovery() {setOpenFailure('');setDiscovery(x=>!x)}
-  function toggleHomeSearch() {
-    if (!homeSearch && window.innerWidth<=1080) setDiscovery(false)
-    setHomeSearch(value=>!value)
+    setSelectedId(file.file_id)
+    ++localRead.current
+    visit({file,preferred:preference})
   }
 
-  function openEvidence(item:Evidence) {
+  // Keep one chat instance mounted. Only the compact presentation is modal.
+  useLayoutEffect(()=>{
+    const dialog=assistant.current!
+    if (!discovery) {
+      if (dialog.open) {
+        dialog.close()
+        document.querySelector<HTMLButtonElement>('.reader-open-discovery,.desk:not([hidden]) .assistant-toggle')?.focus()
+      }
+    } else if (compact) {
+      if (!dialog.matches(':modal')) {
+        dialog.close()
+        dialog.showModal()
+      }
+    } else {
+      if (dialog.matches(':modal')) dialog.close()
+      dialog.open=true
+    }
+  },[compact,discovery])
+
+  function toggleDiscovery() { setOpenFailure(''); setDiscovery(open=>!open) }
+  function toggleHomeSearch() {
+    if (editing) {setOpenFailure('请先保存笔记或退出编辑。');return}
+    if (compact) setDiscovery(false)
+    setHomeSearch(open=>!open)
+  }
+  useEffect(()=>{
+    function shortcut(event:KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey||event.metaKey) || event.altKey) return
+      const key=event.key.toLowerCase()
+      if (key==='k' && !event.shiftKey && !document.querySelector('dialog:modal:not(.discovery-shell)')) {
+        event.preventDefault()
+        toggleHomeSearch()
+      }
+      if (key==='p' && !event.shiftKey && !page && !document.querySelector('dialog:modal')) {
+        event.preventDefault()
+        setFoldersOpen(true)
+        requestAnimationFrame(()=>document.getElementById('library-filter')?.focus())
+      }
+      if (key==='l' && event.shiftKey && !homeSearch && !editing && !document.querySelector('dialog:modal:not(.discovery-shell)')) {
+        event.preventDefault()
+        toggleDiscovery()
+      }
+    }
+    window.addEventListener('keydown',shortcut)
+    return ()=>window.removeEventListener('keydown',shortcut)
+  },[compact,page,editing,homeSearch,setDiscovery,setFoldersOpen])
+
+  function openEvidence(item:Evidence, fromSearch=false) {
     if (editing) { setOpenFailure('先保存或退出笔记编辑，再打开出处。');return }
     if (!item.file_id || !item.revision_id || !item.view_id) {
       setOpenFailure('这条结果没有可打开的固定版本。');return
@@ -196,114 +241,135 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     const match=files.find(file=>file.file_id===item.file_id)
     const path=match?.relative_path || item.relative_path ||
       (item.kind==='PDF' || item.locator?.page ? '引用原文.pdf' : '引用原文.md')
-    setOpenFailure('');++localRead.current
-    setLocal(undefined)
-    setReading({file_id:fixed.file_id,relative_path:path,observed_revision_id:fixed.revision_id,status:'READY'})
-    setOpened(item.note_id && item.note_revision_id ? {note:{note_id:item.note_id,
-      revision_id:item.note_revision_id,title:item.title || ''},source:fixed}:undefined)
-    setReference({source:fixed,locator:item.locator,serial:++jumpSequence.current})
-    setHomeSearch(false)
-    setDiscovery(false)
+    ++localRead.current
+    const file={file_id:fixed.file_id,relative_path:path,observed_revision_id:fixed.revision_id,status:'READY'}
+    const preferred=item.note_id && item.note_revision_id ? {note:{note_id:item.note_id,
+      revision_id:item.note_revision_id,title:item.title || ''},source:fixed}:undefined
+    visit({file,preferred,fixed,locator:item.locator},fromSearch)
+    if (compact) setDiscovery(false)
   }
   async function signOut() {
     setSigningOut(true)
     try { await api.signOut(); clearGenerationTracking(); clearChatTracking(); controller.current?.abort(); onEnd() }
-    catch (error) { setError(errorText(error)) }
+    catch (error) { setNotice(errorText(error)) }
     finally { setSigningOut(false) }
   }
 
-  return <div className={'workbench-app'+(discovery?' with-discovery':'')}
-    style={{'--folder-width':folderWidth+'px','--chat-width':chatWidth+'px'} as CSSProperties}>
+  return <div className={'workbench-app'+(discovery?' with-discovery':'')}>
   <div className="workbench-canvas">
-  {(reading || local) && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
-    key={(reading?.file_id || local?.name) + (opened?.note.revision_id || '') + (reference?.serial || '')} file={reading} local={local}
-    owner={owner} onOpenDiscovery={toggleDiscovery}
-    onProposeEdit={(note,source)=>{setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
-      source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}});setDiscovery(true)}} preferred={opened} fixed={reference?.source} locator={reference?.locator} onEditing={setEditing}
-    close={() => {setReading(undefined);setLocal(undefined);setOpened(undefined);setReference(undefined)}} /></Suspense>}
-  {!(reading || local) && <div className="desk">
+  {page && <Suspense fallback={<p role="status">正在打开阅读台…</p>}><Reader
+    key={String(entryIndex)+'-'+(page.preferred?.note.revision_id||'')}
+    file={reading} local={page.local} owner={owner} cloud={cloud} positions={positions} initialMode={page.mode}
+    leftOpen={foldersOpen} setLeftOpen={setFoldersOpen} onOpenDiscovery={discovery ? undefined : toggleDiscovery}
+    onProposeEdit={cloud ? (note,source)=>{
+      setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
+        source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}})
+      setDiscovery(true)
+    }:undefined} preferred={page.preferred} fixed={fixed} locator={page.locator}
+    onSource={setReadSource} onEditing={setEditing} onNoteChange={onNoteChange} onNotesChanged={notesChanged}
+    backLabel={backLabel} close={()=>history.back()}/></Suspense>}
+  <div className="desk" hidden={Boolean(page)}>
     <header className="top">
-      <div className="wordmark"><span aria-hidden="true" className="mark"><Icon name="book" /></span>NoodleKB</div>
-      <div className="account"><button type="button" aria-expanded={discovery} aria-controls="workbench-discovery"
-        onClick={toggleDiscovery}><Icon name="book" />资料助手</button>
-        <button type="button" aria-expanded={homeSearch} onClick={toggleHomeSearch}>
+      <div className="wordmark">
+        <span aria-hidden="true" className="mark">N</span><span>NoodleKB<small>本地知识工作台</small></span>
+        <button className="folder-rail-toggle" type="button" aria-label={foldersOpen?'收起文件夹栏':'展开文件夹栏'}
+          title={foldersOpen?'收起文件夹栏':'展开文件夹栏'} aria-controls="folder-rail-nav" aria-expanded={foldersOpen}
+          onClick={()=>setFoldersOpen(v=>!v)}><Icon name={foldersOpen?"chevronLeft":"panel"}/></button>
+      </div>
+      <div className="account">
+        <button type="button" title="搜索资料 (Ctrl+K)" aria-keyshortcuts="Control+k Meta+k" aria-expanded={homeSearch} onClick={toggleHomeSearch}>
           <Icon name="search" />搜索资料</button><input aria-label="选择本地 Markdown" ref={picker} type="file" accept=".md,.markdown" hidden
         onChange={async event => {
           const input = event.currentTarget, file = input.files?.[0]
           input.value = ''
           if (!file) return
+          setNotice('')
           const token = ++localRead.current
           if (!/\.m(?:d|arkdown)$/i.test(file.name) || file.size > 5 * 1024 * 1024) {
-            setError('请选择 5 MiB 以内的 Markdown 文件。'); return
+            setNotice('请选择 5 MiB 以内的 Markdown 文件。'); return
           }
           try {
             const markdown = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
-            if (token === localRead.current) setLocal({name:file.name,markdown})
-          } catch { if (token === localRead.current) setError('无法读取此文件，请使用 UTF-8 Markdown。') }
-        }} /><button onClick={() => picker.current?.click()}>打开本地 Markdown</button><span>{owner ? (cloud ? '本人 · 模型已授权' : '本人 · 仅本地') : '只读'}</span>
-        <button onClick={signOut} disabled={signingOut}>{signingOut ? '正在退出…' : '退出'}</button></div>
+            if (token === localRead.current) visit({local:{name:file.name,markdown}})
+          } catch { if (token === localRead.current) setNotice('无法读取此文件，请使用 UTF-8 Markdown。') }
+        }} /><button aria-label="打开本地 Markdown" title="打开本地 Markdown" onClick={() => picker.current?.click()}><Icon name="file" size={16}/><span>打开本地 Markdown</span></button><span className="identity">{owner ? (cloud ? '本人 · 模型已授权' : '本人 · 仅本地') : '只读'}</span>
+        <button className="logout" title="退出" aria-label="退出" onClick={signOut} disabled={signingOut}><Icon name="exit"/></button>
+        {!discovery && <button type="button" className="assistant-toggle" aria-label="展开资料助手" title="展开资料助手 (Ctrl+Shift+L)" aria-expanded={false} aria-controls="workbench-discovery"
+          onClick={toggleDiscovery}><Icon name="rightPanel"/>资料助手</button>}</div>
     </header>
-    <FolderRail expandedRail={foldersOpen} toggleRail={()=>setFoldersOpen(v=>!v)} width={folderWidth} resize={setFolderWidth} files={files} current={folder} expanded={folderExpanded} partial={more && files.length>0}
+    <FolderRail recent={recentFiles} busy={busy} loadMore={more ? ()=>void loadPage(cursor.current) : undefined}
+      selected={selectedId} read={file=>{setSelectedId(file.file_id);if(canOpen(file))openFile(file)}} expandedRail={foldersOpen} files={files} current={folder} expanded={folderExpanded} partial={more && files.length>0}
       open={openFolder} toggle={toggleFolder}/>
-    <main className="library">
-      <nav aria-label="当前目录" className="crumbs">
+    <main key={folder} className="library">
+      {folder && <nav aria-label="当前目录" className="crumbs">
         <button onClick={() => openFolder('')} aria-current={!folder?'location':undefined}>全部资料</button>
         {pathParts.map((part, index) => <span key={index}> / <button aria-current={index===pathParts.length-1?'location':undefined}
           onClick={() => openFolder(pathParts.slice(0, index + 1).join('/'))}>{part}</button></span>)}
-      </nav>
+      </nav>}
       <div className="library-heading">
-        <div><h1>{pathParts.at(-1) || '资料库'}</h1>
-        <p>当前显示 {visible.length} 份资料 · {folders.length} 个子文件夹</p></div>
-        {owner && <SyncLibrary busy={busy} refresh={()=>loadPage(0)}/>}
-        <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
-        <label>排序 <select value={sort} onChange={e=>setSort(e.target.value as typeof sort)}>
+        <div><h1>{pathParts.at(-1) || '全部资料'}</h1>
+          <p>{folders.length} 个文件夹 · {visible.length} 份资料{more && files.length>0 && '（仅统计已加载资料）'}</p></div>
+        {owner && <SyncLibrary busy={busy} refresh={()=>{
+          notesChanged()
+          setSourcesEpoch(n=>n+1)
+          return loadPage(0)
+        }}/>}
+      </div>
+      <div className="list-tools">
+        <label><select aria-label="排序" value={sort} onChange={e=>setSort(e.target.value as typeof sort)}>
           <option value="name">按名称</option><option value="recent">最近同步</option>
         </select></label>
+        <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <section className="home-search" hidden={!homeSearch}><Discovery hidden={!homeSearch} cloud={cloud}
-        close={()=>setHomeSearch(false)} source={selected} folder={folder} open={openEvidence}/></section>
-      <LibraryRows files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
-        cloud={cloud} updateStatus={(id,status)=>setFiles(prev=>prev.map(f=>f.file_id===id?{...f,status}:f))}
+      {notice && <div className="library-notice" role="alert">{notice}
+        <button type="button" aria-label="关闭提示" onClick={()=>setNotice('')}><Icon name="close"/></button></div>}
+      <LibraryRows active={!page} notesEpoch={notesEpoch} files={visible} folders={folders} selected={selectedId} owner={owner} busy={busy}
+        cloud={cloud} updateStatus={(id,status,revision)=>{
+          setSourcesEpoch(n=>n+1)
+          setFiles(prev=>prev.map(f=>f.file_id===id && f.observed_revision_id===revision && f.status!==status?{...f,status}:f))
+        }}
         select={setSelectedId} openFolder={name=>openFolder(prefix+name)}
         showPath={recursive} openFile={openFile} generate={file=>{setSelectedId(file.file_id);setGenerationRequest({})}}/>
       {!visible.length && !folders.length && !error && <p className="empty-state" role="status">{busy
         ? '正在读取资料…' : more ? '已加载资料中没有这一层的文件。' : '这里暂时没有可查看的资料。'}</p>}
       {(more || error) && <div className="paging">
-        <button disabled={busy} onClick={() => void loadPage(cursor.current)}>{busy ? '正在读取…' : error ? '重试读取' : '加载更多资料'}</button>
+        <button disabled={busy} onClick={() => void loadPage(error ? failedOffset.current : cursor.current)}>{busy ? '正在读取…' : error ? '重试读取' : '加载更多资料'}</button>
         {more && files.length > 0 && <small>仅显示已加载的目录，不代表全库清单。</small>}
       </div>}
     </main>
-  </div>}
-  {owner && <div className="generation-dock" hidden={Boolean((reading || local) && (!generationRequest?.intent || editing))}>
-    <GenerateBar cloud={cloud} file={selected} request={generationRequest} onReceipt={onReceipt} dismiss={()=>setGenerationRequest(undefined)}
+  </div>
+  {owner && <div className="generation-dock" hidden={editing}>
+    <GenerateBar cloud={cloud} reading={Boolean(page)} file={selected} request={generationRequest}
+      onReceipt={onReceipt} onNotesChanged={notesChanged} dismiss={()=>setGenerationRequest(undefined)}
       openSaved={(source,label,note)=>{
-      setGenerationRequest(undefined)
-      ++localRead.current
-      setReference(undefined)
-      setOpened({source,note})
-      setReading({file_id:source.file_id,relative_path:label,observed_revision_id:source.revision_id,status:'READY'})
-    }}/>
+        setGenerationRequest(undefined)
+        openFile({file_id:source.file_id,relative_path:label,observed_revision_id:source.revision_id,status:'READY'}, {source,note})
+      }}/>
   </div>}
   </div>
-  {openFailure && <p className="open-failure" role="alert">{openFailure}</p>}
-  <div className="discovery-shell" hidden={!discovery}>
-  <ResizeHandle label="调整右侧问答栏宽度" value={chatWidth} min={318} max={460} onChange={setChatWidth} reverse/>
+  <Discovery hidden={!homeSearch} cloud={cloud} files={files} notesEpoch={notesEpoch} sourcesEpoch={sourcesEpoch} close={()=>setHomeSearch(false)}
+    source={reading || (!page ? selected : undefined)} fixed={readSource ?? fixed} folder={folder} open={item=>openEvidence(item,true)}/>
+  {openFailure && <button className="open-failure" type="button" onClick={()=>setOpenFailure('')}>
+    <span role="alert">{openFailure}</span><Icon name="close"/></button>}
+  <dialog className="discovery-shell" aria-label="资料助手" ref={assistant}
+    onCancel={event=>{event.preventDefault();setDiscovery(false)}}
+    onClick={event=>{if(compact && event.target===event.currentTarget)setDiscovery(false)}}>
   <aside className="discover" id="workbench-discovery" aria-label="资料助手">
     <header className="discover-header">
-      <div className="discover-heading"><span className="discover-mark"><Icon name="book" size={19}/></span>
-        <div><h2>资料助手</h2><p>只使用你选定的资料</p></div></div>
-      <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" onClick={()=>setDiscovery(false)}><Icon name="close"/></button>
+      <div className="discover-heading"><h2>资料助手</h2></div>
+      <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" title="收起资料助手 (Ctrl+Shift+L)" aria-expanded={true} aria-controls="workbench-discovery" onClick={toggleDiscovery}><Icon name="chevronRight"/></button>
     </header>
-    <AgentChat source={reading || (!local ? selected : undefined)} fixed={reference?.source}
+    <AgentChat visible={discovery} files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
+      source={reading || (!page ? selected : undefined)} fixed={readSource ?? undefined} readFailed={readSource===null}
       receipts={receipts} generate={intent=>{
         if(editing)return
         setGenerationRequest({intent})
-        if(window.innerWidth<=1080)setDiscovery(false)
+        if(compact)setDiscovery(false)
       }}
       folder={folder} owner={owner} cloud={cloud} open={openEvidence} editTarget={editTarget} clearEdit={()=>setEditTarget(undefined)} editing={editing}/>
   </aside>
-  </div>
+  </dialog>
   </div>
 }
 

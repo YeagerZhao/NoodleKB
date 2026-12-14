@@ -17,7 +17,8 @@ export type Preparation = {revision_id:string;view_id:string|null;status:string;
   parse:{job_id:string;status:string;allowed:boolean;error:string|null;retryable:boolean}|null}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
 export type SavedNote = NoteDigest & {
-  source_stale?:boolean; assembly_manifest?:{source_pages?:number[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
+  source_stale?:boolean; assembly_manifest?:{source_pages?:number[]
+    sections?:{title:string;atom_keys:string[]}[];atoms?:{atom_key:string;evidence_ids:string[]}[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
 }
 export type Kind = 'auto' | 'lecture' | 'paper'
 export type Preview = {source:FixedSource; document_kind:Kind|'book'|null; state:string; preview_hash:string;

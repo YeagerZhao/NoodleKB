@@ -1,0 +1,41 @@
+.library-search {
+  width:min(710px,calc(100vw - 28px)); max-width:none; max-height:calc(100dvh - 36px);
+  margin:clamp(18px,11dvh,96px) auto auto; padding:0; border:1px solid var(--line);
+  color:var(--ink); background:var(--paper); border-radius:10px; box-shadow:0 16px 55px #18223d33;
+}
+.library-search::backdrop { background:#1c2a4847 }
+.search-layout { display:flex; flex-direction:column; max-height:78dvh; padding:0 18px }
+.search-keywords,.search-controls,.search-summary,.search-hit-title { display:flex; align-items:center; gap:10px }
+.search-keywords { padding:12px 0; border-bottom:1px solid var(--line); color:var(--muted) }
+.search-keywords:focus-within { color:var(--accent); border-color:var(--accent) }
+.search-keywords svg { flex:none }
+.library-search .search-keywords input { flex:1; min-width:0; color:var(--ink); border:0; background:none; padding:6px 0;
+  font-size:17px; outline:none; box-shadow:none }
+.search-keywords button { font-size:14px; flex:none }
+.search-keywords .quiet-button { padding:7px }
+.search-controls { padding:12px 0; flex-wrap:wrap; gap:8px }
+.search-controls select { padding:7px 9px; font-size:13px }
+.search-controls select[aria-label="检索范围"] { flex:1 1 132px; text-overflow:ellipsis }
+.search-summary { justify-content:space-between; color:var(--muted); margin:0 0 9px; font-size:13px; min-height:30px }
+.search-summary span { min-width:0; overflow-wrap:anywhere }
+.search-summary select { width:105px; flex:none; padding:4px 8px; color:var(--quiet); font-size:13px }
+.search-hits { min-height:7rem; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain; margin:0 -6px }
+.search-hits button { display:block; width:100%; text-align:left; padding:12px; border:1px solid transparent; overflow-wrap:anywhere }
+.search-hits button[aria-selected=true] { color:var(--accent-strong); background:var(--accent-soft); border-color:#d2dbfb }
+.search-hits button:hover:not([aria-selected=true]) { background:var(--canvas); border-color:transparent }
+.search-hit-title { justify-content:space-between; font-size:15px }
+.search-hit-title > span { flex:none; font-size:13px; color:var(--accent-strong) }
+.search-hits small { display:block; color:var(--muted); margin-top:5px; font-size:12px }
+.search-hit-text { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden;
+  color:var(--quiet); margin-top:5px; font-size:14px; line-height:1.65 }
+.search-empty { text-align:center; padding:22px 0; font-size:14px; color:var(--quiet) }
+.search-layout footer { color:var(--muted); font-size:12px; padding:10px 0; margin-top:8px; border-top:1px solid var(--line) }
+@media (max-width:560px) {
+  .library-search { width:calc(100vw - 16px); margin-top:10px; max-height:calc(100dvh - 20px) }
+  .search-layout { padding:0 12px; max-height:calc(100dvh - 24px) }
+  .search-controls select[aria-label="检索范围"] { flex-basis:100%; order:1 }
+  .search-controls button,.search-controls select { font-size:13px; padding-inline:6px }
+  .search-keywords { gap:6px }
+  .search-keywords button { padding-inline:7px }
+  .search-layout footer { display:none }
+}

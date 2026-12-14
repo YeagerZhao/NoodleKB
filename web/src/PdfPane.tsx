@@ -1,5 +1,5 @@
-import { OutlineControls } from './OutlineControls'
-import { useId, type CSSProperties } from 'react'
+import { useReadingPlace } from './ReadingTools'
+import type { ReadingPlace } from './ReadingTools'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
@@ -43,20 +43,19 @@ function PdfPage({pdf, page, ratio}: {pdf: PDFDocumentProxy; page: number; ratio
     </div>
   </div>
 }
-export function PdfPane({url, hidden = false, showOutline = true, jump, onCurrent, onCount}: {
+export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidden = false, showOutline = true, jump, onCurrent, onCount}: ReadingPlace & {
+  navOpen:boolean; setNavOpen(open:boolean):void
   url: string; hidden?: boolean; showOutline?:boolean; jump?: {page: number; serial: number}; onCurrent(page: number, manual: boolean): void; onCount?(count: number): void
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy>()
   const [ratio,setRatio] = useState(.77)
   const [error, setError] = useState(false)
   const area = useRef<HTMLDivElement>(null)
+  useReadingPlace(area,{positions,positionKey},Boolean(pdf) && !hidden)
   const suppressed = useRef(false)
   const active = useRef(0)
   const [currentPage, setCurrentPage] = useState(1)
   const outline = useRef<HTMLElement>(null)
-  const navId=useId()
-  const [navOpen,setNavOpen]=useState(()=>window.innerWidth>820)
-  const [navWidth,setNavWidth]=useState(188)
   const follow = useRef(true)
   const lastJump = useRef<number | undefined>(undefined)
   const frame = useRef(0)
@@ -107,10 +106,8 @@ export function PdfPane({url, hidden = false, showOutline = true, jump, onCurren
     if (item.top < area.top || item.bottom > area.bottom) nav.scrollTop += item.top - area.top - area.height * .33
   }, [currentPage, hidden, navOpen])
   const manual = () => {suppressed.current = false; follow.current = true}
-  return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden} data-outline-open={navOpen}
-      style={{'--outline-width':navWidth+'px'} as CSSProperties}>
-    {showOutline && <OutlineControls id={navId} open={navOpen} width={navWidth} resize={setNavWidth} onToggle={()=>setNavOpen(!navOpen)} label="页码"/>}
-    {showOutline && <nav hidden={!navOpen} id={navId} ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
+  return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden} data-outline-open={navOpen}>
+    {showOutline && <nav hidden={!navOpen} id={hidden ? undefined : "reader-outline"} ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
       <h2>PDF 页码</h2>
       {pdf && Array.from({length:pdf.numPages}, (_,i) => <button key={i} aria-current={currentPage === i+1 ? 'page' : undefined} onClick={() => {
         follow.current = true; go(i+1, true); if(window.innerWidth<=820)setNavOpen(false)

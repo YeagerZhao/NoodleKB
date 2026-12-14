@@ -1,5 +1,6 @@
-import { OutlineControls } from './OutlineControls'
-import { useId, type CSSProperties } from 'react'
+import { FindInArticle, useReadingPlace } from './ReadingTools'
+import type { ReadingPlace } from './ReadingTools'
+import { Icon } from './ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from './markdown'
 import { jumpWithin, readingIndex, readRef } from './readerModel'
@@ -8,25 +9,25 @@ import type { Link } from './readerModel'
 type Heading = { id: string; title: string; depth: number; line?: number; refs: Link[] }
 export type ArticleReference = Link & {lineEnd?: number}
 export type ArticleJump = {id?: string; line?: number; serial: number}
-type Props = {
+type Props = ReadingPlace & {
+  finding?: boolean; closeFind?():void
+  navId?:string; navOpen:boolean; setNavOpen(open:boolean):void
   markdown: string; label: string; hidden?: boolean; imageUrl?: (asset: string) => string; showOutline?: boolean
   jump?: ArticleJump; onCurrent?: (heading: Heading, manual: boolean) => void
   onReference?: (ref: ArticleReference) => void; onHeadings?: (headings: Heading[]) => void
 }
 
-export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutline = true, jump, onCurrent, onReference, onHeadings}: Props) {
+export function ArticlePane({positions, positionKey, finding, closeFind, navId="reader-outline", navOpen, setNavOpen, markdown, label, hidden = false, imageUrl, showOutline = true, jump, onCurrent, onReference, onHeadings}: Props) {
   const body = useRef<HTMLDivElement>(null)
   const outline = useRef<HTMLElement>(null)
+  useReadingPlace(body,{positions,positionKey},!hidden)
   const suppress = useRef(false)
   const follow = useRef(true)
   const last = useRef('')
   const pinned = useRef('')
   const lastJump = useRef<number | undefined>(undefined)
   const [active, setActive] = useState('')
-  const navId=useId()
-  const [navOpen,setNavOpen]=useState(()=>window.innerWidth>820)
-  const [navWidth,setNavWidth]=useState(208)
-  const [folded,setFolded]=useState<Record<string,boolean>>({})
+  const [branches,setBranches]=useState<Record<string,{open:boolean; at:string|undefined}>>({})
   const [headings, setHeadings] = useState<Heading[]>([])
   const {html, headingLines} = useMemo(() => renderMarkdown(markdown, imageUrl), [markdown, imageUrl])
   const payload = useMemo(() => ({__html: html}), [html])
@@ -85,7 +86,13 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
 
   useLayoutEffect(() => {
     if (!jump || !body.current || hidden || lastJump.current === jump.serial) return
-    const entry = jump.id ? headings.find(h => h.id === jump.id) : headings.find(h => h.line === jump.line)
+    const entry = jump.id ? headings.find(h => h.id === jump.id)
+      : headings.filter(h => h.line && jump.line && h.line <= jump.line).at(-1)
+    if (jump.line && !entry && headings.length) {
+      body.current.scrollTop=0
+      pinned.current=''; lastJump.current=jump.serial
+      return
+    }
     const target = entry && selectors().find(el => el.dataset.heading === entry.id)
     if (target && entry) {
       lastJump.current = jump.serial
@@ -108,21 +115,24 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
     return {h,parents,depth,hasChildren:Boolean(headings[i+1] && headings[i+1].depth>h.depth)}
   })
   const activeParents=rows.find(({h})=>h.id===active)?.parents||[]
-  const isOpen=(id:string,depth:number)=>activeParents.includes(id) || (folded[id]??depth<2)
+  const isOpen=(id:string,depth:number)=>{
+    const branch=branches[id]
+    if (activeParents.includes(id) && branch?.at!==active) return true
+    return branch?.open ?? depth<2
+  }
   const openRows=new Set(rows.filter(({h,depth})=>isOpen(h.id,depth)).map(({h})=>h.id))
-  return <div hidden={hidden} data-outline-open={navOpen} className={'reader-article' + (showOutline ? '' : ' no-outline')}
-    style={{'--outline-width':navWidth+'px'} as CSSProperties}>
-    {showOutline && <OutlineControls id={navId} open={navOpen} width={navWidth} resize={setNavWidth} onToggle={()=>setNavOpen(!navOpen)}/>}
-    {showOutline && <nav hidden={!navOpen} id={navId} aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
+  return <div hidden={hidden} data-outline-open={navOpen} className={'reader-article' + (showOutline ? '' : ' no-outline')}>
+    {showOutline && <nav hidden={!navOpen} id={hidden ? undefined : navId} aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
       onTouchStart={() => {follow.current = false}} onPointerDown={() => {follow.current = false}} onKeyDown={() => {follow.current = false}}>
       <h2>目录</h2>{!headings.length && <p>没有可定位的标题。</p>}
       <ul className="outline-list">{rows.filter(({parents})=>parents.every(id=>openRows.has(id))).map(({h,depth,hasChildren})=>
         <li key={h.id} className="outline-entry" data-level={depth===0?'chapter':'section'}
           style={{paddingInlineStart:Math.min(depth,4)*9}}>
-          {hasChildren && !activeParents.includes(h.id) ? <button className="outline-branch" type="button"
+          {hasChildren ? <button className="outline-branch" type="button"
             aria-expanded={openRows.has(h.id)} aria-label={(openRows.has(h.id)?'折叠 ':'展开 ')+h.title}
-            onClick={()=>setFolded(previous=>({...previous,[h.id]:!openRows.has(h.id)}))}>{openRows.has(h.id)?'⌄':'›'}</button>
-          : <span className="outline-branch-spacer" aria-hidden="true">{hasChildren?'⌄':''}</span>}
+            onClick={()=>setBranches(previous=>({...previous,[h.id]:{open:!openRows.has(h.id),at:active}}))}>
+            <Icon name={openRows.has(h.id)?'down':'chevronRight'} size={15}/></button>
+          : <span className="outline-branch-spacer" aria-hidden="true"/>}
           <button type="button" className="outline-link" aria-current={active===h.id?'location':undefined} onClick={()=>{
             const node=selectors().find(el=>el.dataset.heading===h.id)
             if(!node||!body.current)return
@@ -134,6 +144,9 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
           }}>{h.title}</button>
         </li>)}</ul>
     </nav>}
+    <div className="article-text">
+    {finding && closeFind && <FindInArticle key={markdown.length} scope={body} close={closeFind}
+      onMove={()=>{suppress.current=false;pinned.current='';follow.current=true}}/>}
     <div className="markdown-scroll" aria-label={label} tabIndex={0} ref={body} onClick={event => {
       const element = (event.target as Element).closest<HTMLElement>('button[data-source]')
       const ref = element?.dataset.source && readRef(element.dataset.source)
@@ -142,5 +155,6 @@ export function ArticlePane({markdown, label, hidden = false, imageUrl, showOutl
         onReference?.({...ref, lineEnd: lineEnd || undefined})
       }
     }}><article className="markdown" dangerouslySetInnerHTML={payload} /></div>
+    </div>
   </div>
 }
