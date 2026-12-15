@@ -9,8 +9,8 @@ from .errors import KnowledgeError
 _LOCATIONS = r"(?:收件箱(?:里|中|里的|中的)?|待整理区|00_inbox|当前目录|这个目录|当前文件夹|这个文件夹|sources)"
 _VERBS = r"(?:整理|归档|归位|分类|分拣)"
 _ACTION = re.compile(
-    rf"(?:按规则|按照规则|自动|直接)?(?:把|将)?(?:{_VERBS}(?:一下)?{_LOCATIONS}(?:的)?(?:文件|资料|原件)?|"
-    rf"{_LOCATIONS}(?:的)?(?:文件|资料|原件)?(?:按规则|自动)?{_VERBS})(?:吧)?", re.I)
+    rf"(?:按规则|按照规则|自动|直接|自主|智能|按主题|按内容|按学科|按类型|按领域)?(?:把|将)?(?:{_VERBS}(?:一下)?{_LOCATIONS}(?:的)?(?:文件|资料|原件)?|"
+    rf"{_LOCATIONS}(?:的)?(?:文件|资料|原件)?(?:按规则|自动|自主|按主题|按内容|按类型)?{_VERBS})(?:吧)?(?:[，,]按(?:主题|学科|类型|内容|领域)分类)?", re.I)
 _EXECUTE = re.compile(
     r"(?:确认|直接)?(?:执行|应用|运行|移动|归档|归位)(?:刚才的?|上次的?|这个|当前|本次)?"
     r"(?:可直接归位的?|可归位的?|可执行的?|安全的?)?(?:整理)?(?:计划|文件|资料|原件|项目|项|目标|操作)?")
@@ -33,7 +33,11 @@ def intent(text, *, has_plan):
     if has_plan and _EXECUTE.fullmatch(command) and command not in ("归档", "移动", "运行"):
         return "execute"
     if _ACTION.fullmatch(command):
+        if command.startswith("智能分类"):
+            return "intelligent"
         return "organize"
+    if re.search("不许|不要|禁止|别动|不动|不执行|不移动|不整理|不上传|不外发|不调用|仅本地|离线|[?？]|吗|能否", command):
+        return "preview"
     if has_plan and re.search("共享|执行|移动|归位|取消|拒绝|目标", command):
         if not re.search("预览|先看|只看|建议|别动|不动|不移动|不要|不执行", command):
             return "clarify"
@@ -43,10 +47,21 @@ def intent(text, *, has_plan):
         return "unhandled"
     # Opt in to content analysis separately. Negative or uncertain expressions
     # always stay local; classification never executes model-chosen paths.
-    if (re.search("智能|按内容|根据内容|分析内容|让模型", command)
-            and not re.search("不|别|禁|仅本地|离线|[?？]|吗|能否", command)):
+    if re.search("自主|智能|按内容|根据内容|分析内容|让模型", command) and not re.search("不|别|禁", command):
         return "intelligent"
     return "preview"
+
+
+def classification_mode(text, action, cloud):
+    """Separate permission to interpret content from permission to move files."""
+    command = re.sub(r"\s+", "", text)
+    if re.search("按(?:照)?规则|本地|本机|离线|不|别|禁|勿|无模型|无云|[?？]|吗|能否", command):
+        return False
+    if action == "intelligent":
+        return True
+    if action == "organize":
+        return cloud or bool(re.search("自主|智能|按主题|按内容|按类型|按领域|按学科", command))
+    return cloud and bool(re.search("先看|预览|看看|看一下|给.*建议|整理收件箱|整理当前文件夹|按.+分类", command))
 
 
 def assignment(text, items):

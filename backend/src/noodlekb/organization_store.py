@@ -35,6 +35,16 @@ def read_plan(service, plan_id, *, fingerprint=None):
 
 def _finish(service, key, state, data):
     with service.engine.begin() as db:
+        # A single-file correction and the removal of that item from its old
+        # executable batch must be committed together.
+        if state == "READY" and (parent := data.get("parent_plan_id")):
+            query = plans.c.plan_id == parent
+            original = db.scalar(select(plans.c.data).where(query).with_for_update())
+            changed, = data["items"]
+            item = next(i for i in original["items"] if i["file_id"] == changed["file_id"])
+            item.update(status="keep", code="superseded", reason="已单独指定目标，请查看单项计划。",
+                        child_plan_id=key, to_path=changed["to_path"], create_folder=changed.get("create_folder", False))
+            db.execute(update(plans).where(query).values(data=original))
         db.execute(update(plans).where(plans.c.plan_id == key).values(state=state, data=data))
 
 

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import organization_operations as moves
 from .access import OWNER
 from .errors import KnowledgeError
-from .organization_commands import assignment, intent
+from .organization_commands import assignment, classification_mode, intent
 from .organization_plan import build_plan, check_destination, current_rule_digest
 from .organization_store import read_plan, reject_plan, reserve_plan
 from .workbench_session import require_model_permission
@@ -30,7 +30,7 @@ class Preview(Body):
 class Assign(Body):
     request_id: UUID
     file_id: UUID
-    destination: str = Field(max_length=100)
+    destination: str = Field(max_length=4096)
 
 
 class Execute(Body):
@@ -54,11 +54,13 @@ def _key(plan, item):
 
 
 def _public(service, plan):
-    receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in plan["items"]))
+    keys = [f"{i.get('child_plan_id', plan['plan_id'])}:{i['file_id']}" for i in plan["items"]]
+    receipts = moves.get_operations(service, OWNER, keys)
     items = []
-    for item in plan["items"]:
-        data = {k: v for k, v in item.items() if k not in {"fs_identity", "impact_digest", "observation_error"}}
-        if receipt := receipts.get(_key(plan, item)):
+    for item, key in zip(plan["items"], keys):
+        private = {"fs_identity", "target_identity", "impact_digest", "observation_error"}
+        data = {k: v for k, v in item.items() if k not in private}
+        if receipt := receipts.get(key):
             data["operation"] = receipt
         items.append(data)
     return {**plan, "items": items}
@@ -87,42 +89,61 @@ def _impact(service, item, client_id):
             item["reason"] = "仅在确认后移动并向指定客户端授权此修订及关联笔记。"
 
 
-def _preview(service, body, request, *, action="preview", model=None):
+def _model_access(request):
+    if "authorization" not in request.headers:
+        actor = request.app.state.browser_sessions.authenticate(request, request.app.state.access)
+        if not actor.is_owner:
+            _fail("OWNER_REQUIRED", "需要本人登录。")
+    require_model_permission(request)
+
+
+def _preview(service, body, request, *, action="preview", model=None, goal=""):
     if body.intelligent:
-        require_model_permission(request)
+        _model_access(request)
         if not service.allow_generation_cloud:
             raise KnowledgeError("ORGANIZATION_CLOUD_DISABLED", "服务未允许使用模型分类。", 403)
 
     def build():
         ids = None if body.file_ids is None else [str(i) for i in body.file_ids]
-        plan = build_plan(service, OWNER, prefix=body.prefix, file_ids=ids)
+        plan = build_plan(service, OWNER, prefix=body.prefix, file_ids=ids, autonomous=body.intelligent)
         if body.intelligent:
             from .organization_graph import enrich_plan
 
-            plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model)
+            plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model, goal=goal,
+                               max_calls=24, timeout_seconds=120, check_permission=lambda: _model_access(request))
         for item in plan["items"]:
             _impact(service, item, body.share_client_id)
         return plan
 
-    return reserve_plan(service, str(body.request_id), [action, body.model_dump(mode="json")], build)
+    return reserve_plan(service, str(body.request_id), [action, body.model_dump(mode="json"), goal] if goal else [action, body.model_dump(mode="json")], build)
 
 
 def _assigned(service, plan_id, body):
     def build():
         plan = read_plan(service, plan_id)
         _check_plan(service, plan)
+        if plan.get("manual"):
+            _fail("ASSIGN", "这份单项计划已有指定目标。如要更改，请先取消再重新预览。")
         receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in plan["items"]))
         if any(receipt["state"] == "PREPARED" for receipt in receipts.values()):
             _fail("PENDING", "请先从原计划恢复已经受理的操作。")
         item = next((x for x in plan["items"] if x["file_id"] == str(body.file_id)), None)
         if not item or item["status"] == "keep" or _key(plan, item) in receipts:
             _fail("ASSIGN", "请重新预览可归位的原件。")
-        candidate = check_destination(service, item, body.destination)
+        dynamic = bool(plan.get("autonomous"))
+        proposed = item.get("to_path") == body.destination + "/" + item["from_path"].split("/")[-1]
+        if dynamic and not proposed and body.destination not in plan.get("destinations", []):
+            _fail("ASSIGN", "请从本次目录清单或该项建议中选择。")
+        candidate = check_destination(service, item, body.destination, dynamic=dynamic,
+                                      create_folder=bool(proposed and item.get("create_folder")))
         if candidate["status"] != "ready":
             _fail("ASSIGN", candidate["reason"])
         candidate.update(rule_id=None, reason="本人指定目标，核对后可执行。", code="assigned")
         _impact(service, candidate, item.get("share_client_id"))
-        return dict(items=[candidate], manual=True, prefix=plan["prefix"], rule_digest=plan["rule_digest"])
+        child = dict(items=[candidate], manual=True, prefix=plan["prefix"], rule_digest=plan["rule_digest"])
+        if dynamic and not item.get("share_client_id"):
+            child["parent_plan_id"] = plan_id
+        return child
 
     result = reserve_plan(service, str(body.request_id), ["assign", plan_id, body.model_dump(mode="json")], build)
     # A manual destination is a new single-file proposal. An older sharing
@@ -168,6 +189,12 @@ def _answer(action, message, plan=None):
 
 def _respond(service, request, body, decisions, model):
     text = body.text.strip()
+    inbox = re.search("收件箱|待整理区|00_inbox", text, re.I)
+    sources = "sources" in text.lower()
+    current_folder = re.search("当前目录|这个目录|当前文件夹|这个文件夹", text)
+    if (re.search(r"[/\\]|[a-z]:|\wsources|sources\w|00_inbox[-_\w]", text, re.I | re.ASCII)
+            or sum(map(bool, (inbox, sources, current_folder))) > 1):
+        return _answer("clarify", "请在文件树中打开一个目标文件夹，再说“预览整理当前目录”。")
     action = intent(text, has_plan=bool(body.plan_id))
     plan_id = str(body.plan_id)
     if action == "unhandled":
@@ -197,15 +224,20 @@ def _respond(service, request, body, decisions, model):
             if any(i.get("share_client_id") for i in plan["items"]):
                 return _answer("clarify", "请在计划中明确确认共享范围。", _public(service, plan))
     else:
-        if re.search("当前目录|这个目录|当前文件夹|这个文件夹", text) and not body.prefix:
+        if current_folder and not body.prefix:
             return _answer("clarify", "请先在资料库选择收件箱或原件目录。")
         prefix = body.prefix or "00_inbox"
-        if re.search("收件箱|待整理区|00_inbox", text, re.I):
+        if inbox:
             prefix = "00_inbox"
-        elif "sources" in text.lower():
+        elif sources:
+            if prefix.startswith("sources/"):
+                return _answer("clarify", "当前位于子目录，请明确选择整理当前目录还是整个 sources。")
             prefix = "sources"
-        plan = _preview(service, Preview(request_id=body.request_id, prefix=prefix,
-                                        intelligent=action == "intelligent"), request, action=action, model=model)
+        intelligent = classification_mode(text, action, getattr(request.state, "workbench_cloud", False))
+        if action == "organize" and not intelligent and not re.search(r"按(?:照)?规则", text):
+            return _answer("clarify", "自主整理需要本次登录授权模型。仅本地模式可先预览，或明确说“按规则整理收件箱”。")
+        plan = _preview(service, Preview(request_id=body.request_id, prefix=prefix, intelligent=intelligent),
+                        request, action=action, model=model, goal=text if intelligent else "")
         if action != "organize":
             return _answer("preview", "已生成整理建议，原件未移动。", _public(service, plan))
     with decisions:
@@ -214,6 +246,8 @@ def _respond(service, request, body, decisions, model):
         ready = [i["file_id"] for i in current["items"] if i["status"] == "ready"]
         if not ready:
             return _answer("preview", "没有可直接归位的原件，请检查计划或先同步目录。", _public(service, current))
+        if current.get("autonomous") and action == "organize":
+            _model_access(request)
         result = _execute(service, current, ready)
         done = sum(i.get("operation", {}).get("state") == "COMPLETED" for i in result["items"])
         return _answer("execute", f"本计划已归位 {done} 份，另有 {len(result['items']) - done} 份未完成。", result)

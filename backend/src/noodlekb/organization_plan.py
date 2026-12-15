@@ -14,7 +14,7 @@ from .models import SourceFile
 from .note_files import _DEVICE_NAMES
 from .note_models import Note
 from .notes import managed_note_inventory
-from .organization_operations import TARGET_FOLDERS, check_move
+from .organization_operations import TARGET_FOLDERS, category_identity, check_move, valid_category
 from .service import INTERNAL_PARTS, check_unlinked_path
 
 
@@ -128,16 +128,21 @@ def _decision(item, status, code, reason, target=None):
     return {**item, "status": status, "code": code, "reason": reason, "to_path": target}
 
 
-def check_destination(service, item, folder, *, suggested=False):
+def check_destination(service, item, folder, *, suggested=False, dynamic=False, create_folder=False):
     """A directory ID is resolved server-side. The source basename never changes."""
     source = item["from_path"]
-    if folder not in TARGET_FOLDERS:
+    item = {k: v for k, v in item.items() if k not in {"create_folder", "target_identity"}}
+    if not (valid_category(folder) if dynamic else folder in TARGET_FOLDERS):
         return _decision(item, "keep", "invalid_target", "目标不在允许目录中。")
     target = folder + "/" + Path(source).name
     if path_key(source) == path_key(target):
         return _decision(item, "keep", "already_placed", "已在目标目录。")
     try:
-        identity = check_move(service, item["file_id"], item["revision_id"], source, target, basic=True)
+        if dynamic:
+            item["target_identity"] = category_identity(service, folder, create_folder=create_folder)
+            item["create_folder"] = create_folder
+        identity = check_move(service, item["file_id"], item["revision_id"], source, target, basic=True,
+                              create_folder=create_folder, target_identity=item.get("target_identity"))
         if identity != item["fs_identity"]:
             return _decision(item, "keep", "source_changed", "原件身份已变化，请重新同步。")
     except KnowledgeError as error:
@@ -164,6 +169,8 @@ def _classify(service, item, rules, managed):
         return _decision(item, "keep", "managed_note", "受管笔记不参与整理。")
     if name.casefold() == "skill.md":
         return _decision(item, "keep", "not_rule", "资料中的 SKILL.md 不作为整理规则。")
+    if rules is None:
+        return _decision(item, "clarify", "pending_classification", "尚未完成内容判断，原件保留在原处。")
     matches = [rule for rule in rules if rule.matches(name)]
     if not matches:
         if not item["view_id"]:
@@ -205,14 +212,16 @@ def _snapshot(service, rows):
         return result
 
 
-def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None):
+def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None, autonomous=False):
     require_organizer(actor)
     prefix = _prefix(service, prefix)
     rules = _rules(service, rules)
     rows = _candidates(service, actor, prefix, file_ids)
     snapshot = _snapshot(service, rows)
     managed = managed_note_inventory(service)
-    items = [_classify(service, row, rules, managed) for row in snapshot]
+    items = [_classify(service, row, None if autonomous else rules, managed) for row in snapshot]
+    if autonomous:
+        return {"prefix": prefix, "rule_digest": _digest(rules), "items": items, "autonomous": True}
     by_target = {}
     for item in items:
         if item["status"] == "ready":

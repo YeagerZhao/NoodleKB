@@ -54,6 +54,120 @@ def move(service, plan, key="archive", confirmed=False):
     return operations.execute_move(service, OWNER, plan, idempotency_key=key, confirm_share=confirmed)
 
 
+def destination(service, plan, folder, *, create=False):
+    identity = operations.category_identity(service, folder, create_folder=create)
+    target = folder + "/" + Path(plan["from_path"]).name
+    assert operations.check_move(service, plan["file_id"], plan["revision_id"], plan["from_path"], target,
+                                 create_folder=create, target_identity=identity) == plan["fs_identity"]
+    return dict(plan, to_path=target, create_folder=create, target_identity=identity)
+
+
+@windows
+def test_dynamic_category_creation_is_only_on_execution_and_reusable(library):
+    folder = "sources/courses/机器学习"
+    one = destination(library, prepare(library, "week 1.md"), folder, create=True)
+    two = destination(library, prepare(library, "week 2.md"), folder, create=True)
+    assert not (library.knowledge_root / folder).exists()
+    result = move(library, one)
+    assert result["state"] == "COMPLETED"
+    assert move(library, two, "second")["state"] == "COMPLETED"
+    assert move(library, one) == result
+    assert {item["relative_path"] for item in library.list_files()} == {one["to_path"], two["to_path"]}
+    nested = folder + "/深度学习"
+    (library.knowledge_root / nested).mkdir()
+    last = destination(library, prepare(library, "week 3.md"), nested)
+    assert move(library, last, "third")["state"] == "COMPLETED"
+    assert (library.knowledge_root / last["to_path"]).is_file()
+
+
+def test_only_a_safe_direct_child_can_be_proposed(library):
+    plan = prepare(library)
+    for folder in ("", "sources", "00_inbox/保留", "sources/Notes", "sources/a/notes/b", "sources/注释/.secret",
+                   "sources/build/node_modules", "sources/a//b", "sources/../outside", "sources/a/b/c/d",
+                   "sources/AUX.txt", "sources/自动.", "sources/自动 ", "sources/a:b", r"sources/课程\下级",
+                   "sources/missing/unplanned"):
+        with pytest.raises(KnowledgeError):
+            destination(library, plan, folder, create=True)
+    with pytest.raises(KnowledgeError):
+        destination(library, plan, "sources/absent")
+    unbound = dict(plan, to_path="sources/absent/课程-03.md", create_folder=True)
+    assert move(library, unbound)["error_code"] == "ORGANIZATION_PATH_UNSAFE"
+    assert not (library.knowledge_root / "sources/absent").exists()
+    assert not (library.knowledge_root / "sources/missing").exists()
+    assert (library.knowledge_root / plan["from_path"]).is_file()
+
+
+@windows
+@pytest.mark.parametrize("existing", [False, True])
+def test_category_or_parent_replaced_after_preview(library, existing):
+    parent = library.knowledge_root / "sources/courses"
+    folder = "sources/courses" if existing else "sources/courses/计算机视觉"
+    plan = destination(library, prepare(library), folder, create=not existing)
+    parent.rename(parent.with_name("saved"))
+    parent.mkdir()
+    assert move(library, plan)["error_code"] == "ORGANIZATION_DIRECTORY_CHANGED"
+    assert (library.knowledge_root / plan["from_path"]).exists()
+    assert not list(parent.iterdir())
+
+
+@windows
+def test_planned_child_replaced_with_junction_or_mismatched_case(library, tmp_path):
+    from test_folder_sync import _junction
+    folder = "sources/courses/NLP"
+    plan = destination(library, prepare(library), folder, create=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = library.knowledge_root / folder
+    _junction(target, outside)
+    try:
+        assert move(library, plan)["error_code"] == "ORGANIZATION_PATH_UNSAFE"
+        assert not list(outside.iterdir())
+    finally:
+        target.rmdir()
+    target.with_name("nlp").mkdir()
+    assert move(library, plan, "different-case")["state"] == "CONFLICT"
+    assert (library.knowledge_root / plan["from_path"]).exists()
+
+
+@windows
+def test_new_category_not_created_on_content_change_or_failed_permission(library):
+    folder = "sources/科学计算"
+    one = destination(library, prepare(library), folder, create=True)
+    source = library.knowledge_root / one["from_path"]
+    original = source.read_bytes()
+    source.write_bytes(original.replace(b"SVM", b"XYZ"))
+    assert move(library, one)["state"] == "CONFLICT"
+    assert not (library.knowledge_root / folder).exists()
+    source.write_bytes(original)
+    access = AccessService(library, "test-owner")
+    access.create_client("other")
+    access.set_grant("other", one["file_id"], one["revision_id"], one["view_id"], True)
+    assert move(library, one, "after-grant")["error_code"] == "ORGANIZATION_PERMISSIONS_CHANGED"
+    assert not (library.knowledge_root / folder).exists()
+
+
+@windows
+@pytest.mark.parametrize("checkpoint", ["_apply", "_rename", "_publish"])
+def test_recover_one_planned_directory_around_mkdir(library, monkeypatch, checkpoint):
+    plan = destination(library, prepare(library), "sources/数据结构", create=True)
+
+    def stop(*args):
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(operations, checkpoint, stop)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            move(library, plan)
+    library.stop()
+    library.start()
+    target = library.knowledge_root / plan["to_path"]
+    assert target.parent.is_dir() == (checkpoint != "_apply")
+    assert target.exists() == (checkpoint == "_publish")
+    receipt = move(library, plan)
+    assert receipt["state"] == "COMPLETED"
+    assert target.exists() and not (library.knowledge_root / plan["from_path"]).exists()
+
+
 @windows
 def test_pinned_history_index_identity_and_replay(library):
     plan = prepare(library)

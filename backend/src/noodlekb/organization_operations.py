@@ -38,6 +38,23 @@ def _occupied():
     _fail("TARGET_EXISTS", "目标已被占用，未覆盖。")
 
 
+def _safe_part(part):
+    return bool(part and not part.endswith((" ", "."))
+                and part.casefold() not in INTERNAL_PARTS | {"notes"}
+                and part.split(".", 1)[0].rstrip(" ").casefold() not in _DEVICE_NAMES
+                and not any(ord(c) < 32 or ord(c) == 127 or c in '<>:"|?*\\' for c in part))
+
+
+def valid_category(folder: str) -> bool:
+    """Validate a relative directory name. Physical checks still run at execution."""
+    if not isinstance(folder, str) or len(folder) > 4096:
+        return False
+    parts = folder.split("/")
+    return (2 <= len(parts) <= 4 and parts[0] == "sources"
+            and all(_safe_part(p) and p == p.strip() and not p.startswith(".") and len(p) <= 255
+                    for p in parts[1:]))
+
+
 def _validate_names(from_path, to_path):
     for raw in (from_path, to_path):
         if (not isinstance(raw, str) or not raw or len(raw) > 4096 or "\\" in raw
@@ -46,14 +63,10 @@ def _validate_names(from_path, to_path):
         parts = raw.split("/")
         if len(parts) < 2 or parts[0].casefold() not in {"00_inbox", "sources"}:
             _unsafe()
-        for part in parts:
-            if (not part or part in {".", ".."} or part.endswith((" ", "."))
-                    or part.casefold() in INTERNAL_PARTS | {"notes"}
-                    or part.split(".", 1)[0].rstrip(" ").casefold() in _DEVICE_NAMES
-                    or any(ord(c) < 32 or ord(c) == 127 or c in '<>:"|?*' for c in part)):
-                _unsafe()
+        if not all(_safe_part(part) for part in parts):
+            _unsafe()
     source, target = Path(from_path), Path(to_path)
-    if (target.parent.as_posix() not in TARGET_FOLDERS or source.name != target.name
+    if (not valid_category(target.parent.as_posix()) or source.name != target.name
             or source.suffix.lower() not in {".md", ".pdf"} or from_path.casefold() == to_path.casefold()):
         _unsafe()
 
@@ -63,10 +76,13 @@ def _directory(service, relative):
     for part in ("", *Path(relative).parent.parts):
         parent /= part
         info = parent.lstat()
-        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        attrs = getattr(info, "st_file_attributes", 0)
+        if (not stat.S_ISDIR(info.st_mode) or attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or part and attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)):
             _unsafe()
     canonical = parent.resolve(strict=True)
-    if not canonical.is_relative_to(service.knowledge_root) or canonical.is_relative_to(service.data_root):
+    if (not canonical.is_relative_to(service.knowledge_root) or canonical.is_relative_to(service.data_root)
+            or canonical.parts != parent.parts):
         _unsafe()
     return info
 
@@ -75,6 +91,46 @@ def _exists(path):
     # Windows names can collide by case, including files absent from the DB.
     with os.scandir(path.parent) as entries:
         return any(entry.name.casefold() == path.name.casefold() for entry in entries)
+
+
+def _category(service, relative, create, expected=None):
+    """Bind an existing target or the direct parent of one planned child."""
+    folder = Path(relative).parent
+    if (service.knowledge_root / folder).is_relative_to(service.data_root):
+        _unsafe()
+    try:
+        actual = _directory(service, relative)
+    except FileNotFoundError:
+        if not create:
+            _unsafe()
+        actual = None
+    # Another item in this batch may already have created the same child.
+    # In that case the plan still pins its parent. Check both for links.
+    parent_bound = actual is None or (create and isinstance(expected, str) and expected.startswith("parent:"))
+    bound = _directory(service, folder.as_posix()) if parent_bound else actual
+    if actual is None and _exists(service.knowledge_root / folder):
+        _occupied()
+    if actual is not None and actual.st_dev != bound.st_dev:
+        _fail("CROSS_VOLUME", "仅支持同一卷内的移动。")
+    if expected is not None and expected != _directory_id(bound, parent_bound):
+        _fail("DIRECTORY_CHANGED", "目标目录或其父目录已变化，请重新预览。")
+    return bound, actual is None
+
+
+def _directory_id(info, parent):
+    if not info.st_ino:
+        _unsafe()
+    return ("parent:" if parent else "dir:") + f"{info.st_dev}:{info.st_ino}"
+
+
+def category_identity(service, folder, *, create_folder=False):
+    if not valid_category(folder):
+        _unsafe()
+    try:
+        info, missing = _category(service, folder + "/_", create_folder is True)
+        return _directory_id(info, missing)
+    except (OSError, RuntimeError):
+        _unsafe()
 
 
 def _assert_file(path, identity, revision, *, basic=False):
@@ -122,10 +178,13 @@ def _check(service, session, item, *, basic=False, operation_id=None, arrived=Fa
         _occupied()
     source, target = service.knowledge_root / old, service.knowledge_root / new
     try:
-        src_dir, dst_dir = _directory(service, old), _directory(service, new)
+        src_dir = _directory(service, old)
+        dst_dir, missing = _category(service, new, item.get("create_folder") is True, item.get("target_identity"))
         if src_dir.st_dev != dst_dir.st_dev:
             _fail("CROSS_VOLUME", "仅支持同一卷内的移动。")
-        if _exists(source if arrived else target):
+        if arrived and missing:
+            _changed()
+        if not missing and _exists(source if arrived else target):
             _occupied()
         actual, displayed, _ = service._source(new if arrived else old, source.suffix.lower(), folder_scan=True)
         if displayed != (new if arrived else old):
@@ -138,12 +197,14 @@ def _check(service, session, item, *, basic=False, operation_id=None, arrived=Fa
     return file, revision
 
 
-def check_move(service, file_id, revision_id, from_path, to_path, *, basic=False):
+def check_move(service, file_id, revision_id, from_path, to_path, *, basic=False,
+               create_folder=False, target_identity=None):
     """Read-only preflight. Only execute_move may authorize a write."""
     service._require_running()
     with Session(service.engine) as session:
         file, _ = _check(service, session, dict(file_id=file_id, revision_id=revision_id,
-                                                from_path=from_path, to_path=to_path), basic=basic)
+                                                from_path=from_path, to_path=to_path,
+                                                create_folder=create_folder, target_identity=target_identity), basic=basic)
         return file.fs_identity
 
 
@@ -252,6 +313,12 @@ def _prepare(service, key, item, digest):
             return _receipt(op), True
         state, code = "PREPARED", None
         try:
+            # Older plans without a pinned directory are valid only for the
+            # original four, pre-existing destinations.
+            if not item.get("target_identity") and (
+                item.get("create_folder") or Path(item["to_path"]).parent.as_posix() not in TARGET_FOLDERS
+            ):
+                _unsafe()
             file, _ = _check(service, session, item, basic=True)
             item["fs_identity"] = file.fs_identity
             item["impact_digest"] = _verify_impact(service, session, item)
@@ -320,16 +387,25 @@ def _apply(service, operation_id, recovering):
         try:
             source = service.knowledge_root / item["from_path"]
             target = service.knowledge_root / item["to_path"]
+            create = item.get("create_folder") is True
             if recovering:
                 # Never infer success from the destination name alone.
                 _directory(service, item["from_path"])
-                _directory(service, item["to_path"])
+                _, missing = _category(service, item["to_path"], create, item.get("target_identity"))
                 arrived = not _exists(source)
-                if arrived != _exists(target):
+                if arrived != (not missing and _exists(target)):
                     _fail("REVIEW_REQUIRED", "两条路径无法唯一核对。")
             if not arrived:
-                file, revision = _check(service, session, item, basic=True, operation_id=operation_id)
+                file, revision = _check(service, session, item, basic=not create, operation_id=operation_id)
                 _verify_impact(service, session, item)
+                if create:
+                    # Check the source hash and permissions before making any directory.
+                    if os.name != "nt":
+                        _fail("MOVE_UNSUPPORTED", "当前只支持在 Windows 执行受控归档。")
+                    _, missing = _category(service, item["to_path"], True, item.get("target_identity"))
+                    if missing:
+                        target.parent.mkdir()  # Never create an unplanned ancestor.
+                    _directory(service, item["to_path"])
                 _rename(source, target, file.fs_identity, revision)
                 arrived = True
             file, _ = _check(service, session, item, operation_id=operation_id, arrived=True)
@@ -353,7 +429,7 @@ def execute_move(service, actor, item, *, idempotency_key, confirm_share=False):
     """Apply a server-side plan item, or reconcile its own durable intent on retry."""
     _owner_key(service, actor, idempotency_key)
     keys = ("file_id", "revision_id", "view_id", "from_path", "to_path", "rule_digest",
-            "fs_identity", "share_client_id", "impact_digest", "affected_notes")
+            "fs_identity", "share_client_id", "impact_digest", "affected_notes", "create_folder", "target_identity")
     item = {key: item[key] for key in keys if key in item}
     if not all(item.get(k) for k in ("file_id", "revision_id", "from_path", "to_path", "rule_digest")):
         raise KnowledgeError("INVALID_INPUT", "请使用完整的归档计划。", 422)

@@ -333,6 +333,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
     install_note_routes(app, require_actor, require_owner)
     install_generation_routes(app, require_actor, require_owner)
     install_workbench_sessions(app, sessions)
+    app.state.browser_sessions = sessions
     install_preparation(app, require_owner)
     install_organization(app, require_owner)
     install_workbench_reading(app, require_actor)
