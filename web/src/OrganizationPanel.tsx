@@ -6,23 +6,41 @@ import './organization.css'
 
 const labels={ready:'可归位',clarify:'待澄清',conflict:'冲突',keep:'保留',suggested:'建议'}
 const states={COMPLETED:'已归位',CONFLICT:'冲突',NEEDS_REVIEW:'需核对',PREPARED:'待核对'}
-const folders={'sources/courses':'课程','sources/papers':'论文','sources/books':'书籍','sources/projects':'项目'}
+const folders:Record<string,string>={'sources/courses':'课程','sources/papers':'论文','sources/books':'书籍','sources/projects':'项目'}
+const directory=(item:PlanItem)=>item.to_path?.split('/').slice(0,-1).join('/') || ''
 
-function Row({item,index,assign,disabled,rejected}:{
-  item:PlanItem;index:number;assign:Organization['assign'];disabled:boolean;rejected?:boolean
+function Row({item,index,state,plan,disabled}:{
+  item:PlanItem;index:number;state:Organization;plan:Plan;disabled:boolean
 }) {
-  const suggestion=item.status==='suggested' && item.to_path?.split('/').slice(0,-1).join('/')
-  const [destination,setDestination]=useState(suggestion || '')
+  const target=directory(item)
+  const suggested=item.status==='suggested'
+  const [destination,setDestination]=useState(suggested ? target : '')
+  const {rejected}=plan
   const op=item.operation
-  const status=op ? states[op.state] : rejected ? '已取消' : labels[item.status]
-  const canAssign=!op && ['clarify','conflict','suggested'].includes(item.status)
+  const status=op ? states[op.state] : rejected ? '已取消' : item.code==='not_prepared'?'待准备':
+    item.child_plan_id?'单独处理':labels[item.status]
+  const canAssign=!op && !disabled && !plan.manual && item.status!=='keep'
+  const choices=plan.destinations ?? Object.keys(folders)
+  const options=suggested && target && !choices.includes(target) ? [target,...choices] : choices
+  const changeTarget=canAssign && options.length>0 && <div className="organize-assign">
+    <select value={destination} aria-label={'指定目标目录 '+item.from_path} onChange={e=>setDestination(e.target.value)}>
+      <option value="">指定目标目录</option>
+      {options.map(path=><option key={path} value={path} disabled={item.status==='ready' && path===target}>
+        {folders[path] && folders[path]+' · '}{path}</option>)}
+    </select>
+    <button type="button" disabled={!destination} onClick={()=>void state.assign(item.file_id,destination)}>
+      {suggested && destination===target?'采纳建议':'预览目标'}
+    </button>
+  </div>
   return <li>
     <div className="organize-name">
       <strong>{index+1}. {item.from_path}</strong>
       <Status tone={op?.state==='COMPLETED'?'success':!op && item.status==='ready'?'active':
         !op && item.status==='keep'?'plain':'warning'}>{status}</Status>
     </div>
-    {item.to_path && <div className="organize-target"><Icon name="arrow" size={14}/><span>{item.to_path}</span></div>}
+    {item.to_path && <div className="organize-target"><Icon name="arrow" size={14}/><span>
+      {item.create_folder && !op && !rejected && <strong>将新建目录 · </strong>}{item.to_path}
+    </span></div>}
     <p>{item.reason}</p>
     {op?.error_code && <p className="error">{op.error_code}</p>}
     {item.share_client_id && item.status==='ready' && <div className="organize-share">
@@ -31,16 +49,13 @@ function Row({item,index,assign,disabled,rejected}:{
       <p>涉及 {new Set(item.affected_notes?.map(n=>n.note_id)).size} 篇来源笔记，共 {item.affected_notes?.length ?? 0} 个版本</p>
       {item.affected_notes?.map(n=><p key={n.revision_id}>{n.title} · 修订 {n.revision_id}</p>)}
     </div>}
-    {canAssign && !disabled && <div className="organize-assign">
-      <select value={destination} aria-label={'指定目标目录 '+item.from_path} onChange={e=>setDestination(e.target.value)}>
-        <option value="">指定目标目录</option>
-        {Object.entries(folders).map(([value,label])=>
-          <option key={value} value={value}>{label} · {value}</option>)}
-      </select>
-      <button type="button" disabled={!destination} onClick={()=>void assign(item.file_id,destination)}>预览目标</button>
-    </div>}
+    {item.child_plan_id && <button type="button"
+      disabled={!!state.busy || (!!state.hold && !(state.childPending && op?.state==='PREPARED'))}
+      onClick={()=>void state.recover(item.child_plan_id!)}>查看单项计划</button>}
+    {item.status!=='ready' && changeTarget}
     <details>
-      <summary>{op ? '查看操作回执' : '查看依据与版本'}</summary>
+      <summary>{op ? '查看操作回执' : item.status==='ready' && changeTarget ? '调整目标与查看依据' : '查看依据与版本'}</summary>
+      {item.status==='ready' && changeTarget}
       {op && <p>操作号 {op.operation_id}</p>}
       {item.rule_id && <p>规则 {item.rule_id}</p>}
       <p>原文修订 {item.revision_id || '未核实'}</p>
@@ -51,31 +66,44 @@ function Row({item,index,assign,disabled,rejected}:{
 
 function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean}) {
   const [client,setClient]=useState('')
-  const {busy,preview,execute,reject,assign}=state
+  const {busy,preview,execute,reject,pending,childPending}=state
   const {items,trace}=plan
   const done=items.filter(item=>item.operation?.state==='COMPLETED').length
-  const pending=items.filter(item=>item.operation?.state==='PREPARED')
-  const ready=items.filter(item=>item.status==='ready' && !item.operation)
+  const ready=childPending ? [] : items.filter(item=>item.status==='ready' && !item.operation && !item.child_plan_id)
   const eligible=pending.length ? pending : ready
   const share=eligible.some(item=>item.share_client_id)
   const requestedShare=items.some(item=>item.share_client_id)
   const unresolved=items.filter(item=>item.share_client_id && !item.operation)
   const validClient=/^[A-Za-z0-9_-]{1,64}$/.test(client.trim())
   const completed=items.some(item=>item.operation)
+  const toPrepare=items.filter(item=>item.code==='not_prepared' && !item.operation).length
+  const toCreate=new Set(ready.filter(item=>item.create_folder).map(directory)).size
   const locked=!!busy || !!plan.rejected
-  const title=plan.rejected?(done?'余下计划已取消':'计划已取消'):completed?'整理结果':plan.manual?'指定目标确认':'整理预览'
+  const title=plan.rejected?(done?'余下计划已取消':'计划已取消'):completed?'整理结果':plan.manual?'指定目标确认':
+    plan.autonomous?'Agent 整理预览':'整理预览'
   return <>
     <h3 role="status">{title} · {items.length} 份原件</h3>
     {!items.length ? <p>这里没有已登记的原件。请检查目录或从首页同步资料。</p> :
       completed ? <p>已归位 {done} 份，未完成 {items.length-done} 份。</p> :
       !plan.rejected && <p>可归位 {ready.length} 份，尚未移动文件。</p>}
+    {!plan.rejected && !pending.length && toCreate>0 &&
+      <p>执行时将按需新建 {toCreate} 个目录，保留文件原名。</p>}
+    {!plan.rejected && toPrepare>0 &&
+      <p>有 {toPrepare} 份资料待准备。请在资料列表点“准备”，完成后再预览。</p>}
     {!!pending.length && <p className="organize-share">有 {pending.length} 份已受理，需从原计划核对进度。</p>}
     {!plan.rejected && !!eligible.length && !share &&
       <button type="button" className="primary" disabled={locked} onClick={()=>void execute(eligible)}>
-        {pending.length?'恢复待核对项':plan.manual?'确认归位到指定目录':'执行可归位项'}（{eligible.length}）
+        {pending.length?'恢复待核对项':plan.manual?'确认归位到指定目录':plan.autonomous?'执行归位':'执行可归位项'}（{eligible.length}）
       </button>}
-    <ul>{items.map((item,index)=><Row key={item.file_id} item={item} index={index} assign={assign}
-      rejected={plan.rejected} disabled={locked || !!pending.length || requestedShare}/>)}</ul>
+    {plan.parent_plan_id && <button type="button" className="quiet-button" disabled={!!busy || !!state.hold}
+      onClick={()=>void state.recover(plan.parent_plan_id!)}>返回整批计划</button>}
+    {cloud && !plan.autonomous && !plan.manual && !plan.rejected && !requestedShare && !completed && !!items.length &&
+      <div className="organize-agent">
+        <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true})}>让 Agent 按内容整理</button>
+        <p>先预览。模型可读取目录名、标题和必要片段，归位时保留原名。</p>
+      </div>}
+    <ul>{items.map((item,index)=><Row key={item.file_id} item={item} index={index} state={state} plan={plan}
+      disabled={locked || !!state.hold || requestedShare}/>)}</ul>
     {!plan.rejected && requestedShare && (!!unresolved.length || !!pending.length) && <div className="organize-decide">
       {share ? <>
         <p>确认后将处理 {eligible.length} 份原件，指定客户端将获得对应原文和关联笔记的读取权限。</p>
@@ -85,11 +113,8 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
       </> : <p>仍有 {unresolved.length} 份原件未处理，无法直接共享。拒绝共享会取消余下计划，已完成的操作保持不变。</p>}
       {!pending.length && <button type="button" disabled={locked} onClick={()=>void reject()}>拒绝共享</button>}
     </div>}
-    {!completed && !plan.manual && !plan.rejected && !requestedShare && !!items.length && <details>
+    {!completed && !plan.manual && !plan.autonomous && !plan.rejected && !requestedShare && !!items.length && <details>
       <summary>其他预览选项</summary>
-      {cloud && <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true})}>
-        用已授权模型分析内容
-      </button>}
       <label>拟共享的客户端 ID
         <input type="text" value={client} disabled={locked} maxLength={64} autoComplete="off" onChange={e=>setClient(e.target.value)}/>
       </label>
@@ -121,7 +146,8 @@ export function OrganizationPanel({state,cloud}:{state:Organization;cloud:boolea
         </button>
       </div>
       <div className="organize-folder"><Icon name="folder" size={15}/><span>{prefix}</span>
-        {!unknown && canOrganize(prefix) && <button type="button" disabled={!!busy || !!state.hold} onClick={()=>void preview(prefix)}>重新预览</button>}
+        {!unknown && !plan?.parent_plan_id && canOrganize(prefix) && <button type="button" disabled={!!busy || !!state.hold}
+          onClick={()=>void preview(prefix,cloud && plan?.autonomous?{intelligent:true}:{})}>重新预览</button>}
       </div>
     </section>
     <div className="discover-thread-area">

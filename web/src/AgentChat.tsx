@@ -351,6 +351,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   const canContinue=owner && cloud && !editing && !browse && scope.length<=1 && turns.some(turn=>
     turn.result?.proposal?.state==='saved' || turn.result?.generation?.job_id || receipts[turn.turn_id])
   const intent=owner && !editing && !editTarget && organizationIntent(query.trim(),organizing)
+  const modelPlan=cloud && intent && !organization.hold && /整理|分类|归档|归位|分拣|收纳/.test(query)
+    && !/按(?:照)?规则|仅本地|离线|执行|拒绝|取消|放弃|不|别|禁|[?？]|吗|能否/.test(query)
   const requiresSource=auto ? !current : !scope.length && !browse && !canContinue
   const disabled=busy || selecting || !!organization.busy || (editTarget ? editing || !cloud :
     organizing ? editing || !!organization.unknown || (!!organization.hold && !intent) : !intent && requiresSource) ||
@@ -513,6 +515,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       {!organizing && !editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
       {!organizing && error && <p className="error" role="alert">{error}</p>}
       {!organizing && organization.busy && <p role="status">{organization.busy}</p>}
+      {modelPlan && <p className="discover-hint">模型可查看目录名、标题和必要片段。整理时可建目录并移动原件，保留原名。只想查看建议可说“预览整理收件箱”。</p>}
       <div className="discover-composer">
         <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
           placeholder={organizing?'例如，执行刚才可直接归位的…':editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':!cloud?'查找资料或笔记…':'输入问题，或提出修改要求…'} onKeyDown={event=>{
@@ -526,7 +529,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
               <option value="fast">Fast · 向量</option>
               <option value="enhanced">Enhanced · 双语混合</option>
             </select></label>}
-          {organizing || intent ? <span className="discover-hint">整理原件 · {cloud?'按需分类':'仅本地规则'}</span> :
+          {organizing || intent ? <span className="discover-hint">整理原件 · {!cloud?'仅本地规则': modelPlan?'按内容规划':
+            organization.plan?.autonomous?'Agent 计划': '核对目录'}</span> :
             !cloud && <span className="discover-hint">仅本地查找与阅读，未启用云模型</span>}
           <button type="submit" className="primary" disabled={disabled} aria-label="发送" title="发送 (Enter)">发送</button>
         </div>

@@ -27,4 +27,6 @@
 .organize-plan :is(.organize-share,.organize-decide) p { color:inherit; font-size:12px }
 .organize-plan .organize-decide button { margin:6px 5px 0 0 }
 .organize-assign { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 0 }
-.organize-assign select { flex:1 1 9.5rem }
+.organize-assign select { flex:1 1 9.5rem; min-width:0; max-width:100%; text-overflow:ellipsis }
+.organize-agent { margin-top:12px }
+.organize-agent p { font-size:12px }
