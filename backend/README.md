@@ -88,12 +88,16 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 | --- | --- |
 | `POST /preview` | 传入 UUID 格式的 `request_id`，可选 `prefix`、`file_ids`、`intelligent` 或 `share_client_id`。默认只预览已登记的 `00_inbox`。计划号即请求号，重复请求复用结果 |
 | `GET /plans/{plan_id}` | 查询原计划、逐项状态和回执，刷新不执行写入 |
-| `POST /plans/{plan_id}/assign` | 传新 `request_id`、原计划内的 `file_id` 和允许的 `destination` 目录，创建单项待核对计划 |
+| `POST /plans/{plan_id}/assign` | 传新 `request_id`、`file_id` 和可选清单内的 `destination`。自主计划改选一项后生成单项计划，原批次其余项仍可执行 |
 | `POST /plans/{plan_id}/execute` | 仅提交原计划可执行的 `file_ids`。共享提案还须本人核对客户端、来源修订与关联笔记版本并显式提交 `confirm_share=true` |
 | `POST /plans/{plan_id}/reject` | 取消未执行的项，已完成的移动与授权保持不变 |
 | `POST /agent` | 传 `request_id`、`text`，可带当前 `prefix` 和 `plan_id`。只有明确指令触发普通归位，问答和笔记任务沿用原入口 |
 
-[本地规则](src/noodlekb/organization_plan.py)只接受 `00_inbox` 和 `sources` 树下已登记的普通 Markdown、PDF 原件。目标是已存在的四类一级目录。默认前缀为“课程- / 课件- / Lecture”“论文- / Paper”“书籍- / Book”“项目- / Project”。不从资料中执行脚本或读取规则，不整理受管笔记。未解析 PDF 可按文件名判断。智能预览需要会话和服务的云许可，仅对规则无法确定且有解析版本的原件按需读取标题和最多 900 字的摘录，PDF 限第一页。只给建议，采纳后另行执行。
+[目录清单](src/noodlekb/organization_plan.py)只接受 `00_inbox` 和 `sources` 树下已登记的普通 Markdown、PDF 原件。不从资料中执行脚本或读取规则，不整理受管笔记。`intelligent=false` 的本地预览与“按规则整理收件箱”只用前缀，目标仍为四个已存在的一级目录。默认前缀为“课程- / 课件- / Lecture”“论文- / Paper”“书籍- / Book”“项目- / Project”。
+
+`intelligent=true` 或已授权会话的“整理收件箱”走[自主规划](src/noodlekb/organization_graph.py)，覆盖所有符合条件的候选。按需把整理目标、分类目录名、文件名、标题和必要摘录提供给已配置的模型。每份读开头最多 900 字，可再取一段，PDF 限物理前两页。未解析的 PDF 仅凭文件名不能自动移动。分类依据必须来自本次固定版本。多个候选属于相同大类时，可用标题和已核实依据统一主题。复核不能提升未决项或改写第一层类别。模型可提出一个新子目录名，服务核对后绑定已存在的父目录，限制在 `sources` 下最多三级分类。预览不建目录。执行时若目录已建而移动失败，会保留空目录。
+
+每次智能规划上限为 24 次模型调用、24 次真实发送和 120 秒活动时间，含补读、占用调整和主题复核。超出时间的分类结果不采纳，网络调用本身不保证严格墙钟中断。目录发现最多保留 64 个候选（包括根）。遇到预算限制可缩小范围，已完成的操作按回执核对。保留原计划号刷新只查结果。外部 MCP 不增加写权限。
 
 [移动服务](src/noodlekb/organization_operations.py)使用计划号与文件 ID 标识一次操作。每项独立提交，逐项重验身份、内容、规则、授权与占用。Windows 同卷移动不覆盖、不静默更名。已受理的 `PREPARED` 从原计划核对，`COMPLETED` 表示已登记，`CONFLICT` 需排除冲突后重新预览，`NEEDS_REVIEW` 保留现场及路径供人工核对。不要删除记录或盲目重新移动。中断的模型规划不会因查询自动重发。
 

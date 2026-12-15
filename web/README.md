@@ -87,7 +87,7 @@ ambiguous, open the note and select **更多 → 让资料助手提议修改**.
 
 ## Organize originals
 
-Sync the folder, then use “预览整理” on a folder row or type “先看看收件箱里哪些资料能整理” in the assistant. Check the old and new locations before saying “执行刚才可直接归位的”. For a fresh, rule-only run, say “按规则整理收件箱”. The owner can also request “智能分类收件箱” with model access enabled. Select a proposed destination and confirm the single-file plan to apply it.
+After syncing, choose “授权并进入工作台” and type “按主题整理收件箱”. The assistant can compare titles, short excerpts and the current folder layout, create a category under `sources`, and move supported items without a second prompt. Ambiguous items stay put. For a preview, use “智能分类收件箱”, then “执行刚才可直接归位的”. A manual correction has its own confirmation and a link back to the batch. For a local-only preview, click “预览整理” on a folder row. “按规则整理收件箱” explicitly uses local filename rules.
 
 The tab remembers the plan ID. Reloading queries receipts without submitting another move. A partially completed batch displays each outcome. Review pending operations before starting a new plan. Use “其他预览选项” to preview a named client's access to a particular source revision and its linked note versions. A separate action confirms the grant. Rejecting the remaining proposal leaves completed items intact. See the [backend contract](../backend/README.md#原件整理).
 
