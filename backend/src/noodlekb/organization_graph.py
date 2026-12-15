@@ -6,7 +6,7 @@ import re
 from time import monotonic
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from .answers import AnswerError
@@ -70,6 +70,12 @@ class Choice(BaseModel):
     folder_id: int | None = Field(default=None, ge=0)
     new_folder: str | None = Field(default=None, min_length=1, max_length=40)
     signal: str | None = Field(default=None, min_length=2, max_length=96)
+
+    @field_validator("new_folder", mode="before")
+    @classmethod
+    def optional_name(cls, value):
+        # Some models return "" when choosing an existing folder. Never trim a path.
+        return None if value == "" else value
 
 
 class OrganizationModel:
@@ -297,11 +303,14 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
 
         try:
             choice = Choice.model_validate(ask("classify", data, [item]))
-        except ValidationError:
-            return invalid_choice(state)
+        except ValidationError as exc:
+            if any(e["loc"] == ("signal",) and e["type"] in ("string_too_long", "string_too_short")
+                   for e in exc.errors(include_input=False)):
+                return invalid_choice(state, "invalid_evidence_length")
+            return invalid_choice(state, "invalid_response")
         if choice.action in ("clarify", "keep", "read_more"):
             if choice.folder_id is not None or choice.signal is not None or choice.new_folder is not None:
-                return invalid_choice(state)
+                return invalid_choice(state, "invalid_response")
             if choice.action == "read_more" and data.get("can_read_more"):
                 return {"more": True}
             if "conflict" in state:
@@ -312,26 +321,36 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
                 return {"result": dict(item, code="not_prepared", reason="仅凭文件名无法判断，请先准备 PDF 或指定目标。")}
             return {"result": dict(item, code="model_clarify", reason="归属不明确，请指定适合的目录。")}
         signal = (choice.signal or "").strip()
-        if (choice.folder_id not in folders or len(signal) < 2 or (not choice.folder_id and not choice.new_folder)
+        if (choice.folder_id not in folders or (not choice.folder_id and not choice.new_folder)
                 or (choice.new_folder is not None and (not autonomous or "feedback" in state))):
-            return invalid_choice(state)
+            return invalid_choice(state, "invalid_target")
+        if len(signal) < 2:
+            return invalid_choice(state, "missing_evidence")
         if not any(signal in data.get(k, "") for k in ("title", "excerpt", "first_excerpt")):
-            log(item, "validate", "unverified_evidence")
             if data.get("can_read_more") and "feedback" not in state:
+                log(item, "validate", "unverified_evidence", signal_length=len(signal))
                 return {"more": True}
-            return invalid_choice(state)
+            return invalid_choice(state, "unverified_evidence", signal_length=len(signal))
         return {"choice": choice}
 
-    def invalid_choice(state):
-        log(state["item"], "validate", "invalid_suggestion")
-        return {"result": state.get("conflict") or dict(state["item"], code="invalid_suggestion",
-                          reason="模型建议缺少有效依据或超出允许范围，请本人指定。")}
+    def invalid_choice(state, code, **fields):
+        reasons = {
+            "invalid_response": "模型返回的分类格式有误。",
+            "invalid_target": "模型选择的目录或新名称不在允许范围内。",
+            "missing_evidence": "模型未给出有效的归类引文。",
+            "invalid_evidence_length": "归类引文长度不合要求。",
+            "unverified_evidence": "在已读标题和片段中找不到模型给出的原句。",
+        }
+        log(state["item"], "validate", code, **fields)
+        return {"result": state.get("conflict") or dict(
+            state["item"], code=code if autonomous else "invalid_suggestion",
+            reason=reasons[code] + "请核对后指定目录。")}
 
     def verify(state):
         item, choice = state["item"], state["choice"]
         folder, create = _target(choice, available, planned)
         if folder is None:
-            return invalid_choice(state)
+            return invalid_choice(state, "invalid_target")
         certain = bool(autonomous and item["view_id"] and choice.action == "place")
         if not item["view_id"] and not re.search(r"[^\W\d_]", choice.signal.replace(".pdf", "")):
             return {"result": dict(item, code="not_prepared", reason="缺少可用的内容依据，请先准备 PDF。")}
@@ -437,9 +456,13 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
     graph.add_conditional_edges("verify", lambda state: END if "result" in state else "classify")
     workflow = graph.compile()
     with tracing_context(enabled=False):
-        for item in pending:
+        for index, item in enumerate(pending):
             if not available or trace["model_calls"] >= max_calls or trace["model_sends"] >= max_calls:
                 trace["stop"] = "已达分类预算上限。" if available else "没有可用的目标目录。"
+                break
+            # End a normal batch between files, leaving one send for the topic review.
+            # An interrupted call or a failed review below must never authorize a move.
+            if autonomous and index and max(trace["model_calls"], trace["model_sends"]) >= max_calls - 1:
                 break
             try:
                 final = workflow.invoke({"item": item}, config={"recursion_limit": 12})
@@ -450,13 +473,17 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
             except KnowledgeError as error:
                 trace["stop"] = error.message
                 break
+            if trace["stop"]:
+                break
         if autonomous and not trace["stop"]:
             try:
                 review_topics()
             except (AnswerError, ValidationError, KnowledgeError):
                 trace["stop"] = "同批主题复核未完成，可检查已有逐项建议。"
-                for item in items:
-                    if item["code"] == "agent_classified":
-                        item.update(status="suggested", code="review_pending", reason=item["reason"] + "请确认目标。")
+    if autonomous and trace["stop"]:
+        for item in items:
+            if item["code"] == "agent_classified":
+                item.update(status="suggested", code="review_pending",
+                            reason=item["reason"] + "本批中断，未完成复核，请确认目标。")
     trace["elapsed_seconds"] = round(monotonic() - started, 4)
     return result

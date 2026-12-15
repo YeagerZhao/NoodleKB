@@ -53,6 +53,11 @@ def _key(plan, item):
     return f"{plan['plan_id']}:{item['file_id']}"
 
 
+def _interrupted(plan):
+    # Older stored plans could still contain ready items after an interrupted model run.
+    return plan.get("autonomous") and plan.get("trace", {}).get("stop")
+
+
 def _public(service, plan):
     keys = [f"{i.get('child_plan_id', plan['plan_id'])}:{i['file_id']}" for i in plan["items"]]
     receipts = moves.get_operations(service, OWNER, keys)
@@ -62,8 +67,11 @@ def _public(service, plan):
         data = {k: v for k, v in item.items() if k not in private}
         if receipt := receipts.get(key):
             data["operation"] = receipt
+        elif _interrupted(plan) and data["status"] == "ready":
+            data.update(status="suggested", code="review_pending", reason="原批次中断，请核对归属。")
         items.append(data)
-    return {**plan, "items": items}
+    remaining = sum(i["code"] == "pending_classification" for i in items)
+    return {**plan, "items": items, "remaining_count": remaining}
 
 
 def _check_plan(service, plan):
@@ -97,7 +105,7 @@ def _model_access(request):
     require_model_permission(request)
 
 
-def _preview(service, body, request, *, action="preview", model=None, goal=""):
+def _preview(service, body, request, *, action="preview", model=None, goal="", previous_id=None):
     if body.intelligent:
         _model_access(request)
         if not service.allow_generation_cloud:
@@ -105,17 +113,39 @@ def _preview(service, body, request, *, action="preview", model=None, goal=""):
 
     def build():
         ids = None if body.file_ids is None else [str(i) for i in body.file_ids]
+        if previous_id:
+            previous = read_plan(service, previous_id)
+            _check_plan(service, previous)
+            if (not previous.get("autonomous") or body.prefix != previous["prefix"]
+                    or any(i.get("share_client_id") for i in previous["items"])):
+                _fail("SCOPE", "只能继续同一目录的自主整理计划，不能接续共享。")
+            pending = {i["file_id"]: i for i in previous["items"] if i["code"] == "pending_classification"}
+            if not pending:
+                _fail("BATCH_CHANGED", "原计划已无待继续的资料，请查阅原计划。")
+            ids = list(pending)
         plan = build_plan(service, OWNER, prefix=body.prefix, file_ids=ids, autonomous=body.intelligent)
+        if previous_id:
+            for item in plan["items"]:
+                old = pending[item["file_id"]]
+                if any(item[k] != old[k] for k in ("from_path", "fs_identity", "revision_id", "view_id")):
+                    _fail("SOURCE_CHANGED", "剩余资料的路径或版本已变化，请重新预览。")
+            plan["previous_plan_id"] = previous_id
         if body.intelligent:
             from .organization_graph import enrich_plan
 
-            plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model, goal=goal,
+            preference = re.search("按(?:主题|学科|领域|类型|内容)", goal)
+            plan["preference"] = previous.get("preference", "") if previous_id else (preference[0] if preference else "")
+            plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model,
+                               goal=plan["preference"] if previous_id else goal,
                                max_calls=24, timeout_seconds=120, check_permission=lambda: _model_access(request))
         for item in plan["items"]:
             _impact(service, item, body.share_client_id)
         return plan
 
-    return reserve_plan(service, str(body.request_id), [action, body.model_dump(mode="json"), goal] if goal else [action, body.model_dump(mode="json")], build)
+    identity = [action, body.model_dump(mode="json")]
+    if previous_id or goal:
+        identity.append(previous_id or goal)
+    return reserve_plan(service, str(body.request_id), identity, build)
 
 
 def _assigned(service, plan_id, body):
@@ -162,6 +192,10 @@ def _execute(service, plan, file_ids, confirm_share=False):
         _fail("SHARE_REQUIRED", "请先确认共享对象、目标和受影响的来源笔记。")
     if plan["rejected"]:
         _fail("REJECTED", "该计划已取消，请重新预览。")
+    if _interrupted(plan):
+        receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in items))
+        if any(_key(plan, i) not in receipts for i in items):
+            _fail("NOT_READY", "原批次未完成复核，请确认归属后再执行。")
     if plan["rule_digest"] != current_rule_digest(service):
         # Already accepted intents must still reach recovery. No fresh moves
         # may start with stale rules, even in a partially accepted batch.
@@ -187,7 +221,7 @@ def _answer(action, message, plan=None):
     return dict(action=action, message=message, plan=plan)
 
 
-def _respond(service, request, body, decisions, model):
+def _respond(service, request, body, decisions, model, continuing):
     text = body.text.strip()
     inbox = re.search("收件箱|待整理区|00_inbox", text, re.I)
     sources = "sources" in text.lower()
@@ -199,6 +233,25 @@ def _respond(service, request, body, decisions, model):
     plan_id = str(body.plan_id)
     if action == "unhandled":
         return _answer(action, "")
+    if action == "continue":
+        previous = read_plan(service, plan_id)
+        _check_plan(service, previous)
+        if body.prefix and body.prefix != previous["prefix"]:
+            _fail("SCOPE", "只能继续原来的整理目录。")
+        if any(i.get("operation", {}).get("state") in ("PREPARED", "NEEDS_REVIEW")
+               for i in _public(service, previous)["items"]):
+            _fail("PENDING", "请先核对已受理的操作。")
+        with decisions:
+            if plan_id in continuing:
+                _fail("BATCH_BUSY", "正在处理剩余资料，请稍后查看原计划。")
+            continuing.add(plan_id)
+        try:
+            plan = _preview(service, Preview(request_id=body.request_id, prefix=previous["prefix"], intelligent=True),
+                            request, action=action, model=model, previous_id=plan_id)
+        finally:
+            with decisions:
+                continuing.remove(plan_id)
+        return _answer("preview", "已预览上一批剩余资料，未自动移动。", _public(service, plan))
     if action == "clarify":
         return _answer(action, "请在计划中核对具体目标。共享需要单独确认，尚未执行。")
     if action in ("preview", "intelligent", "organize") and "共享" in text:
@@ -243,7 +296,8 @@ def _respond(service, request, body, decisions, model):
     with decisions:
         # A previous identical request or another tab may have cancelled the plan.
         current = read_plan(service, plan["plan_id"])
-        ready = [i["file_id"] for i in current["items"] if i["status"] == "ready"]
+        visible = _public(service, current) if _interrupted(current) else current
+        ready = [i["file_id"] for i in visible["items"] if i["status"] == "ready"]
         if not ready:
             return _answer("preview", "没有可直接归位的原件，请检查计划或先同步目录。", _public(service, current))
         if current.get("autonomous") and action == "organize":
@@ -258,6 +312,7 @@ def install_organization(app, require_owner, *, model=None):
     # FileService already enforces a single running local instance per database.
     # Serialize rejection/assignment with execution, not with model inference.
     decisions = Lock()
+    continuing = set()
 
     @routes.post("/preview")
     def preview(body: Preview, request: Request):
@@ -289,6 +344,6 @@ def install_organization(app, require_owner, *, model=None):
 
     @routes.post("/agent")
     def agent(body: Command, request: Request):
-        return _respond(app.state.service, request, body, decisions, model)
+        return _respond(app.state.service, request, body, decisions, model, continuing)
 
     app.include_router(routes)

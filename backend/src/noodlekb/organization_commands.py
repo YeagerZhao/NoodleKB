@@ -26,6 +26,8 @@ def intent(text, *, has_plan):
         return "unhandled"
     command = re.sub(r"\s+", "", text.strip()).rstrip("。！!")
     command = re.sub(r"^(?:请)?(?:帮我|给我)?", "", command)
+    if re.fullmatch(r"继续整理(?:剩余(?:资料|文件|原件))?", command):
+        return "continue" if has_plan else "clarify"
     if has_plan and re.fullmatch(r"(?:取消|拒绝|放弃)(?:本次|这次|这个|刚才的?)?(?:整理|归档|共享|计划)(?:计划|操作)?", command):
         return "reject"
     if has_plan and _ASSIGN.fullmatch(command):

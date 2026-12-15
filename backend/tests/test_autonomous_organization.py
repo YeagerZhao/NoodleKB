@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 
 from noodlekb import organization_graph
+from noodlekb.answers import AnswerError
 from test_organization_graph import Classifier
 from test_workbench_organization import AGENT, PLANS, library, windows
 from test_workbench_session import SAME, login_with_models
@@ -173,3 +174,149 @@ def test_local_directive_or_typed_subpath_never_expands_into_cloud_request(plann
         if "/" in text:
             assert not response.get("plan")
     assert not model.calls
+
+
+@windows
+@pytest.mark.parametrize("failure", ["classify", "review"])
+def test_interrupted_batch_never_auto_moves_unreviewed_candidates(planner, monkeypatch, failure):
+    client, root, put, model = planner
+    for name in ("1.md", "2.md", "3.md"):
+        put(name, "# 地理学课程")
+    model.answers = iter([place(1, "地理学", "地理学")] * 3)
+    original = model.invoke
+
+    def interrupted(task, data, *, guard):
+        if task == failure and len(model.calls) >= 2:
+            raise AnswerError("UNAVAILABLE")
+        return original(task, data, guard=guard)
+
+    monkeypatch.setattr(model, "invoke", interrupted)
+    request = str(uuid4())
+    result = invoke(client, "按主题整理收件箱", request_id=request)
+    plan = result["plan"]
+    assert plan["trace"]["stop"] and result["action"] == "preview"
+    assert plan["items"][0]["code"] == "review_pending"
+    assert all(i["status"] != "ready" and "operation" not in i for i in plan["items"])
+    assert not (root / "sources/courses/地理学").exists()
+    assert len(list((root / "00_inbox").iterdir())) == 3
+    assert invoke(client, "按主题整理收件箱", request_id=request) == result
+    url = PLANS + plan["plan_id"]
+    forced = client.post(url + "/execute", headers=SAME, json={"file_ids": [plan["items"][0]["file_id"]]})
+    assert forced.status_code == 409
+
+
+def test_classification_diagnostics_and_empty_optional_directory(planner):
+    client, root, put, model = planner
+    for number in range(8):
+        put(f"{number}.md", "# 科学课程")
+    model.answers = iter([
+        place(1, "科学课程", ""), place(0, "科学课程", ""), place(1, "科学课程", " "),
+        place(111, "科学课程"), place(1, "没有出现的原文"), place(1, "引" * 97),
+        {"action": "place", "folder_id": 1}, {"action": "overwrite", "file": "private"},
+    ])
+    plan = invoke(client, "智能分类收件箱")["plan"]
+    first, *rest = plan["items"]
+    assert first["status"] == "ready" and first["to_path"] == "sources/courses/0.md"
+    assert not first["create_folder"] and not list((root / "sources/courses").iterdir())
+    assert [i["code"] for i in rest] == [
+        "invalid_target", "invalid_target", "invalid_target", "unverified_evidence",
+        "invalid_evidence_length", "missing_evidence", "invalid_response",
+    ]
+    assert all(i["status"] == "clarify" for i in rest)
+    assert "没有出现的原文" not in str(plan) and "private" not in str(plan)
+
+
+@windows
+def test_large_batch_reviewed_once_then_explicit_scoped_preview(planner):
+    client, root, put, model = planner
+    for n in range(25):
+        put(f"{n:02}.md", "# 大气科学讲义")
+    model.answers = iter([place(1, "大气科学")] * 25)
+    first = invoke(client, "按主题整理收件箱")["plan"]
+    assert first["remaining_count"] == 2
+    assert first["trace"]["model_calls"] == 24 and len(model.reviewed) == 23
+    assert sum(i.get("operation", {}).get("state") == "COMPLETED" for i in first["items"]) == 23
+    url = PLANS + first["plan_id"]
+    assert client.get(url, headers=SAME).json() == first and len(model.calls) == 23
+    put("新收件.md", "# 不属于上一批")
+    request = dict(plan_id=first["plan_id"], request_id=str(uuid4()))
+    other = dict(request, prefix="sources", text="继续整理剩余资料")
+    assert client.post(AGENT, headers=SAME, json=other).status_code == 409
+    reply = invoke(client, "继续整理剩余资料", **request)
+    second = reply["plan"]
+    assert reply["action"] == "preview" and second["previous_plan_id"] == first["plan_id"]
+    assert second["remaining_count"] == 0 and len(model.reviewed) == 2
+    assert [c["filename"] for c in model.calls] == [f"{n:02}.md" for n in range(25)]
+    assert len(list((root / "00_inbox").iterdir())) == 3
+    assert invoke(client, "继续整理剩余资料", **request) == reply
+    original = client.get(url, headers=SAME).json()
+    assert original["next_plan_id"] == second["plan_id"] and original["remaining_count"] == 0
+    again = dict(request, text="继续整理", request_id=str(uuid4()))
+    assert client.post(AGENT, headers=SAME, json=again).status_code == 409
+    assert len(model.calls) == 25
+    invoke(client, "执行刚才可直接归位的", plan_id=second["plan_id"])
+    assert [p.name for p in (root / "00_inbox").iterdir()] == ["新收件.md"]
+
+
+def test_interrupted_remainder_rejects_changed_version_and_cancelled_plan(planner, monkeypatch):
+    client, root, put, model = planner
+    put("1.md", "# 课程一")
+    put("2.md", "# 课程二")
+    model.answers = iter([place(1, "课程一")])
+    original = model.invoke
+
+    def interrupted(task, data, *, guard):
+        if model.calls:
+            raise AnswerError("UNAVAILABLE")
+        return original(task, data, guard=guard)
+
+    monkeypatch.setattr(model, "invoke", interrupted)
+    plan = invoke(client, "按主题整理收件箱")["plan"]
+    assert plan["remaining_count"] == 1
+    put("2.md", "# 后续替换的资料")
+    retry = dict(text="继续整理", plan_id=plan["plan_id"], request_id=str(uuid4()))
+    res = client.post(AGENT, headers=SAME, json=retry)
+    assert res.status_code == 409 and res.json()["code"] == "ORGANIZATION_SOURCE_CHANGED"
+    invoke(client, "取消整理", plan_id=plan["plan_id"])
+    retry["request_id"] = str(uuid4())
+    assert client.post(AGENT, headers=SAME, json=retry).status_code == 409
+    assert len(model.calls) == 1 and not list((root / "sources/courses").iterdir())
+
+
+def test_followup_uses_last_call_and_does_not_skip_review(planner, monkeypatch):
+    client, root, put, model = planner
+    put("1.md", "# 水文课程")
+    put("2.md", "# 水文课程")
+    put("3.md", "# 第三讲\n" + "甲" * 950 + "水文课程")
+    model.answers = iter([place(1, "水文"), place(1, "水文"), {"action": "read_more"}, place(1, "水文")])
+    enrich = organization_graph.enrich_plan
+
+    def small_budget(*args, **kwargs):
+        return enrich(*args, **{**kwargs, "max_calls": 4})
+
+    monkeypatch.setattr(organization_graph, "enrich_plan", small_budget)
+    result = invoke(client, "按主题整理收件箱")
+    batch = result["plan"]
+    assert batch["trace"]["model_calls"] == 4 and batch["trace"]["stop"]
+    assert result["action"] == "preview" and all(i["code"] == "review_pending" for i in batch["items"])
+    assert len(list((root / "00_inbox").iterdir())) == 3
+
+
+def test_stored_interrupted_ready_item_cannot_be_executed(planner, monkeypatch):
+    client, root, put, model = planner
+    put("1.md", "# 水文课程")
+    model.answers = iter([place(1, "水文")])
+    enrich = organization_graph.enrich_plan
+
+    def old_snapshot(*args, **kwargs):
+        data = enrich(*args, **kwargs)
+        data["trace"]["stop"] = "模型未完成分类"
+        return data
+
+    monkeypatch.setattr(organization_graph, "enrich_plan", old_snapshot)
+    plan = invoke(client, "智能分类收件箱")["plan"]
+    assert plan["items"][0]["status"] == "suggested"
+    assert invoke(client, "确认执行", plan_id=plan["plan_id"])["action"] == "preview"
+    res = client.post(PLANS + plan["plan_id"] + "/execute", headers=SAME,
+                      json={"file_ids": [plan["items"][0]["file_id"]]})
+    assert res.status_code == 409 and (root / "00_inbox/1.md").exists()

@@ -35,6 +35,17 @@ def read_plan(service, plan_id, *, fingerprint=None):
 
 def _finish(service, key, state, data):
     with service.engine.begin() as db:
+        if state == "READY" and (previous := data.get("previous_plan_id")):
+            query = (plans.c.plan_id == previous) & (plans.c.state == "READY")
+            batch = db.scalar(select(plans.c.data).where(query).with_for_update())
+            remaining = {i["file_id"] for i in batch["items"] if i["code"] == "pending_classification"} if batch else set()
+            if not remaining or batch.get("next_plan_id") or remaining != {i["file_id"] for i in data["items"]}:
+                raise KnowledgeError("ORGANIZATION_BATCH_CHANGED", "原批次已更改，需重新查看。", 409)
+            batch["next_plan_id"] = key
+            for item in batch["items"]:
+                if item["file_id"] in remaining:
+                    item.update(status="keep", code="continued", reason="已转入下一批，请查看下一批结果。")
+            db.execute(update(plans).where(query).values(data=batch))
         # A single-file correction and the removal of that item from its old
         # executable batch must be committed together.
         if state == "READY" and (parent := data.get("parent_plan_id")):
@@ -42,6 +53,8 @@ def _finish(service, key, state, data):
             original = db.scalar(select(plans.c.data).where(query).with_for_update())
             changed, = data["items"]
             item = next(i for i in original["items"] if i["file_id"] == changed["file_id"])
+            if item["code"] == "continued":
+                raise KnowledgeError("ORGANIZATION_BATCH_CHANGED", "该资料已转入下一批。", 409)
             item.update(status="keep", code="superseded", reason="已单独指定目标，请查看单项计划。",
                         child_plan_id=key, to_path=changed["to_path"], create_folder=changed.get("create_folder", False))
             db.execute(update(plans).where(query).values(data=original))
