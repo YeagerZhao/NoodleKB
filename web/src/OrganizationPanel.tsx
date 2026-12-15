@@ -18,6 +18,7 @@ function Row({item,index,state,plan,disabled}:{
   const {rejected}=plan
   const op=item.operation
   const status=op ? states[op.state] : rejected ? '已取消' : item.code==='not_prepared'?'待准备':
+    item.code==='pending_classification'?'待继续':item.code==='continued'?'已转下一批':
     item.child_plan_id?'单独处理':labels[item.status]
   const canAssign=!op && !disabled && !plan.manual && item.status!=='keep'
   const choices=plan.destinations ?? Object.keys(folders)
@@ -90,13 +91,26 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
       <p>执行时将按需新建 {toCreate} 个目录，保留文件原名。</p>}
     {!plan.rejected && toPrepare>0 &&
       <p>有 {toPrepare} 份资料待准备。请在资料列表点“准备”，完成后再预览。</p>}
+    {trace?.stop && <p role="status" className="organize-share">本批分类暂停 · {trace.stop}</p>}
     {!!pending.length && <p className="organize-share">有 {pending.length} 份已受理，需从原计划核对进度。</p>}
+    {items.some(i=>i.operation?.state==='NEEDS_REVIEW') &&
+      <p className="organize-share">有移动结果需要人工核对。请先检查对应的操作回执和文件位置，再继续整理。</p>}
     {!plan.rejected && !!eligible.length && !share &&
       <button type="button" className="primary" disabled={locked} onClick={()=>void execute(eligible)}>
         {pending.length?'恢复待核对项':plan.manual?'确认归位到指定目录':plan.autonomous?'执行归位':'执行可归位项'}（{eligible.length}）
       </button>}
     {plan.parent_plan_id && <button type="button" className="quiet-button" disabled={!!busy || !!state.hold}
       onClick={()=>void state.recover(plan.parent_plan_id!)}>返回整批计划</button>}
+    {cloud && state.canContinue && <div className="organize-agent">
+      <button type="button" onClick={()=>void state.command('继续整理剩余资料',plan.prefix,cloud)}>继续预览剩余 {plan.remaining_count} 份</button>
+      <p>另起一轮模型分析，只预览待继续的资料，不移动原件。</p>
+    </div>}
+    {(plan.previous_plan_id || plan.next_plan_id) && <div className="organize-agent">
+      {plan.previous_plan_id && <button type="button" disabled={!!busy || !!state.hold}
+        onClick={()=>void state.recover(plan.previous_plan_id!)}>返回上一批</button>}
+      {plan.next_plan_id && <button type="button" disabled={!!busy || !!state.hold}
+        onClick={()=>void state.recover(plan.next_plan_id!)}>查看下一批</button>}
+    </div>}
     {cloud && !plan.autonomous && !plan.manual && !plan.rejected && !requestedShare && !completed && !!items.length &&
       <div className="organize-agent">
         <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true})}>让 Agent 按内容整理</button>
@@ -129,7 +143,6 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
         <p>模型调用 {trace.model_calls} 次，发送 {trace.model_sends} 次，用时 {trace.elapsed_seconds} 秒。</p>
         {trace.model_calls>0 && <p>用量 {trace.usage==='unknown'?'未知':
           Object.entries(trace.usage).map(([key,n])=>key+' '+n).join(' · ') || '未知'}</p>}
-        {trace.stop && <p>停止原因 {trace.stop}</p>}
       </>}
     </details>
   </>
@@ -146,7 +159,7 @@ export function OrganizationPanel({state,cloud}:{state:Organization;cloud:boolea
         </button>
       </div>
       <div className="organize-folder"><Icon name="folder" size={15}/><span>{prefix}</span>
-        {!unknown && !plan?.parent_plan_id && canOrganize(prefix) && <button type="button" disabled={!!busy || !!state.hold}
+        {!unknown && !plan?.parent_plan_id && !plan?.previous_plan_id && !plan?.next_plan_id && canOrganize(prefix) && <button type="button" disabled={!!busy || !!state.hold}
           onClick={()=>void preview(prefix,cloud && plan?.autonomous?{intelligent:true}:{})}>重新预览</button>}
       </div>
     </section>

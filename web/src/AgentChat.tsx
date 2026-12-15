@@ -7,7 +7,7 @@ import type { FixedSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
 import { canOpen, fileName } from './LibraryHome'
 import type { Organization } from './organization'
-import { inbox, organizationIntent } from './organization'
+import { continueIntent, inbox, organizationIntent } from './organization'
 import { OrganizationPanel } from './OrganizationPanel'
 import { Icon, Status } from './ui'
 
@@ -401,7 +401,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     setPanel(undefined)
     const text=query.trim()
     if (intent) {
-      const handled=await organization.command(text,folder)
+      const handled=await organization.command(text,folder,cloud)
       if (handled) {
         setQuery(value=>value.trim()===text?'':value)
         return
@@ -515,7 +515,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       {!organizing && !editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
       {!organizing && error && <p className="error" role="alert">{error}</p>}
       {!organizing && organization.busy && <p role="status">{organization.busy}</p>}
-      {modelPlan && <p className="discover-hint">模型可查看目录名、标题和必要片段。整理时可建目录并移动原件，保留原名。只想查看建议可说“预览整理收件箱”。</p>}
+      {modelPlan && !continueIntent(query) && <p className="discover-hint">模型可查看目录名、标题和必要片段。整理时可建目录并移动原件，保留原名。只想查看建议可说“预览整理收件箱”。</p>}
       <div className="discover-composer">
         <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
           placeholder={organizing?'例如，执行刚才可直接归位的…':editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':!cloud?'查找资料或笔记…':'输入问题，或提出修改要求…'} onKeyDown={event=>{

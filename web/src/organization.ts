@@ -8,11 +8,16 @@ export function canOrganize(folder:string) {
   return /^(?:00_inbox|sources)(?:\/|$)/i.test(folder) && !/(^|\/)(notes|\.noodle|\.{1,2})(\/|$)/i.test(folder)
 }
 
+export function continueIntent(text:string) {
+  return /^(?:请)?(?:帮我|给我)?继续整理(?:剩余(?:资料|文件|原件))?[。！!]*$/.test(text.replace(/\s+/g,''))
+}
+
 // This only routes a short command. The server decides whether it can act.
 // In particular, “整理成笔记” stays in the existing generation flow.
 export function organizationIntent(text:string, inPlan:boolean) {
   if (!text || text.length>96 || /[\r\n“”"「」]|笔记|小节|摘要|引用|问答|举例|怎么|如何|为什么|什么意思/.test(text)) return false
   const command=text.replace(/\s+/g,'')
+  if (continueIntent(command)) return true
   if (inPlan && /执行|归位|运行|应用|共享|拒绝|取消|放弃|预览|确认|放入|归到|放到|移到|移至|分到|指定|目标|按内容|分类|整理|归档|计划/.test(command)) return true
   return /整理|归位|归档|分类|移动|分拣|收纳|计划/.test(command) &&
     /收件箱|待整理区|00_inbox|sources|文件|资料|原件|当前目录|这个目录/i.test(command)
@@ -44,6 +49,9 @@ export type Plan = {
   autonomous?:boolean
   destinations?:string[]
   parent_plan_id?:string
+  previous_plan_id?:string
+  next_plan_id?:string
+  remaining_count?:number
   rejected?:boolean
   trace?:{model_calls:number;model_sends:number;usage:Record<string,number>|'unknown';stop:string;elapsed_seconds:number}
 }
@@ -79,10 +87,12 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
   const hold=pending.length ? '请先核对本计划已受理的操作。' :
     childPending ? '请打开待核对的单项计划，在原计划内恢复操作。' :
     sharing ? '请先核对共享影响，确认或拒绝这次共享。' : ''
+  const canContinue=!!plan?.autonomous && !plan.manual && !plan.rejected && !plan.next_plan_id && !hold && !busy &&
+    !plan.items.some(i=>i.share_client_id || i.operation?.state==='NEEDS_REVIEW') && (plan.remaining_count ?? 0)>0
 
   // Persist the opaque plan ID before sending. Refresh and reconnection can
   // only query the same plan, never replay a move or a sharing decision.
-  async function run(id:string,folder:string,label:string,task:(signal:AbortSignal)=>Promise<Reply>) {
+  async function run(id:string,folder:string,label:string,task:(signal:AbortSignal)=>Promise<Reply>,retainBatch=false) {
     if (!owner || active.current) return true
     const controller=new AbortController()
     active.current=controller
@@ -110,9 +120,13 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
     } catch(e) {
       if (controller.signal.aborted) return true
       setPrefix(folder)
-      if (e instanceof ApiError && e.status>=400 && e.status<500 && e.status!==404 && e.code!=='ORGANIZATION_PLANNING') {
+      if (e instanceof ApiError && e.status>=400 && e.status<500 &&
+          (e.status!==404 || (retainBatch && plan)) && e.code!=='ORGANIZATION_PLANNING') {
         setError(e.message)
-        if (e.status===409 && e.code==='ORGANIZATION_ASSIGN' && plan?.autonomous && folder===plan.prefix) {
+        if (retainBatch && plan && e.status!==401 && e.status!==403) {
+          // A refused continuation or navigation must not erase the source batch.
+          trackOrganization(plan.plan_id)
+        } else if (e.status===409 && e.code==='ORGANIZATION_ASSIGN' && plan?.autonomous && folder===plan.prefix) {
           // A refused correction never created a child. Preserve the original batch on reload.
           setError(e.message+' 当前仍为原计划，请重新选择目标。')
           trackOrganization(plan.plan_id)
@@ -132,7 +146,7 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
   function recover(id:string) {
     return run(id,prefix || '上次计划','正在核对原计划…',async signal=>({
       action:'preview',message:'',plan:await request<Plan>(endpoint(id),{signal})
-    }))
+    }),true)
   }
   useEffect(()=>{
     if (!owner) return
@@ -155,7 +169,7 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
       action:'preview',message:'',plan:await post<Plan>(base+'/preview',{request_id:id,prefix:folder,...options},signal)
     }))
   }
-  function command(text:string,folder:string) {
+  function command(text:string,folder:string,cloud=false) {
     const words=text.replace(/\s+/g,'')
     if (hold) {
       if (!prepared.length && /^(?:请)?(?:帮我|给我)?(?:取消|拒绝|放弃)(?:本次|这次|这个|刚才的?)?(?:整理|归档|共享|计划)(?:计划|操作)?[。！!]*$/.test(words)) {
@@ -163,6 +177,19 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
       }
       setMessage(hold)
       return true
+    }
+    if (continueIntent(words)) {
+      if (active.current) return true
+      if (plan?.next_plan_id) return recover(plan.next_plan_id)
+      if (!plan || !canContinue || !cloud) {
+        if (!plan) setPrefix('请先预览')
+        setMessage(!cloud?'本次登录未授权模型，无法继续按内容分类。':
+          plan?'当前计划没有可继续预览的资料。':'请先打开一份有待继续资料的整理计划。')
+        return true
+      }
+      const request_id=crypto.randomUUID()
+      return run(request_id,plan.prefix,'正在预览剩余资料，原件不会移动…',signal=>
+        post<Reply>(base+'/agent',{request_id,text,prefix:plan.prefix,plan_id:plan.plan_id},signal),true)
     }
     const namedInbox=/收件箱|待整理区|00_inbox/i.test(words)
     const namedSources=/sources/i.test(words)
@@ -210,6 +237,6 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
     setPrefix('');setError('');setMessage('');setPlan(undefined);setUnknown('');trackOrganization()
     return true
   }
-  return {prefix,plan,busy,error,message,unknown,hold,pending,childPending,recover,preview,execute,assign,reject,command,close}
+  return {prefix,plan,busy,error,message,unknown,hold,pending,childPending,canContinue,recover,preview,execute,assign,reject,command,close}
 }
 export type Organization = ReturnType<typeof useOrganization>
