@@ -13,6 +13,25 @@ from test_workbench_chat_edit import Model, fixture, make_proposal, resolve
 from test_workbench_session import SAME, login
 
 
+def test_exact_body_phrase_precedes_frequent_partial_terms(database, roots):
+    from test_notes import note_request
+
+    with client_for(database, roots, Model()) as client:
+        source, *_ = fixture(client, roots)
+        notes = client.app.state.notes
+        notes.create_note(**note_request(source, idempotency_key="partial", relative_path="notes/partial.md",
+                                         title="A", markdown="# Example\n" + "alpha " * 12))
+        exact = notes.create_note(**note_request(
+            source, idempotency_key="phrase", relative_path="notes/phrase.md", title="B",
+            markdown="# Intro\n" + "alpha " * 8 + "\n\n## Alpha Beta\nDetails."))
+        result = client.post("/v1/workbench/search", headers=OWNER, json={
+            "query": "alpha beta", "target": "notes", "scope": {"kind": "all"}})
+        assert result.status_code == 200
+        hits = result.json()["results"]
+        assert len(hits) >= 2 and hits[0]["note_id"] == exact["note_id"]
+        assert "Alpha Beta" in hits[0]["text"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="D2 confirmation uses the Windows note editor")
 def test_published_body_changes_in_both_entries_and_respects_revocation(database, roots):
     model = Model()

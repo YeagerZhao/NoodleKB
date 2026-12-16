@@ -69,6 +69,9 @@ def find_notes(service, actor, query, *, prefix=None):
     tsquery = func.to_tsquery(SIMPLE_CONFIG, expression)
     title_match = NoteRevision.title.icontains(query.strip(), autoescape=True)
     body_match = NoteSearchChunk.lexical.op("@@")(tsquery) if expression else False
+    # Rank existing authorized candidates only. Frequent OR terms can otherwise
+    # hide the exact phrase when we keep one excerpt per note.
+    phrase = func.coalesce(NoteSearchChunk.text.icontains(query.strip(), autoescape=True), False)
     score = func.coalesce(func.ts_rank_cd(NoteSearchChunk.lexical, tsquery), 0.0)
     conditions = [
         *_scope_conditions(actor), SourceFile.withdrawn_at.is_(None),
@@ -91,9 +94,9 @@ def find_notes(service, actor, query, *, prefix=None):
         NoteSearchChunk.text, NoteSearchChunk.locator.label("note_locator"),
         and_(SourceFile.observed_revision_id.is_not(None),
              SourceFile.observed_revision_id != NoteRevision.source_revision_id).label("source_stale"),
-        title_match.label("title_match"), score.label("score"), Note.updated_at,
+        title_match.label("title_match"), phrase.label("phrase"), score.label("score"), Note.updated_at,
         func.row_number().over(
-            partition_by=Note.note_id, order_by=(score.desc(), NoteSearchChunk.ordinal)).label("rank"),
+            partition_by=Note.note_id, order_by=(phrase.desc(), score.desc(), NoteSearchChunk.ordinal)).label("rank"),
     ).select_from(Note).join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id).join(
         SourceFile, SourceFile.file_id == Note.source_file_id).join(
         FileRevision, FileRevision.revision_id == NoteRevision.source_revision_id).join(
@@ -104,8 +107,8 @@ def find_notes(service, actor, query, *, prefix=None):
                "revision_id", "view_id", "kind", "text", "note_locator", "source_stale")
     with Session(service.engine) as session:
         rows = session.execute(select(*(ranked.c[key] for key in exposed)).where(
-            ranked.c.rank == 1).order_by(ranked.c.source_stale, ranked.c.title_match.desc(), ranked.c.score.desc(),
-                                         ranked.c.updated_at.desc(), ranked.c.note_id).limit(30)).mappings()
+            ranked.c.rank == 1).order_by(ranked.c.source_stale, ranked.c.title_match.desc(), ranked.c.phrase.desc(),
+                                         ranked.c.score.desc(), ranked.c.updated_at.desc(), ranked.c.note_id).limit(30)).mappings()
         result = [dict(row) for row in rows]
     check_retrieval_scope(service, actor, need_index=False)
     return result
