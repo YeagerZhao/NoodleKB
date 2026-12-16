@@ -1,135 +1,122 @@
 # NoodleKB
 
-本地文件夹驱动的个人知识管理 Agent，面向资料整理、阅读笔记、引用问答和多个桌面 Agent 共用知识库。
+**把 PDF 和 Markdown 留在自己的文件夹里，让助手按内容整理、带着出处回答问题，并把课件写成可编辑的笔记。**
 
-**项目正在开发，尚未发布完整 MVP。** 本机工作台支持资料接入、固定版本回读、授权检索、来源笔记保存与图文生成、笔记正文查找和有界 LangGraph 资料助手。多轮问答、单节改写和 Windows 原件整理已有开发环境验收。全书验收、导航图和完整发布仍待完成。
+[快速开始](docs/QUICKSTART.md) · [无需模型的测试](docs/QUICKSTART.md#只跑离线用例) · [工作台](web/README.md) · [接入 MCP](backend/README.md#配置mcp客户端) · [实验记录](docs/TECHNICAL-SELECTION.md) · [English overview](#english-overview)
 
-## 当前能力与边界
+[![Application smoke checks](https://github.com/YeagerZhao/NoodleKB/actions/workflows/application.yml/badge.svg?branch=main)](https://github.com/YeagerZhao/NoodleKB/actions/workflows/application.yml)
+[![Documentation](https://github.com/YeagerZhao/NoodleKB/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/YeagerZhao/NoodleKB/actions/workflows/docs.yml)
 
-| 能力 | 状态与限制 |
-| --- | --- |
-| Markdown/PDF 接入 | 保存文件身份、不可变修订与解析视图；PDF经授权用MinerU解析，按页回读，图片按需保存 |
-| 手动目录同步 | 发现/更新资料、识别明确移动与撤回，区分读取失败和确实缺失 |
-| 固定版本回读 | 内部及受限HTTP可读指定修订和解析视图；MCP不提供通用读文件工具 |
-| 两档检索 | fast原query向量Top5；enhanced双语BM25与向量，经2:3 RRF k10前20后重排 |
-| MCP证据服务 | 默认 `NoodleKB_Search`；生成与发布工具按授权显式启用。搜索服务组织原文并判断支持关系，返回选中证据、相对路径与固定引用；本轮真实质量结果见评测说明 |
-| 兼容HTTP问答 | 既有ask_knowledge的HTTP/SSE/内部评测保留，不注册MCP |
-| 来源笔记保存 | 一原文多篇Markdown笔记、编辑与历史读取、幂等及中断恢复；覆盖编辑限 Windows 后端；已保存的新修订可按标题或正文发现 |
-| 完整课件/论文笔记生成 | 默认 `graceful-closeout-v1` 与并发视觉（`vision_concurrency=2`）：Section 逐节并行起草、一次建议审阅与最多一次局部返修；正文与诊断分流，保守同源表去重，离线裁图校验；已完成英文论文/英文课件/SVM回归/未见中文课件共 4 份真实 PDF 验收 |
-| Web 工作台 | 本人可同步资料目录、发起单份 PDF 解析、建立本地与向量索引。支持文件树与列表、原文和笔记搜索、单页或对照阅读、分阶段生成及任务找回 |
-| 内置 Agent | 右栏支持多轮有据问答、引用回跳、对话发起生成和单节修改。授权后与 MCP 共用 G2 Fast / Enhanced。真实模型验收范围见[验证记录](docs/TECHNICAL-SELECTION.md) |
-| 原件整理 | 本人可让 Agent 读标题与短摘录，复用现有分类、按需建目录并归位。仅支持 Windows 同卷移动，保留原名，不覆盖。疑难项留下询问，扩大共享单独确认 |
-| 导航图 | 尚未实现，见[MVP蓝图](docs/blueprint/README.md) |
+> **Windows 本地开发版** · 原件、笔记、历史快照和数据库保存在本机。阅读 Markdown 和关键词查找无需模型。PDF 解析、向量化、重排和生成可能发送资料到外部服务，需要配置与授权。
 
-当前只支持Markdown和PDF。先显式同步/解析，再显式建索引；搜索不会自动解析或重建向量。切片模板采用v2；MCP产品默认fast，但云许可默认关闭，须先完成服务配置和授权。900/135结构化切片与text-embedding-v4/1024是已选、可配置的方案，需自行准备参考tokenizer；不是模板开箱必须下载的资产。
+![工作台正在阅读第 2 版笔记，右栏回答移动文件是否会自动共享，并标出 PDF 第 2 页的英文原句](docs/media/reading-citations.png)
 
-## 在本机打开工作台
+*“移动私有文件会让它自动变成共享文件吗？”* 在笔记旁提问，右栏给出了英文原句。点击 **打开原文 · 第 2 页**，就能核对当时引用的那一版课件。
 
-1. 按[后端说明](backend/README.md)准备本机配置、`backend/.venv` 和 API，按[前端说明](web/README.md)启动 Web。API 用 8765 端口时，先给 Vite 设置 `NOODLE_WEB_API_TARGET=http://127.0.0.1:8765`。
-2. 在 Windows 双击 [Open-NoodleKB.cmd](Open-NoodleKB.cmd)。启动器通过本机已有配置打开默认浏览器，无需手输本人密钥。它只负责登录，Web 和 API 需要提前运行。请勿转发一次性链接。
-3. 选择“授权并进入工作台”或“仅本地阅读与查找”。所有对话共用本次选择。已登录时可直接打开 [工作台](http://127.0.0.1:5173/)；退出、会话到期（8 小时）或 API 重启后重新登录。只读访问保留独立入口。
+## 先试一次本地搜索
 
-“搜索资料”默认按本地关键词查找原文或已保存笔记。授权后，原文搜索还可以查看 Fast 或 Enhanced 排序的候选片段。右栏“资料助手”用原文证据回答问题，授权后默认使用 Fast，选择 Enhanced 可做双语混合检索和证据筛选。详见[右栏取证与授权](backend/README.md#工作台右栏取证)。
+准备 Python 3.12、uv、Node.js 24 和 Docker Desktop。在全新的 Windows 检出中运行下列命令。已有资料库请先看[升级与目录约束](backend/README.md)，保留原配置。
+
+```powershell
+git clone https://github.com/YeagerZhao/NoodleKB.git
+Set-Location NoodleKB
+python scripts/init_demo.py
+```
+
+初始化脚本会生成本机配置并复制一份[公开样例](evals/fixtures/g0/source/guide.md)。看到 `Created` 后，按 **[启动数据库、API 与 Web](docs/QUICKSTART.md#从工作台开始)** 继续。登录选择“仅本地阅读与查找”，同步目录、建立本地索引，再按 `Ctrl+K` 搜索 **指纹**。点开第一章，核对一句话为什么需要文件身份和内容版本来定位。
+
+只有 Python 环境也可以[跑三条离线测试](docs/QUICKSTART.md#只跑离线用例)，看排名如何合并、重复段落怎样被剔除，以及同一页的表格和正文如何保留各自的引用。
+
+## 工作台里的三件事
 
 ### 从新文件到问答
 
-1. 将 PDF 或 Markdown 放到已配置的资料目录。本人登录后点“同步目录”，核对范围再开始。同步扫描整个资料根目录及子目录，明确缺失的资料可能撤回。“打开本地 Markdown”仅在浏览器预览文件。
-2. Markdown 在同步时解析。新 PDF 需点“准备”，确认后才将该修订的原件发给 MinerU。刷新后可在“准备”中查原任务。遇到“待核对”应先检查原任务，避免重复上传。
-3. 文件可阅读后，点行末“••• → 资料准备与索引”检查当前修订、向量覆盖和问答配置。先建立本地索引启用关键词查找。使用 Fast 或 Enhanced 还需建立向量索引，这一步会把标题与正文切片发给向量服务。原件变更后重新同步并检查新修订的索引。
-4. 点击资料行打开原文，点“笔记”选择关联笔记。右栏默认跟随阅读器核对过的原文版本。想切换文章后仍查同一份资料，可点“固定”。也可明确选择多份资料、文件夹或全库。
+将资料放入配置好的文件夹，点“同步目录”。Markdown 随同步解析，PDF 要先确认发送给 MinerU。可读后通过行末的 **更多操作 → 资料准备与索引** 检查当前版本。先建立本地索引，需要 Fast 或 Enhanced 时再建立向量索引。更新原件后重新同步并检查新修订，搜索不会自动重建索引。
+
+打开资料时，右栏跟随当前原文，也能固定一份资料或限定到目录。检索按授权范围取证，引用记录文件、修订、解析视图和页码或行号。原件受控移动后仍能按权限回读旧引用。详见[工作台操作](web/README.md)与[固定引用的位置规则](backend/README.md#固定引用的位置规则)。
 
 ### 生成笔记与接续修改
 
-本人授权后，打开一份已解析 PDF，核对右栏范围仅含这份资料，发送“生成笔记”。在底栏确认预览和保存路径。刷新后可从“任务记录”找回进度。看到“笔记已保存”后，在同一对话发送“第二节改短”，核对引用和修改差异，确认后才会写入新版。若有多篇候选，打开目标笔记，选择“更多 → 让资料助手提议修改”。
+授权后，选一份已解析的 PDF，发送 **生成笔记**。核对底栏预览和保存路径。刷新后从“任务记录”继续查看原任务。等到“笔记已保存”，在同一对话发送 **第二节改短**，核对差异后确认写入新版。原文可以关联多篇笔记。
 
-首页用 `Ctrl+P` 筛选已加载的文件名或路径，用 `Ctrl+K` 搜索内容，用 `Ctrl+Shift+L` 展开或收起资料助手。编辑笔记时用 `Ctrl+S` 保存新版本。详见[工作台操作说明](web/README.md)。
+<details>
+<summary>查看笔记与 PDF 对照阅读的实测截图</summary>
+
+![左侧目录选中第二节，中间对照显示笔记与 PDF 第 2 页](docs/media/side-by-side.png)
+
+两张阅读截图来自隔离工作台的浏览器验收，使用自编讲义的三页版本和已核对的解析快照。仓库中的[公开 PDF](evals/fixtures/g0/source/reading-guide.pdf)有四页。阅读支持整页切换，也可以开启对照与同步滚动。
+
+</details>
 
 ### 在右栏整理原件
 
-1. 建立资料根下的 `00_inbox` 与 `sources`。可沿用自己的分类，也可在 `sources` 下建立 `courses`、`papers`、`books`、`projects`。放入 Markdown 或 PDF 原件，点击“同步目录”。先准备好需要按内容判断的 PDF，无需先建向量索引。
-2. 选择“授权并进入工作台”后，在右栏说“按主题整理收件箱”或“自主整理收件箱”。Agent 会参考实际分类目录、原件标题和必要短摘录，复核同批主题后自动移动有依据的资料。首次遇到合适的新类别时可在 `sources` 下建一个子目录。只有文件名的未解析 PDF 至多给建议。
-3. 想先看结果可说“智能分类收件箱”。核对依据和目标后说“执行刚才可直接归位的”。不明确的资料留在原处，可改选目录或说“第1项放到课程”，再确认单项。只整理子目录时，在文件树中打开它，再说“整理当前目录”。
-4. 资料较多时，点“继续预览剩余 … 份”或说“继续整理剩余资料”。这会另起一轮模型分析，仅预览上一批待继续的文件。核对后点“执行归位”。可以在相邻批次间切换，刷新只查结果。若分类中断，未复核的建议需要逐项确认或重新预览。
-5. 无需模型时点文件夹行的“预览整理”，或明确说“按规则整理收件箱”执行本地前缀规则。移动不自动扩大共享。详见[执行与恢复边界](backend/README.md#原件整理)。
+设置 `00_inbox` 和 `sources` 后同步。在右栏说 **智能分类收件箱** 先看建议，或在授权后说 **按主题整理收件箱**，让助手自动归位依据充分的资料。也可用 **按规则整理收件箱** 执行本地前缀规则。
 
-## MCP怎样使用
+<details>
+<summary>查看真实整理结果 · 两份天体物理讲义归位，一份资料待澄清</summary>
 
-默认只注册 `NoodleKB_Search(query, prefix?, preset?)`。宿主视觉、候选生成和发布工具须由服务分别显式启用，并通过对应客户端权限校验；默认不开放。query是问题，prefix可限定资料根下的目录及其子目录，或单个文件，preset仅可选fast或enhanced；省略时采用可信客户端配置的默认档位，未配置客户端默认fast。外部查已保存笔记时传 target="notes"，不传 preset；这是本地正文发现，返回固定笔记修订与绑定来源，不当作原文证据。索引迁移前的历史笔记仍可按标题找，保存新修订后进入正文索引。原文更新会标出旧来源笔记，不会替换笔记或它绑定的原文。
+![两份讲义归入同一个新目录，只有“稍后补充”的文件留在原处](docs/media/organize-result.png)
 
-- **快速档**用原问题做向量 Top5，核对来源，严格保留余弦分数大于阈值的命中（默认 0.60），同页同文去重后有界补齐原文。最多返回 5 段，不补位。检索只调用向量服务。
-- **增强档**一次规划，逐问双语检索。每个子问在 RRF 前 20 个候选内先去重再重排，取最多 5 条。有界补齐后按子问分配片段，最多三路并行筛选。模型只选证据编号，代码绑定问题编号并合并相同原文。最终最多 15 段，不额外生成答案。
+三份资料均为自编样例。模型读取标题和必要摘录，可以补读并建议新目录。程序核实原文依据、目标、版本与冲突。批次中断时，未复核的建议停在预览。更多资料可继续分批预览。
 
-两档仅合并同一 PDF 修订、解析视图和物理页内完全相同的候选文本。外部 MCP 客户端使用各自的授权范围，不继承浏览器登录权限。
+</details>
 
-结果示意：
+当前自动移动限 Windows 同卷，保留原名且不覆盖。整理不改变共享范围，扩大共享需要单独确认。详见[执行与恢复边界](backend/README.md#原件整理)。
 
-~~~json
-{"preset":"enhanced","status":"matched","questions":["第一个子问","第二个子问"],"results":[{"text":"实际原文片段","question_ids":[1,2],"source_path":"sources/example.pdf","source_ref":"固定修订、解析视图及页码引用"}]}
-~~~
+## 一个问题如何找到原文
 
-两档统一返回preset、status、questions和results；fast的questions只有原问题，question_ids由代码填[1]；enhanced保留规划子问，按从1开始的题号标明结果关联。Q1、Q2各自命中并选中同一原文时，代码去重合并为question_ids:[1,2]，不把仅由Q1命中的片段自动交给Q2。最终不返回supports或内部selected_ids。
+```mermaid
+flowchart TD
+    Web["React + TypeScript 工作台"] --> API["FastAPI · 会话与授权"]
+    API --> Agent["LangGraph · 读页、问答、改写与整理"]
+    Host["外部 Agent"] --> MCP["MCP Server · 客户端授权"]
+    MCP --> RAG["共享检索服务 · Fast / Enhanced"]
+    Agent --> RAG
+    API --> Job["PDF 笔记生成任务"]
+    Agent --> Edit["笔记提案与确认"]
+    Job --> Save["保存与版本回执"]
+    Edit --> Save
+    Agent --> Move["分类复核与文件移动"]
+    RAG --> Store["本地文件与快照 · PostgreSQL + pgvector"]
+    Move --> Store
+    Save --> Store
+```
 
-已取消固定全局6,000参考token裁剪，保留单命中1,800参考token的补齐边界。发送前按每次实际消息（含提示、问题和正文）加输出预留检查配置预算，超限明确报错，不截掉其他子问的证据或返回无匹配。计数是参考值，不是提供方精确计费。
+- [LangGraph 问答图](backend/src/noodlekb/workbench_chat_graph.py)根据请求选择搜索、读页或澄清。[整理图](backend/src/noodlekb/organization_graph.py)处理补读和冲突反馈。权限校验、保存和原件移动由 Python 服务执行。
+- [笔记生成](backend/src/noodlekb/generation.py)有独立的任务号和固定阶段，包括图文取证、规划、分节起草、审阅与保存。任务受理、候选完成和正式保存分别记录。可查看[写入后丢失任务回执的恢复用例](backend/tests/test_note_generation.py)。
+- Web 与外部宿主复用[检索服务](backend/src/noodlekb/rag_search.py)。首页本地关键词查找可以直接打开片段。右栏问答还会生成回答并校验引用编号。
 
-没有结果时仍保留preset和questions，status为no_results、results为空；尚未规划时questions只有原问题。fast仅matched/no_results，matched表示分数粗筛有结果。enhanced保留matched/partial/no_results：分别表示模型判断全部所问事项有支持、仅部分支持、没有选中片段。统一JSON字段不要求两档使用相同状态集合；模型判断不是正确性证明，空结果不证明全库无答案。
+| 原文取证 | 召回、排序与筛选 | 返回结果的含义 |
+| --- | --- | --- |
+| Fast（默认） | 原问题向量 Top 5，校验来源、严格分数过滤、同页去重。MCP 默认阈值 0.60 | 最多 5 段。命中表示通过粗筛，取证阶段不调用生成模型 |
+| Enhanced | 最多 3 个子问，双语 BM25 与向量各取 20，按名次融合后取 20，去重、重排取 5，再逐问选证 | 最多 15 段，保留子问关联。支持程度由模型判断，可能误判 |
 
-授权向量在PostgreSQL内保留本请求临时快照，排名只发送查询向量；请求结束清理临时表和连接，网络等待期间没有活动数据库事务。快速档跳过不用的词法语料准备。
+### MCP 怎样使用
 
-启动只用公开短句预热本地分词和参考token计数，不扫描私人语料或调用云服务保温。提供方按需创建并复用HTTP连接池，服务最终关闭时统一回收；启动、停止与最终关闭的区别及并行计时见[后端说明](backend/README.md#检索计时与执行方式)。
+默认工具为 `NoodleKB_Search`。外部宿主自行维护对话并组织答案。每个客户端有独立的资料范围和外发许可，浏览器授权不会传给外部客户端。跨端查找正式笔记时使用 `target="notes"`，不要带 `preset`。
 
-入口冻结本次获授权资料和版本，后续召回与回读都使用这份范围；撤权及更新对新请求生效。既有HTTP读取/问答仍保留实时复查，不改变后台写入的权限、版本和发布保护。source_path供宿主用自己的根目录映射打开当前文件，source_ref保留历史身份；读当前文件不等于读历史快照。
+```json
+{"query":"移动文件会自动共享吗？","prefix":"sources","preset":"enhanced"}
+```
 
-fast只需要查询Embedding许可及可用向量索引，不需要正文判断许可或回答模型。enhanced仍需可信客户端allow_evidence_cloud=true、全局生成许可、规划和重排各自配置及许可；未配置客户端的正文许可仍为false，不自动开启云。旧local_bm25配置须人工迁移，HTTP词法仅保留为底层诊断与评测；云失败仍明确报错。
+返回的 `source_path` 可供宿主打开当前文件，`source_ref` 标识固定版本的位置。精确历史回读通过内部服务或受限 HTTP 完成。可选的宿主视觉、候选与发布工具要独立启用并授权。[连接配置和返回示例](backend/README.md#配置mcp客户端)
 
-## 实测状态
+## 证据与限制
 
-当前笔记流程已收敛为Section逐节起草、一次整稿建议审阅和最多一次局部修订，不二次审阅。修订失败保初稿，缺稿按固定原文摘录/待补继续后节；身份、来源、权限、版本和幂等保存仍严格检查。50项相关纯测试通过，12个不同隔离PG/API用例分批取得通过记录；本轮使用真实适配器与模拟回包，没有付费模型验收或部署。使用方法见[当前笔记入口](backend/README.md#笔记生成当前策略)，边界见[本轮验收](evals/README.md#g3-b-section笔记工作流收口2026-12-07)。以下保留旧版本历史结果。
+| 已做的对照或验收 | 观察到的结果 | 适用范围 |
+| --- | --- | --- |
+| 136 道中文可答题，同一双语混合候选池直接取前五与重排后取前五 | 必要事实宏平均 Recall@5 从 86.27% 到 89.09%，前五找齐从 111 题到 114 题 | 评估检索阶段，参考事实由 AI 拟定，未测最终回答准确率 |
+| 一份课件，8 道可答题，比较重排前是否去重 | 重排输入从 260 段到 237 段，找齐事实从 6 题到 7 题 | 单样本，无法证明普遍提速 |
+| 16 份 PDF 隔离副本，复用冻结解析 | 13 份归位且旧引用均可读，3 份留在原处 | 记录自动执行覆盖。分类参考未经人审 |
 
-G3-B Round 02 C/D已接通豆包视觉与完整笔记工作流。最终固定writer v8、视觉v2，各运行一次公开3页讲义和已授权52页课件；直接由Workflow保存2/15个Atom、2/7个阅读Section，3/52个页引用全部回读。文件字节与发布清单SHA一致，没有手工改正文。两例完整运行分别19.359秒、245.297秒，仅为开发机单次样例。
+查看[技术选型与验证记录](docs/TECHNICAL-SELECTION.md)和[评测方法](evals/README.md)。上表为分阶段实验记录，公开样例可以验证机制。私人语料和逐题轨迹不随仓库分发。CI 覆盖文档、演示初始化、部分离线测试和前端构建。真实模型、PostgreSQL 集成与 Windows 文件操作需独立验收。
 
-自动审校通过并保留2/5项warning；图中点数、标记含义及位置关系仍可能误判，引用可回读不等于内容全对。代码独立复核通过，原检索评测数据未变；无日常库迁移、服务重启或推送。详见[本轮实测与限制](evals/README.md#g3-b-round-02-cd图文工作流最终冻结验收2026-12-07)。
+**当前边界**　短课件、论文生成与 Windows 本地工作台已有开发环境记录。整书验收、轻量导航图、多宿主互认和完整发行仍在[路线图](docs/blueprint/README.md)中。
 
-以下保留此前轮次记录，不能与本轮测试重复相加。
+## English overview
 
-G3-B Round 02已修六项可靠性问题，95个不同相关用例分批取得通过记录：坏任务不拖停Worker、JSONB与重启下组装稳定、未知图表清单不当无图、两恢复入口资格一致、模型文本引用保护统一、未知调用和用量保留。旧候选沿原字节/哈希/键恢复；未调用真实模型或迁移日常库。这是A阶段的结果；Section规划当前状态见下段，视觉和正文质量对照仍待实施。详见[本轮验证](evals/README.md#g3-b-round-02六项可靠性修补2026-12-06)。
+NoodleKB is a local-first workspace for PDF and Markdown. Organize files with a reviewable agent, open citations at the original revision, and turn a lecture into editable notes. The [Windows demo](docs/QUICKSTART.md) starts with a public Markdown sample and local search. PDF parsing, embeddings, reranking and generation require separately configured services and permissions.
 
-G3-B Round 02-B已接通Section优先规划：阅读小节、写作任务和正文块分开；原计划是唯一记录，旧计划与旧候选保留原版本。91个不同相关用例分批通过，感知机和同源SVM只做真实材料离线规划检查；未调用真实模型或重启服务，不能据此宣称新正文更好。见[验证范围](evals/README.md#g3-b-round-02-bsection优先规划2026-12-06)。
+## 文档与参与
 
-G3-B首轮在隔离测试库完成：51个不同相关用例通过，真实公开Stanford三页课件经MinerU解析后，用已配置DeepSeekFlash生成6个Atom、一篇Markdown，并回读3个固定页引用。成功Atom后中断和发布后丢回执均恢复，最终仅1个笔记修订、1次保存操作。0008迁移仅在临时测试schema验证，日常库未迁移，常驻服务未重启；没有重测RAG或宣称长课件质量达标。详见[后端入口](backend/README.md#完整课件生成g3-b首轮)及[验证边界](evals/README.md#g3-b首轮完整公开课件与恢复2026-12-06)。
-
-G3-A已通过Windows文件操作27项测试，38项相关接口、隔离PG及旧功能用例最终取得通过记录（首跑37项通过；修正CRLF断言后定向1项通过）。一份公开测试原文保存两篇笔记、编辑及重启恢复演示成功。新增0007笔记三表，开发库升级前完成备份还原核对，原有记录与两份Markdown快照保持不变；未调用生成模型，未重测RAG质量，常驻服务加载状态需另行确认。详见[笔记接口](backend/README.md#来源笔记保存g3-a)和[选型记录](docs/TECHNICAL-SELECTION.md#g3-a来源笔记保存已实施)。
-
-G3-A随后修复操作找回、改名隔离、平台预检、读取错误一致及BOM正文保留。新增12项先复现；51项相关用例分次通过（48项首轮通过，修正Windows扫描身份获取后3项通过），没有重跑云模型或迁移。保存失败可由本人通过幂等键找回操作，笔记改名不会被误登记成原件；改名暂不自动迁移。
-
-G1和G2既有知识服务工程已通过分阶段验收，历史两工具、Codex固定回读及缓存实验保留当时结果；不能当成本轮单工具和语义筛选的成绩。单分数阈值此前未满足无损门槛而关闭；当前fast按用户取舍采用严格>0.60保守初值，增强档分数阈值仍关闭。本轮分别验证原文补齐、语义筛选及Query规划，真实对照和已知限制见[评测说明](evals/README.md)，不把离线机制通过写成语义准确率达标。
-
-单工具交付轮已通过90项相关离线、40项隔离PostgreSQL回归及真实Codex双档调用。固定上下文24次真实筛选保留已标事实、清空6个来源不足任务；8道组合新题的最终事实覆盖67.78%→76.67%，但仍有支持范围过度声称、主题片段误收和完整题误判partial。属于工程可用、语义质量仍需谨慎的候选能力，详见[实测与限制](evals/README.md)。
-
-此前性能对照已用同8题两档做完整MCP真实前后对照：成功请求中位fast6.28→2.63秒、enhanced20.12→12.10秒，事实覆盖不变；16组固定模型回放从候选到JSON完全一致。3组真实请求变慢、另3次超时尝试单列，不能承诺每次请求都更快。52项相关纯逻辑、43项隔离PG回归及独立审查通过，详见[分阶段耗时与证据对照](evals/README.md)。本次新增预热、连接复用及Embedding/BM25并行的实测另列，不沿用这组历史成绩。
-
-私人课程、笔记、面试资料及逐题轨迹只保存在本地；公开仅合成夹具、可复现机制与匿名结果。参考事实由Agent依据真实原文构建，未经过用户人工金标审核，不伪称人审或独立盲测。
-
-## 开始使用与开发
-
-运行方法见[后端开发说明](backend/README.md)：Python3.12+、uv、PostgreSQL16及按需配置的解析、向量、重排和LLM服务。从[.env.example](.env.example)开始，真实凭证只放本地。
-
-文档检查：
-
-~~~shell
-python scripts/check_docs.py
-~~~
-
-仓库定义了文档检查、后端离线回归样例及 Web 类型检查/构建。离线 CI 不连接 PostgreSQL、云模型或个人资料；隔离数据库与真实样例验收另跑。工作流文件存在不代表远端已运行或产品已发布。
-
-## 产品路线与文档
-
-整理和索引独立，Inbox可选。一份原文可形成多篇章节Markdown笔记，原子单元保存在内部。G3先完成笔记保存与生成工作流，再做Web阅读、搜索和编辑工作台，随后接入LangGraph个人Agent与自主整理；G4补来源/主题/双链导航图、跨宿主复用和发布。图谱不做GraphRAG，问答不做缺证后的自主追加检索。
-
-- [MVP需求、架构、路线与决策](docs/blueprint/README.md)
-- [技术选型与验证记录](docs/TECHNICAL-SELECTION.md)（检索、生成、工作台和 Agent 的选型依据与验收边界）
-- [后端配置、接口与MCP](backend/README.md)、[评测结果与限制](evals/README.md)
-- [贡献指南](CONTRIBUTING.md)、[开源与发布方案](docs/OPEN_SOURCE_AND_RELEASE.md)
-- [变更记录](CHANGELOG.md)、[安全说明](SECURITY.md)、[第三方来源](THIRD_PARTY_NOTICES.md)
-- [旧工程来源记录](docs/LEGACY_REFERENCES.md)
-
-PLAN、Review、实施复盘、求职稿和私人运行输出仅本地维护，不作为公开使用的前置条件。沿用[AGPL-3.0许可证](LICENSE)，第三方代码、资源、模型和服务条件分别记录。
+[后端与 API](backend/README.md) · [前端工作台](web/README.md) · [贡献指南](CONTRIBUTING.md) · [变更记录](CHANGELOG.md) · [安全与数据边界](SECURITY.md) · [开源与发布](docs/OPEN_SOURCE_AND_RELEASE.md) · [第三方来源](THIRD_PARTY_NOTICES.md) · [旧工程参考](docs/LEGACY_REFERENCES.md) · [AGPL-3.0](LICENSE)

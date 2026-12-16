@@ -1,100 +1,68 @@
-# NoodleKB Web Workbench
+# NoodleKB Web 工作台
 
-Local development only. Start the NoodleKB backend bound to loopback, then
-run `npm ci` and `npm run dev` in this directory. The default API port is
-8000. For the backend example on port 8765, set
-`$env:NOODLE_WEB_API_TARGET='http://127.0.0.1:8765'` in PowerShell before starting Vite.
-The proxy forwards the browser request and never injects an Owner token.
+工作台使用 React、TypeScript 与 Vite，仅供本机开发使用。第一次运行请先按[快速开始](../docs/QUICKSTART.md)准备独立的资料目录、数据库和 [FastAPI 服务](../backend/README.md)。想先看效果，可以使用公开的 [guide.md](../evals/fixtures/g0/source/guide.md) 试读、建立本地索引并查找正文。
 
-On Windows, double-click [Open-NoodleKB.cmd](../Open-NoodleKB.cmd) with
-the backend virtual environment and root configuration in place. It opens
-the default browser using a one-time proof valid for 60 seconds. Do not
-share the link. Choose cloud access or local-only access once per owner
-session. To change that choice, sign out and sign in again. Revisit
-`http://127.0.0.1:5173/` to reuse the session or use the separate reader login.
+## 启动与登录
 
-## Prepare and find sources
+后端监听 `127.0.0.1:8000`。使用 Node.js 24 和 npm，在新终端从仓库根目录执行以下命令。
 
-As the owner, choose **同步目录** to scan the entire configured library.
-Missing files may be withdrawn. Use **准备** on a new PDF to start MinerU
-parsing or check the original job. On a readable file, open **••• → 资料准备与索引**
-to check the revision, keyword index, vector coverage and model settings.
-Build the keyword index locally, then send the title and text chunks for
-embedding if needed. Local-only sessions can sync and build the keyword
-index. See the [API contract](../backend/README.md#工作台资料准备).
+~~~powershell
+Set-Location web
+npm.cmd ci
+npm.cmd run dev
+~~~
 
-The folder tree and filename filter cover the loaded pages. Use **加载更多**
-to include more files. On the home page, press `Ctrl+P` to filter by name
-or path. Press Enter to open a single readable match. Click a folder row
-to enter it, a file row to read it, or **笔记** to choose a saved note.
-**打开本地 Markdown** previews a file in the browser without importing it.
+Vite 监听 `http://127.0.0.1:5173/`，仅将 `/v1` 请求转发到本机 API。若 API 使用其他端口，在启动 Vite 前设置 `NOODLE_WEB_API_TARGET`，值为 `http://127.0.0.1` 加端口号，末尾不加斜杠。代理不注入本人密钥。前端改动后可在 `web` 运行 `npm run build` 检查类型并构建。
 
-Press `Ctrl+K` to search original text or saved notes. The default is local
-keyword search. Cloud access adds Fast and Enhanced for original text.
-Use ↑ and ↓ to select a hit, Enter to open it, and the reader's back button
-to return to the results. Press Esc to close search. After a note is saved,
-the workbench keeps the query and clears outdated note hits. Press Enter
-to search again. Refresh before checking changes made in another session.
+1. 确认两个服务均已启动。在 Windows 双击仓库根目录的 [Open-NoodleKB.cmd](../Open-NoodleKB.cmd)。它使用后端虚拟环境和本机配置，向默认浏览器交付 60 秒内有效的一次性登录证明。不要分享登录链接。
+2. 本人首次试用可选「仅本地阅读与查找」。若已配置模型并允许外发，可选「授权并进入工作台」。所有对话共用本次选择，更改时需退出后重新登录。只读用户有独立登录入口。
+3. 会话期间可直接重开[工作台](http://127.0.0.1:5173/)。退出、会话满 8 小时或后端进程重启后需重新登录。工作台只连接一个本机后端进程。仅明确列出的路由接受会话 Cookie，Bearer 和 MCP 仍使用独立授权。
 
-## Read and edit
+## 准备与查找资料
 
-Switch between **笔记**, **PDF** or **原文**, and **对照**. The outline follows
-the active heading. Use **查找正文** for Markdown or enter a PDF page number.
-In comparison mode, sync uses unambiguous source links or page mappings.
-Use **更多 → 绑定当前小节** to bind a heading to the current source position
-for this reading session. Reading positions stay in memory until reload.
+- **同步目录**会扫描整个已配置的资料根。确认目录和磁盘都可用后再同步，缺失的原件可能被撤回。同步本身不会上传文件。
+- **准备**用于查看 PDF 解析任务或发起 MinerU 解析。外部解析会发送所选 PDF。可读文件的 **••• → 资料准备与索引** 会显示当前修订、关键词索引、向量覆盖和模型配置。先点「建立本地索引」，需要 Fast 或 Enhanced 时再授权发送切片与标题建立向量索引。详见[资料准备接口](../backend/README.md#工作台资料准备)。
+- **打开本地 Markdown** 仅在浏览器预览，不会导入资料库。
 
-On a Windows backend, the owner can edit the latest note with **更多 → 编辑 Markdown**.
-Press `Ctrl+S` to save a new version. Use **更多 → 历史版本** to inspect a prior
-revision and **回到最新版** to return.
+| 操作 | 结果 |
+| --- | --- |
+| 首页 `Ctrl+P` | 按名称或路径筛选已加载的资料，只有一个可读结果时按 Enter 打开。文件树与筛选只覆盖已加载页，可点「加载更多」 |
+| 点击文件夹行、文件行或「笔记」 | 进入文件夹、阅读原文或选择关联笔记 |
+| `Ctrl+K` | 按本地关键词查原文或查笔记。授权且已准备向量索引时，还可用 Fast、Enhanced 查看原文候选 |
+| ↑、↓、Enter 或 Esc | 选择并打开命中，或关闭搜索。阅读器返回键可回到结果 |
 
-PDF.js renders the fixed revision to canvas using same-origin bytes with
-a dedicated MIME type and no attachment header. Byte-range requests check
-the fixed ETag. A first range yielding 204 may trigger a full fetch.
+笔记保存后会保留搜索词并清除过期的笔记命中，按 Enter 重新搜索。其他会话改动后请刷新页面。
 
-## Use the assistant
+## 阅读与编辑
 
-Toggle **资料助手** with `Ctrl+Shift+L`. By default, **跟随阅读** uses the
-source revision and parse view verified by the reader. Choose **固定** to
-keep it when switching documents, or **改为跟随阅读** to follow again.
-You can select up to 20 files. Folder and library requests freeze up to
-200 indexed, readable source revisions per turn. Select a smaller folder
-if the scope exceeds that cap. Local lookup and opening an explicit PDF
-page do not require an answer model.
+- 在「笔记」「PDF」或「原文」和「对照」之间切换。左侧目录跟随当前标题。Markdown 支持「查找正文」，PDF 可按物理页码跳转。
+- 对照阅读只在来源链接或页码对应明确时同步。可用「更多 → 绑定当前小节」手动匹配。绑定和阅读位置只在当前阅读会话保留，刷新后重置。
+- 在 Windows 后端，本人可打开最新笔记，选「更多 → 编辑 Markdown」，按 `Ctrl+S` 保存新版本。通过「更多 → 历史版本」回读旧版，再点「回到最新版」。
 
-Cloud answering requires an owner session with cloud access and configured
-providers. Fast uses vector retrieval by default. Enhanced adds planning,
-hybrid retrieval, reranking and evidence selection. Preview a citation or
-click it to open its fixed source. **最近对话** tracks up to eight conversation
-IDs in this tab. Signing out clears that list. Reloading can recover the same
-turn without resending the question. Check the scope before asking again.
+PDF.js 将固定版本的同源字节渲染到画布。后端使用专用 MIME 类型，不附加下载头。分段请求校验固定的 ETag，首次分段返回 204 时可改为整份读取。
 
-With one current parsed PDF in scope, send **生成笔记**. Confirm the
-preview, choose an unused Markdown path under the allowed notes directory,
-and submit in the generation bar. Session consent covers text and any
-required page images. Already accepted jobs continue after sign-out.
-Open **查看生成任务** in the conversation or **任务记录 → 查看任务详情** on the
-home page to check stage times, total time and any available draft. Reloading
-only checks progress. A readable draft can still be unsaved. Wait for **笔记已保存**
-before continuing. To make another note, send **再生成一份笔记** and choose a new path.
+## 使用右栏资料助手
 
-After a note is saved, try **第二节改短** in the same conversation. The
-assistant counts level-two content headings, skipping 快速导航 and 原文处理说明.
-Review the evidence and proposed change, then confirm or reject. **继续精简这一节**
-refers to the last confirmed section. Expand **本轮执行记录** to see which
-steps the program selected and which the model chose. If the target is
-ambiguous, open the note and select **更多 → 让资料助手提议修改**.
+`Ctrl+Shift+L` 展开或收起右栏。「跟随阅读」默认引用阅读器核实的原文修订和解析视图。切换文档时要保留资料范围可选「固定」，之后用「改为跟随阅读」恢复。最多手选 20 份资料。目录和全库请求每轮最多固定 200 份已建索引、可读的资料，超限时缩小范围。
 
-## Organize originals
+**查原文与回答问题。** 本地查找和打开明确指定的 PDF 页不需要回答模型。生成回答需本人授权并配置对应服务。Fast 默认只做原问向量检索、过滤与去重，Enhanced 另外使用问题规划、混合召回、重排和选证。可预览引用或点击打开固定来源。「最近对话」在当前标签页记录最近 8 个对话编号，退出登录后清除。刷新可恢复记录，不会自动重发问题。更多细节见[取证和授权](../backend/README.md#工作台右栏取证)。
 
-After syncing, choose “授权并进入工作台” and type “按主题整理收件箱”. The assistant can compare titles, short excerpts and the current folder layout, create a category under `sources`, and move supported items without a second prompt. Ambiguous items stay put. For a preview, use “智能分类收件箱”, then “执行刚才可直接归位的”. A manual correction has its own confirmation and a link back to the batch. For a local-only preview, click “预览整理” on a folder row. “按规则整理收件箱” explicitly uses local filename rules.
+**生成笔记。** 只选一份当前已解析的 PDF，发送「生成笔记」。查看预览，在底栏选择允许的笔记目录内尚未占用的 Markdown 路径，再确认提交。任务可能使用外部文本服务和页图服务，须满足相应配置与授权。已受理的任务在退出后仍可继续运行。
 
-The tab remembers the plan ID. Reloading queries receipts without submitting another move. A partially completed batch displays each outcome. Review pending operations before starting a new plan. Use “其他预览选项” to preview a named client's access to a particular source revision and its linked note versions. A separate action confirms the grant. Rejecting the remaining proposal leaves completed items intact. See the [backend contract](../backend/README.md#原件整理).
+**查看结果。** 在对话里选「查看生成任务」，或从底栏「任务记录 → 查看任务详情」检查各阶段耗时、总用时和草稿。刷新只查询原任务。草稿可以阅读，只有显示「笔记已保存」才有正式版本。想再生成一篇时发送「再生成一份笔记」并选择新路径。
 
-## Session boundaries
+**修改小节。** 正式保存后，在同一对话发送「第二节改短」。助手按正文二级标题计数，跳过「快速导航」「原文处理说明」。先看证据和修改提案，再确认或拒绝。确认后可以说「继续精简这一节」。展开「本轮执行记录」检查程序定位与模型选择。若目标不明确，打开目标笔记，选择「更多 → 让资料助手提议修改」。
 
-The server session expires after eight hours or on process restart. Browser
-credentials are not persisted by the frontend. Only explicitly listed
-routes accept the session cookie. Existing Bearer and MCP routes retain
-their rules. The workbench uses a single local backend process. Keep the
-development proxy on loopback.
+## 整理原件
+
+请先在独立的样例目录验证。Windows 后端支持同卷移动，原件必须已同步。分类需要已配置的模型服务与本人授权。资料助手可把文件名、目录名、标题和必要摘录提供给模型。
+
+| 想做什么 | 操作与影响 |
+| --- | --- |
+| 只看本地建议 | 点击文件夹行的「预览整理」，检查本地前缀规则结果 |
+| 只看模型建议 | 在已授权的对话中发送「智能分类收件箱」。核对后可说「执行刚才可直接归位的」 |
+| 让助手直接整理 | 「按主题整理收件箱」可在 `sources` 下创建目录并移动通过校验的原件，无需逐项二次确认。依据不足的资料保持原位 |
+| 按本地规则执行 | 「按规则整理收件箱」按文件名前缀归位，与模型分类分开 |
+| 继续上一批 | 当前计划还有待分类资料时，选择「继续预览剩余」并核对下一批结果。手动改选另行确认 |
+
+工作台记录计划号。刷新只查询计划和操作回执，不会再次移动文件。中断时先查看逐项状态，再决定是否继续。取消剩余项会保留已完成的操作。移动不会扩大权限。需要共享时在「其他预览选项」中检查指定客户端、原文修订和关联笔记版本，再单独确认。详见[原件整理接口](../backend/README.md#原件整理)。
