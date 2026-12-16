@@ -31,6 +31,7 @@ class Assign(Body):
     request_id: UUID
     file_id: UUID
     destination: str = Field(max_length=4096)
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class Execute(Body):
@@ -164,18 +165,21 @@ def _assigned(service, plan_id, body):
         proposed = item.get("to_path") == body.destination + "/" + item["from_path"].split("/")[-1]
         if dynamic and not proposed and body.destination not in plan.get("destinations", []):
             _fail("ASSIGN", "请从本次目录清单或该项建议中选择。")
-        candidate = check_destination(service, item, body.destination, dynamic=dynamic,
+        candidate = check_destination(service, item, body.destination, dynamic=dynamic, filename=body.filename,
                                       create_folder=bool(proposed and item.get("create_folder")))
         if candidate["status"] != "ready":
             _fail("ASSIGN", candidate["reason"])
-        candidate.update(rule_id=None, reason="本人指定目标，核对后可执行。", code="assigned")
+        reason = "本人指定新文件名，请核对原名和目标路径后执行。" if candidate.get("requested_name") else "本人指定目标，核对后可执行。"
+        candidate.update(rule_id=None, reason=reason, code="assigned")
         _impact(service, candidate, item.get("share_client_id"))
         child = dict(items=[candidate], manual=True, prefix=plan["prefix"], rule_digest=plan["rule_digest"])
-        if dynamic and not item.get("share_client_id"):
+        if plan.get("skill_version"):
+            child["skill_version"] = plan["skill_version"]
+        if not item.get("share_client_id"):
             child["parent_plan_id"] = plan_id
         return child
 
-    result = reserve_plan(service, str(body.request_id), ["assign", plan_id, body.model_dump(mode="json")], build)
+    result = reserve_plan(service, str(body.request_id), ["assign", plan_id, body.model_dump(mode="json", exclude_none=True)], build)
     # A manual destination is a new single-file proposal. An older sharing
     # confirmation must not remain usable in another tab.
     if result["items"][0].get("share_client_id"):
@@ -196,7 +200,18 @@ def _execute(service, plan, file_ids, confirm_share=False):
         receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in items))
         if any(_key(plan, i) not in receipts for i in items):
             _fail("NOT_READY", "原批次未完成复核，请确认归属后再执行。")
-    if plan["rule_digest"] != current_rule_digest(service):
+    try:
+        current = current_rule_digest(service)
+    except KnowledgeError as exc:
+        if exc.code != "ORGANIZATION_RULE_INVALID":
+            raise
+        receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in items))
+        if not receipts:
+            raise
+        # Return accepted receipts unchanged. A damaged configuration must
+        # neither start a new write nor burn a PREPARED operation on retry.
+        return _public(service, plan)
+    if plan["rule_digest"] != current:
         # Already accepted intents must still reach recovery. No fresh moves
         # may start with stale rules, even in a partially accepted batch.
         receipts = moves.get_operations(service, OWNER, (_key(plan, i) for i in items))

@@ -44,6 +44,7 @@ export type Plan = {
   plan_id:string
   prefix:string
   rule_digest:string
+  skill_version?:number
   items:PlanItem[]
   manual?:boolean
   autonomous?:boolean
@@ -126,7 +127,7 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
         if (retainBatch && plan && e.status!==401 && e.status!==403) {
           // A refused continuation or navigation must not erase the source batch.
           trackOrganization(plan.plan_id)
-        } else if (e.status===409 && e.code==='ORGANIZATION_ASSIGN' && plan?.autonomous && folder===plan.prefix) {
+        } else if (e.status===409 && e.code==='ORGANIZATION_ASSIGN' && plan && !plan.rejected && folder===plan.prefix) {
           // A refused correction never created a child. Preserve the original batch on reload.
           setError(e.message+' 当前仍为原计划，请重新选择目标。')
           trackOrganization(plan.plan_id)
@@ -219,11 +220,11 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
       },signal)
     }))
   }
-  function assign(file_id:string,destination:string) {
+  function assign(file_id:string,destination:string,filename?:string) {
     if (!plan || plan.rejected || hold) return
     const id=crypto.randomUUID()
     return run(id,prefix,'正在核对指定目录…',async signal=>({
-      action:'assign',message:'',plan:await post<Plan>(endpoint(plan.plan_id)+'/assign',{request_id:id,file_id,destination},signal)
+      action:'assign',message:'',plan:await post<Plan>(endpoint(plan.plan_id)+'/assign',{request_id:id,file_id,destination,filename},signal)
     }))
   }
   function reject() {

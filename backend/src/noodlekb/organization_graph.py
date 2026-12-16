@@ -14,7 +14,7 @@ from .errors import KnowledgeError
 from .file_lifecycle import _path_info, file_identity
 from .models import SourceFile
 from .organization_operations import valid_category, category_identity
-from .organization_plan import check_destination, current_rule_digest, require_organizer
+from .organization_plan import check_destination, current_rule_digest, organization_policy, require_organizer
 from .service import check_unlinked_path
 
 # Numbers are local to this plan. Only the service can resolve them into paths.
@@ -201,6 +201,12 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
         return result
     if allow_cloud is not True or not service.allow_generation_cloud:
         raise KnowledgeError("ORGANIZATION_CLOUD_DISABLED", "按内容分类需要本人启用模型服务。", 403)
+    if plan.get("skill_version"):
+        _, skill, digest = organization_policy(service)
+        if digest != plan["rule_digest"] or not skill:
+            raise KnowledgeError("ORGANIZATION_RULE_CHANGED", "整理规则已变化，请重新预览。", 409)
+        if skill.classification_goal:
+            goal = (skill.classification_goal + "\n" + goal).strip()
     if model is None:
         if service.answer_client is None:
             raise KnowledgeError("ORGANIZATION_MODEL_UNAVAILABLE", "尚未配置资料分类模型。", 503)
@@ -291,6 +297,8 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
         item = state["item"]
         folders = {k: label for k, label in available.items() if k != state.get("feedback")}
         data = {"folders": folders, "title": state["title"], "excerpt": state.get("excerpt", "")}
+        if plan.get("skill_version") and goal:
+            data["goal"] = goal
         if autonomous:
             data.update(goal=goal or "按内容归类，优先复用目录，必要时建立可复用的主题分类。",
                         filename=Path(item["from_path"]).name[:160], filename_only=not item["view_id"],

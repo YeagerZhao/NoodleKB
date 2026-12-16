@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "rules": [
+    {"id": "lecture", "name_prefix": "讲义-", "destination": "sources/courses"},
+    {"id": "paper", "name_prefix": "论文-", "extensions": [".pdf"], "destination": "sources/papers"}
+  ],
+  "classification_goal": "按学科和学习主题整理，优先沿用已有目录。"
+}

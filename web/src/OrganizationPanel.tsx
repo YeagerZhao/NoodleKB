@@ -15,6 +15,7 @@ function Row({item,index,state,plan,disabled}:{
   const target=directory(item)
   const suggested=item.status==='suggested'
   const [destination,setDestination]=useState(suggested ? target : '')
+  const [filename,setFilename]=useState('')
   const {rejected}=plan
   const op=item.operation
   const status=op ? states[op.state] : rejected ? '已取消' : item.code==='not_prepared'?'待准备':
@@ -22,15 +23,18 @@ function Row({item,index,state,plan,disabled}:{
     item.child_plan_id?'单独处理':labels[item.status]
   const canAssign=!op && !disabled && !plan.manual && item.status!=='keep'
   const choices=plan.destinations ?? Object.keys(folders)
-  const options=suggested && target && !choices.includes(target) ? [target,...choices] : choices
+  const options=target && !choices.includes(target) ? [target,...choices] : choices
   const changeTarget=canAssign && options.length>0 && <div className="organize-assign">
     <select value={destination} aria-label={'指定目标目录 '+item.from_path} onChange={e=>setDestination(e.target.value)}>
       <option value="">指定目标目录</option>
-      {options.map(path=><option key={path} value={path} disabled={item.status==='ready' && path===target}>
+      {options.map(path=><option key={path} value={path}>
         {folders[path] && folders[path]+' · '}{path}</option>)}
     </select>
-    <button type="button" disabled={!destination} onClick={()=>void state.assign(item.file_id,destination)}>
-      {suggested && destination===target?'采纳建议':'预览目标'}
+    <input aria-label={'指定新文件名 '+item.from_path} value={filename} maxLength={255}
+      placeholder="可选新文件名（含原扩展名）" onChange={e=>setFilename(e.currentTarget.value)}/>
+    <button type="button" disabled={!destination || (!filename && item.status==='ready' && destination===target)}
+      onClick={()=>void state.assign(item.file_id,destination,filename || undefined)}>
+      {filename?'预览改名':suggested && destination===target?'采纳建议':'预览目标'}
     </button>
   </div>
   return <li>
@@ -84,11 +88,12 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
     plan.autonomous?'Agent 整理预览':'整理预览'
   return <>
     <h3 role="status">{title} · {items.length} 份原件</h3>
+    {plan.skill_version && <p>本机整理规则 v{plan.skill_version}</p>}
     {!items.length ? <p>这里没有已登记的原件。请检查目录或从首页同步资料。</p> :
       completed ? <p>已归位 {done} 份，未完成 {items.length-done} 份。</p> :
       !plan.rejected && <p>可归位 {ready.length} 份，尚未移动文件。</p>}
     {!plan.rejected && !pending.length && toCreate>0 &&
-      <p>执行时将按需新建 {toCreate} 个目录，保留文件原名。</p>}
+      <p>执行时将按需新建 {toCreate} 个目录。</p>}
     {!plan.rejected && toPrepare>0 &&
       <p>有 {toPrepare} 份资料待准备。请在资料列表点“准备”，完成后再预览。</p>}
     {trace?.stop && <p role="status" className="organize-share">本批分类暂停 · {trace.stop}</p>}

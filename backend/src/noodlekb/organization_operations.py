@@ -55,7 +55,7 @@ def valid_category(folder: str) -> bool:
                     for p in parts[1:]))
 
 
-def _validate_names(from_path, to_path):
+def _validate_names(from_path, to_path, requested_name=None):
     for raw in (from_path, to_path):
         if (not isinstance(raw, str) or not raw or len(raw) > 4096 or "\\" in raw
                 or PureWindowsPath(raw).anchor):
@@ -66,7 +66,13 @@ def _validate_names(from_path, to_path):
         if not all(_safe_part(part) for part in parts):
             _unsafe()
     source, target = Path(from_path), Path(to_path)
-    if (not valid_category(target.parent.as_posix()) or source.name != target.name
+    if requested_name is not None and (
+        not isinstance(requested_name, str) or requested_name != target.name or len(requested_name) > 255
+        or requested_name != requested_name.strip() or requested_name.startswith(".")
+        or requested_name.casefold() == "skill.md" or source.suffix.lower() != target.suffix.lower()
+    ):
+        _unsafe()
+    if (not valid_category(target.parent.as_posix()) or (requested_name or source.name) != target.name
             or source.suffix.lower() not in {".md", ".pdf"} or from_path.casefold() == to_path.casefold()):
         _unsafe()
 
@@ -152,7 +158,7 @@ def _pending(session, exclude=None):
 
 def _check(service, session, item, *, basic=False, operation_id=None, arrived=False):
     old, new = item["from_path"], item["to_path"]
-    _validate_names(old, new)
+    _validate_names(old, new, item.get("requested_name"))
     file = session.get(SourceFile, item["file_id"])
     if (not file or not file.fs_identity or file.withdrawn_at or file.observation_error
             or file.relative_path != old or file.path_key != path_key(old)
@@ -198,12 +204,12 @@ def _check(service, session, item, *, basic=False, operation_id=None, arrived=Fa
 
 
 def check_move(service, file_id, revision_id, from_path, to_path, *, basic=False,
-               create_folder=False, target_identity=None):
+               create_folder=False, target_identity=None, requested_name=None):
     """Read-only preflight. Only execute_move may authorize a write."""
     service._require_running()
     with Session(service.engine) as session:
         file, _ = _check(service, session, dict(file_id=file_id, revision_id=revision_id,
-                                                from_path=from_path, to_path=to_path,
+                                                from_path=from_path, to_path=to_path, requested_name=requested_name,
                                                 create_folder=create_folder, target_identity=target_identity), basic=basic)
         return file.fs_identity
 
@@ -429,7 +435,8 @@ def execute_move(service, actor, item, *, idempotency_key, confirm_share=False):
     """Apply a server-side plan item, or reconcile its own durable intent on retry."""
     _owner_key(service, actor, idempotency_key)
     keys = ("file_id", "revision_id", "view_id", "from_path", "to_path", "rule_digest",
-            "fs_identity", "share_client_id", "impact_digest", "affected_notes", "create_folder", "target_identity")
+            "fs_identity", "share_client_id", "impact_digest", "affected_notes", "create_folder", "target_identity",
+            "requested_name")
     item = {key: item[key] for key in keys if key in item}
     if not all(item.get(k) for k in ("file_id", "revision_id", "from_path", "to_path", "rule_digest")):
         raise KnowledgeError("INVALID_INPUT", "请使用完整的归档计划。", 422)

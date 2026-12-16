@@ -49,9 +49,40 @@ DEFAULT_RULES = (
 )
 
 
-def _rules(service, rules=None):
+class OrganizationSkill(BaseModel):
+    """One trusted declaration outside the source tree. No executable hooks."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    version: int = Field(ge=1, strict=True)
+    rules: tuple[Rule, ...] = Field(max_length=64)
+    classification_goal: str = Field(default="", max_length=512)
+
+
+def _read_skill(service):
+    relative = Path("skills/organization.json")
+    path = service.data_root / relative
+    try:
+        check_unlinked_path(service.data_root, relative)
+        try:
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not path.is_file() or info.st_nlink != 1 or info.st_size > 65536:
+            raise ValueError
+        with path.open("rb") as stream:
+            body = stream.read(65537)
+        if len(body) > 65536:
+            raise ValueError
+        return OrganizationSkill.model_validate_json(body)
+    except (KnowledgeError, OSError, ValueError):
+        raise KnowledgeError("ORGANIZATION_RULE_INVALID", "请核对受信目录下的 skills/organization.json。", 422) from None
+
+
+def organization_policy(service, rules=None):
     if rules is None:
-        rules = getattr(service, "organization_rules", DEFAULT_RULES)
+        rules = getattr(service, "organization_rules", None)
+    skill = _read_skill(service) if rules is None else None
+    if rules is None:
+        rules = skill.rules if skill else DEFAULT_RULES
     try:
         result = tuple(sorted((Rule.model_validate(r) for r in rules), key=lambda r: r.id))
         if len({r.id for r in result}) != len(result) or any(
@@ -60,16 +91,18 @@ def _rules(service, rules=None):
             raise ValueError
     except (TypeError, ValueError):
         raise KnowledgeError("ORGANIZATION_RULE_INVALID", "整理规则无效，请核对规则编号和允许目录。", 422) from None
-    return result
+    return result, skill, _digest(result, skill)
 
 
-def _digest(rules):
+def _digest(rules, skill=None):
     data = [r.model_dump() for r in rules]
+    if skill:
+        data = dict(version=skill.version, classification_goal=skill.classification_goal, rules=data)
     return sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def current_rule_digest(service):
-    return _digest(_rules(service))
+    return organization_policy(service)[2]
 
 
 def require_organizer(actor):
@@ -128,13 +161,15 @@ def _decision(item, status, code, reason, target=None):
     return {**item, "status": status, "code": code, "reason": reason, "to_path": target}
 
 
-def check_destination(service, item, folder, *, suggested=False, dynamic=False, create_folder=False):
-    """A directory ID is resolved server-side. The source basename never changes."""
+def check_destination(service, item, folder, *, suggested=False, dynamic=False, create_folder=False, filename=None):
+    """Only a manual assignment can explicitly request a different basename."""
     source = item["from_path"]
     item = {k: v for k, v in item.items() if k not in {"create_folder", "target_identity"}}
     if not (valid_category(folder) if dynamic else folder in TARGET_FOLDERS):
         return _decision(item, "keep", "invalid_target", "目标不在允许目录中。")
-    target = folder + "/" + Path(source).name
+    if filename is not None and filename != Path(source).name:
+        item["requested_name"] = filename
+    target = folder + "/" + (filename or Path(source).name)
     if path_key(source) == path_key(target):
         return _decision(item, "keep", "already_placed", "已在目标目录。")
     try:
@@ -142,7 +177,8 @@ def check_destination(service, item, folder, *, suggested=False, dynamic=False, 
             item["target_identity"] = category_identity(service, folder, create_folder=create_folder)
             item["create_folder"] = create_folder
         identity = check_move(service, item["file_id"], item["revision_id"], source, target, basic=True,
-                              create_folder=create_folder, target_identity=item.get("target_identity"))
+                              create_folder=create_folder, target_identity=item.get("target_identity"),
+                              requested_name=item.get("requested_name"))
         if identity != item["fs_identity"]:
             return _decision(item, "keep", "source_changed", "原件身份已变化，请重新同步。")
     except KnowledgeError as error:
@@ -215,13 +251,16 @@ def _snapshot(service, rows):
 def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None, autonomous=False):
     require_organizer(actor)
     prefix = _prefix(service, prefix)
-    rules = _rules(service, rules)
+    rules, skill, digest = organization_policy(service, rules)
+    metadata = {"rule_digest": digest}
+    if skill:
+        metadata["skill_version"] = skill.version
     rows = _candidates(service, actor, prefix, file_ids)
     snapshot = _snapshot(service, rows)
     managed = managed_note_inventory(service)
     items = [_classify(service, row, None if autonomous else rules, managed) for row in snapshot]
     if autonomous:
-        return {"prefix": prefix, "rule_digest": _digest(rules), "items": items, "autonomous": True}
+        return {"prefix": prefix, **metadata, "items": items, "autonomous": True}
     by_target = {}
     for item in items:
         if item["status"] == "ready":
@@ -230,4 +269,4 @@ def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None, 
         if len(group) > 1:
             for item in group:
                 item.update(status="conflict", code="duplicate_target", reason="多份原件目标同名，请先解决冲突。")
-    return {"prefix": prefix, "rule_digest": _digest(rules), "items": items}
+    return {"prefix": prefix, **metadata, "items": items}
