@@ -202,6 +202,27 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
             text=(root/target).read_text(encoding="utf-8")
             assert ".noodle-assets/" in text and "data:image/" not in text
             assert (root/target).exists()
+            # The generating host's private receipt is not a read grant.
+            # A fresh search-only client sees exactly the committed revision.
+            observer = create_client(c, "fresh-search-client")
+            reader = create_client(c, "fixed-reader")
+            def find_note():
+                response = rpc(c, observer, "tools/call", {"name": "NoodleKB_Search",
+                               "arguments": {"query": "Setting", "target": "notes"}})
+                return contents(response.json()["result"])["results"]
+            assert find_note() == []
+            assert candidate(c, observer, "Prepare", args)["isError"]
+            grant(c, "fresh-search-client", source)
+            [hit] = find_note()
+            ref = contents(candidate(c, h, "Prepare", args))["saved_ref"]
+            assert (hit["note_id"], hit["note_revision_id"]) == (ref["note_id"], ref["revision_id"])
+            assert all(hit["source"][key] == source[key] for key in ("file_id", "revision_id", "view_id"))
+            fixed_url = f'/v1/notes/{hit["note_id"]}?revision_id={hit["note_revision_id"]}'
+            assert c.get(fixed_url, headers=reader).status_code == 404
+            grant(c, "fixed-reader", source)
+            assert c.get(fixed_url, headers=reader).json()["markdown"] == text
+            grant(c, "fresh-search-client", source, allowed=False)
+            assert find_note() == []
         grant(c,"host-h2",source,allowed=False)
         assert candidate(c,h,"Claim",{"job_id":job,"claim_key":"later"})["isError"]
         if publish_granted:
