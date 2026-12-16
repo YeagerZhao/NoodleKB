@@ -1,0 +1,50 @@
+.personal-notes {
+  width:min(65rem,96vw); height:min(46rem,92dvh); max-width:98vw; max-height:96dvh;
+  border:1px solid var(--line); border-radius:var(--radius-pane); padding:0;
+  color:var(--ink); background:var(--paper); box-shadow:var(--shadow-pane); font-size:14px;
+}
+.personal-notes[open] { display:grid; grid-template-rows:auto minmax(0,1fr) }
+.personal-notes::backdrop { background:#101e3655 }
+.personal-top,.personal-actions,.personal-index form { display:flex; align-items:center; gap:.55rem }
+.personal-top { padding:.65rem 1rem; border-bottom:1px solid var(--line) }
+.personal-top button { border-color:transparent; margin-left:auto }
+.personal-top h2 { margin:0; font-size:1.05rem }
+.personal-notes small,.personal-notes [role=status] { color:var(--quiet); font-size:.8rem }
+.personal-notes [role=alert] { color:var(--error); overflow-wrap:anywhere }
+.personal-body { display:grid; grid-template-columns:minmax(14rem,27%) minmax(0,1fr); min-height:0 }
+.personal-index,.personal-editor { display:flex; flex-direction:column; min-height:0; gap:.8rem; padding:1rem; overflow:auto }
+.personal-index { background:var(--canvas); border-right:1px solid var(--line); color:var(--quiet) }
+.personal-actions { justify-content:space-between }
+.personal-index form input,.personal-actions [role=status] { flex:1 }
+.personal-list { flex:1; min-height:3rem; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+.personal-list button {
+  display:flex; width:100%; justify-content:space-between; align-items:baseline; gap:.4rem; text-align:left;
+  background:transparent; border:1px solid transparent; color:var(--ink); padding:.7rem .45rem;
+}
+.personal-list button:focus-visible { outline-offset:-2px }
+.personal-list button[aria-current=true] { background:var(--accent-soft); color:var(--accent-strong); font-weight:650 }
+.personal-list button span,.personal-path { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.personal-editor { padding:clamp(.85rem,2.6vw,2rem) }
+.personal-editor input.personal-title {
+  flex:1; font:700 1.42rem/1.5 var(--headline); border:0; border-radius:0; padding:.25rem;
+}
+.personal-editor textarea,.personal-preview {
+  flex:1; min-height:6rem; overflow:auto; line-height:1.85; font-size:1rem; overflow-wrap:anywhere;
+  padding:.8rem .25rem; border:0; border-block:1px solid var(--line); border-radius:0; resize:none;
+}
+.personal-preview .chat-markdown { font-size:inherit; line-height:inherit }
+.personal-preview .chat-markdown h1 { font-size:1.26em }
+.personal-preview .chat-markdown h2 { font-size:1.1em }
+.personal-preview :is(table,pre) { display:block; max-width:100%; overflow:auto }
+@media (max-width:660px) {
+  .personal-notes { width:98vw; height:96dvh }
+  .personal-top,.personal-editor,.personal-index { padding:.55rem .65rem; gap:.48rem }
+  .personal-body { grid-template-columns:100%; grid-template-rows:minmax(7rem,29%) minmax(0,1fr) }
+  .personal-index { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr) auto; border:0; border-bottom:1px solid var(--line) }
+  .personal-index > :last-child { grid-column:1/-1 }
+  .personal-index strong { display:none }
+  .personal-list { grid-column:1/-1; min-height:2.5rem }
+  .personal-editor .personal-actions { flex-wrap:wrap }
+  .personal-editor input.personal-title { font-size:1.17rem }
+  .personal-editor textarea,.personal-preview { min-height:4rem }
+}

@@ -7,7 +7,7 @@ import { jumpWithin, readingIndex, readRef } from './readerModel'
 import type { Link } from './readerModel'
 
 type Heading = { id: string; title: string; depth: number; line?: number; refs: Link[] }
-export type ArticleReference = Link & {lineEnd?: number}
+export type ArticleReference = Link
 export type ArticleJump = {id?: string; line?: number; serial: number}
 type Props = ReadingPlace & {
   finding?: boolean; closeFind?():void
@@ -150,10 +150,7 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
     <div className="markdown-scroll" aria-label={label} tabIndex={0} ref={body} onClick={event => {
       const element = (event.target as Element).closest<HTMLElement>('button[data-source]')
       const ref = element?.dataset.source && readRef(element.dataset.source)
-      if (ref) {
-        const lineEnd = ref.kind === 'line' ? Number(element?.dataset.source?.match(/&line_end=(\d+)$/)?.[1]) : undefined
-        onReference?.({...ref, lineEnd: lineEnd || undefined})
-      }
+      if (ref) onReference?.(ref)
     }}><article className="markdown" dangerouslySetInnerHTML={payload} /></div>
     </div>
   </div>

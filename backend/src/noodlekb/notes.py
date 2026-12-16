@@ -1,4 +1,4 @@
-"""Owner note saves and source-grant-protected immutable history reads."""
+"""Owner note saves, private records and source-grant-protected history reads."""
 
 from uuid import uuid4
 
@@ -47,6 +47,11 @@ def require_unmanaged_note_path(service, key, identity=None, *, inventory=None):
 
 
 def _require_note_read(session, actor, note, revision):
+    binding = (note.source_file_id, revision.source_revision_id, revision.source_view_id, revision.source_scope)
+    if any(field is None for field in binding):
+        if actor.is_owner and all(field is None for field in binding):
+            return
+        raise KnowledgeError("NOTE_NOT_FOUND", "找不到可读取的笔记或修订。", 404)
     try:
         require_read(session, actor, note.source_file_id, revision.source_revision_id, revision.source_view_id)
     except KnowledgeError as error:
@@ -84,6 +89,16 @@ class NoteService:
                                title=title, markdown=markdown, source_file_id=source_file_id,
                                source_revision_id=source_revision_id, source_view_id=source_view_id,
                                source_scope=source_scope, actor=actor, before_edit=before_edit)
+
+    def save_standalone(self, *, idempotency_key, relative_path, title, markdown, note_id=None,
+                        base_revision_id=None, actor=OWNER):
+        """A private record shares the same write lock, receipts and history as a source-bound note."""
+        require_owner(actor)
+        if (note_id is None) != (base_revision_id is None):
+            raise KnowledgeError("INVALID_NOTE_INPUT", "编辑独立笔记必须同时指定笔记和基础版本。", 422)
+        return self._save_note(note_id, base_revision_id, idempotency_key=idempotency_key, relative_path=relative_path,
+                               title=title, markdown=markdown, standalone=True, source_file_id=None,
+                               source_revision_id=None, source_view_id=None, source_scope=None, actor=actor)
 
     def create_generated_note(self, *, idempotency_key, relative_path, title, markdown, source_file_id,
                               source_revision_id, source_view_id, source_scope, generation_job_id,
@@ -187,7 +202,7 @@ class NoteService:
                 if observed is None or observed["identity"] != revision.file_identity or not same_content(observed, revision):
                     raise KnowledgeError("NOTE_EXTERNAL_CHANGE", "笔记文件存在外部修改，请读取指定历史修订。", 409)
             content = self.service._snapshot_bytes(revision).decode("utf-8")
-            source = session.get(SourceFile, note.source_file_id)
+            source = session.get(SourceFile, note.source_file_id) if note.source_file_id is not None else None
             source_stale = bool(source and source.observed_revision_id
                                 and source.observed_revision_id != revision.source_revision_id)
             result = {"note_id": note.note_id, "relative_path": note.relative_path, "revision_id": revision.revision_id,
@@ -197,6 +212,8 @@ class NoteService:
                       "source_view_id": revision.source_view_id, "source_scope": revision.source_scope,
                       "content_sha256": revision.content_sha256, "body_origin": revision.body_origin,
                       "assembly_manifest": revision.assembly_manifest}
+            if note.source_file_id is None:
+                result["note_kind"] = "STANDALONE"
             _require_note_read(session, actor, note, revision)
             return result
 

@@ -18,7 +18,7 @@ class Note(Base):
     note_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     relative_path: Mapped[str] = mapped_column(Text)
     path_key: Mapped[str] = mapped_column(Text, unique=True)
-    source_file_id: Mapped[str] = mapped_column(String(36), ForeignKey("files.file_id"), index=True)
+    source_file_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("files.file_id"), index=True)
     current_revision_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("note_revisions.revision_id", name="fk_notes_current_revision", use_alter=True),
     )
@@ -31,6 +31,10 @@ class NoteRevision(Base):
     __table_args__ = (
         UniqueConstraint("note_id", "version", name="uq_note_revisions_version"),
         CheckConstraint("version > 0 AND byte_size >= 0", name="ck_note_revision_counts"),
+        CheckConstraint("(source_revision_id IS NOT NULL AND source_view_id IS NOT NULL AND source_scope IS NOT NULL) OR "
+                        "(source_revision_id IS NULL AND source_view_id IS NULL AND source_scope IS NULL AND "
+                        "body_origin IS NOT NULL AND body_origin IN ('USER_AUTHORED','USER_EDITED'))",
+                        name="ck_note_revision_binding"),
         CheckConstraint("body_origin IS NULL OR body_origin IN ('USER_AUTHORED','USER_EDITED','INTERNAL_GENERATED')",
                         name="ck_note_revision_body_origin"),
         CheckConstraint("(body_origin IS NOT DISTINCT FROM 'INTERNAL_GENERATED' AND assembly_manifest IS NOT NULL) OR "
@@ -42,9 +46,9 @@ class NoteRevision(Base):
     note_id: Mapped[str] = mapped_column(String(36), ForeignKey("notes.note_id"), index=True)
     version: Mapped[int] = mapped_column(Integer)
     title: Mapped[str] = mapped_column(Text)
-    source_revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"))
-    source_view_id: Mapped[str] = mapped_column(String(36), ForeignKey("parsed_views.view_id"))
-    source_scope: Mapped[dict] = mapped_column(JSONB)
+    source_revision_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("file_revisions.revision_id"))
+    source_view_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("parsed_views.view_id"))
+    source_scope: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     snapshot_ref: Mapped[str] = mapped_column(Text)
     content_sha256: Mapped[str] = mapped_column(String(64))
     byte_size: Mapped[int] = mapped_column(BigInteger)

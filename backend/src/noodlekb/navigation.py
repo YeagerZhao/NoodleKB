@@ -1,0 +1,257 @@
+"""Lightweight, local navigation from published shared Markdown only."""
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import PurePosixPath
+import re
+from typing import Annotated
+import unicodedata
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, exists, select
+import yaml
+
+from .access import Actor, OWNER
+from .errors import KnowledgeError
+from .generation_reading_export import FENCE
+from .models import ClientGrant, FileRevision, ParsedView, ReadClient, SourceFile
+from .navigation_store import edges, nodes
+from .note_models import ACTIVE_OPERATION_STATES, Note, NoteOperation, NoteRevision
+from .workbench_reading import HEADERS
+
+
+_HEADER = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
+_LINK = re.compile(r"(?<![!\\])\[\[([^\[\]\n]{1,4096})\]\]")
+
+
+def normalize_label(value):
+    return " ".join(unicodedata.normalize("NFKC", value).split())
+
+
+def parse_topics(markdown: str) -> tuple[str, ...]:
+    """Read only an explicit sequence of scalars. Never construct YAML objects."""
+    header = _HEADER.match(markdown[:16384])
+    if not header:
+        return ()
+    try:
+        root = yaml.compose(header[1], Loader=yaml.BaseLoader)
+    except (yaml.YAMLError, RecursionError):
+        return ()
+    if not isinstance(root, yaml.MappingNode):
+        return ()
+    fields = [value for key, value in root.value if key.value == "topics"]
+    if len(fields) != 1 or not isinstance(fields[0], yaml.SequenceNode):
+        return ()
+    unique = {}
+    for item in fields[0].value:
+        if isinstance(item, yaml.ScalarNode):
+            tag = normalize_label(item.value)
+            if 0 < len(tag) <= 128 and tag.isprintable():
+                unique.setdefault(tag.casefold(), tag)
+    return tuple(unique.values())
+
+
+def _links(markdown):
+    body = _HEADER.sub("", markdown, count=1)
+    fence = None
+    for line in body.splitlines():
+        marker = FENCE.match(line)
+        if marker:
+            run = marker[1]
+            if fence is None:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence) and not line[marker.end():].strip():
+                fence = None
+        elif fence is None and not line.startswith(("    ", "\t")):
+            for match in _LINK.finditer(re.sub(r"`+[^`]*`+", "", line)):
+                target = normalize_label(match[1].split("|", 1)[0].split("#", 1)[0]).casefold()
+                if target:
+                    yield target
+
+
+def _heads(session):
+    """Only source-bound published heads with a verified, unbroken binding."""
+    statement = select(Note, NoteRevision).join(
+        NoteRevision, and_(Note.current_revision_id == NoteRevision.revision_id,
+                           Note.note_id == NoteRevision.note_id),
+    ).join(SourceFile, SourceFile.file_id == Note.source_file_id).join(
+        FileRevision, and_(FileRevision.file_id == Note.source_file_id,
+                           FileRevision.revision_id == NoteRevision.source_revision_id),
+    ).join(ParsedView, and_(ParsedView.view_id == NoteRevision.source_view_id,
+                           ParsedView.revision_id == FileRevision.revision_id)).where(
+        SourceFile.visibility == "SHARED", SourceFile.withdrawn_at.is_(None),
+        SourceFile.observation_error.is_(None), ParsedView.status == "PARSED",
+        ~exists().where(NoteOperation.path_key == Note.path_key,
+                        NoteOperation.state.in_(ACTIVE_OPERATION_STATES)).correlate(Note),
+    ).order_by(Note.relative_path)
+    return {"note:" + note.note_id: (note, revision) for note, revision in session.execute(statement)}
+
+
+def _project(service, session, sources, heads, rebuild):
+    # Cache only immutable note extractions. Re-resolve links against today's
+    # shared targets when any head, path or membership changes.
+    previous = {key: data for key, data in session.execute(select(nodes.c.node_id, nodes.c.data))}
+    records = {"source:" + key: {"revision_id": file.observed_revision_id} for key, file in sources.items()}
+    names = defaultdict(set)
+    for key, (note, revision) in heads.items():
+        data = previous.get(key, {})
+        if rebuild or data.get("revision_id") != revision.revision_id:
+            text = service._snapshot_bytes(revision).decode("utf-8")
+            data = {"revision_id": revision.revision_id, "topics": list(parse_topics(text)),
+                    "links": sorted(set(_links(text)))}
+        records[key] = data | {"path": note.relative_path}
+        path = PurePosixPath(note.relative_path)
+        for alias in (revision.title, path.name, path.stem, str(path), str(path.with_suffix(""))):
+            names[normalize_label(alias).casefold()].add(key)
+    if not rebuild and records == {key: row for key, row in previous.items() if not key.startswith("topic:")}:
+        return
+
+    relations = []
+    for key, (note, revision) in heads.items():
+        relations.append(dict(origin=key, target="source:" + note.source_file_id, relation="source", data={
+            "note_revision_id": revision.revision_id, "source_revision_id": revision.source_revision_id,
+            "source_view_id": revision.source_view_id, "source_scope": revision.source_scope,
+        }))
+        for topic in records[key]["topics"]:
+            target = "topic:" + sha256(topic.casefold().encode()).hexdigest()
+            records[target] = {}
+            # Keep spelling on the visible edge, not the first note across clients.
+            relations.append(dict(origin=key, target=target, relation="topic", data={"label": topic}))
+        resolved = defaultdict(int)
+        for name in records[key]["links"]:
+            if len(names[name]) == 1:
+                target, = names[name]
+                resolved[target] += 1
+        for target, count in resolved.items():
+            relations.append(dict(origin=key, target=target, relation="link", data={"count": count}))
+
+    session.execute(nodes.delete())  # Cascades to edges in the same transaction.
+    if records:
+        session.execute(nodes.insert(), [dict(node_id=key, kind=key.split(":")[0], data=data)
+                                         for key, data in records.items()])
+    if relations:
+        session.execute(edges.insert(), relations)
+
+
+def _current_view(service, session, file):
+    if file.status not in ("PARSED", "READY"):
+        return None
+    try:
+        view = service._default_parsed_view(session, file.observed_revision_id, file.kind)
+    except KnowledgeError as error:
+        if error.code in ("PDF_NOT_READY", "VIEW_AMBIGUOUS"):
+            return None
+        raise
+    return view.view_id if view.status == "PARSED" else None
+
+
+def _evidence(file, revision_id, view_id):
+    return {"file_id": file.file_id, "revision_id": revision_id, "view_id": view_id,
+            "relative_path": file.relative_path, "kind": file.kind}
+
+
+def _visible(service, session, actor, sources, heads):
+    # Source nodes require access to today's view. A note can still be read
+    # with its own historical grant after the source changes.
+    grants = set()
+    if not actor.is_owner:
+        grants = set(session.execute(select(ClientGrant.file_id, ClientGrant.revision_id, ClientGrant.view_id)
+            .join(ReadClient).where(ReadClient.client_id == actor.client_id, ReadClient.enabled.is_(True))))
+    visible = {}
+    for file in sources.values():
+        view = _current_view(service, session, file)
+        if view and (actor.is_owner or (file.file_id, file.observed_revision_id, view) in grants):
+            visible["source:" + file.file_id] = dict(kind="source", title=file.relative_path,
+                evidence=_evidence(file, file.observed_revision_id, view))
+    for key, (note, revision) in heads.items():
+        file = sources[note.source_file_id]
+        if not actor.is_owner and (file.file_id, revision.source_revision_id, revision.source_view_id) not in grants:
+            continue
+        evidence = _evidence(file, revision.source_revision_id, revision.source_view_id)
+        evidence.update(note_id=note.note_id, note_revision_id=revision.revision_id, title=revision.title,
+                        source_stale=revision.source_revision_id != file.observed_revision_id)
+        visible[key] = dict(kind="note", title=revision.title, evidence=evidence, unresolved=0)
+
+    for key, links in session.execute(select(nodes.c.node_id, nodes.c.data["links"]).where(nodes.c.kind == "note")):
+        if key in visible:
+            visible[key]["unresolved"] = len(links)
+    output = []
+    for origin, target, relation, data in session.execute(select(edges).order_by(edges.c.origin, edges.c.target)):
+        if origin not in visible:
+            continue
+        if relation == "topic":
+            topic = visible.setdefault(target, dict(kind="topic", title=data["label"], count=0))
+            topic["count"] += 1
+        if target not in visible:
+            continue
+        if relation == "link":
+            visible[origin]["unresolved"] -= data["count"]
+        edge = dict(origin=origin, target=target, relation=relation)
+        if relation == "source":
+            edge.update(data)
+        output.append(edge)
+    return {"nodes": [dict(id=key, **value) for key, value in visible.items()], "edges": output}
+
+
+class Visibility(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    file_id: str = Field(min_length=1, max_length=36)
+    revision_id: str = Field(min_length=1, max_length=36)
+    shared: bool
+
+
+def install_navigation(app, require_actor, require_owner):
+    routes = APIRouter(prefix="/v1/workbench/navigation")
+
+    def graph(actor, *, manage=False, rebuild=False, change=None):
+        if manage and not actor.is_owner:
+            raise KnowledgeError("OWNER_REQUIRED", "管理导航范围需要本人凭证。", 403)
+        service = app.state.service
+        with service.job_transaction() as session:
+            if change:
+                file = session.get(SourceFile, change.file_id)
+                if not file or file.withdrawn_at or file.observed_revision_id != change.revision_id:
+                    raise KnowledgeError("NAVIGATION_CHANGED", "资料已变化，请刷新导航。", 409)
+                if change.shared:
+                    if file.observation_error or not _current_view(service, session, file):
+                        raise KnowledgeError("NAVIGATION_NOT_READY", "请先同步并解析原件。", 409)
+                    app.state.access._confirm_source(session, file)
+                file.visibility = "SHARED" if change.shared else "PRIVATE"
+                session.flush()
+            sources = {file.file_id: file for file in session.scalars(select(SourceFile).where(
+                SourceFile.visibility == "SHARED", SourceFile.withdrawn_at.is_(None),
+                SourceFile.observation_error.is_(None),
+            ).order_by(SourceFile.relative_path))}
+            heads = _heads(session)
+            _project(service, session, sources, heads, rebuild)
+            result = _visible(service, session, actor, sources, heads)
+            if manage:
+                titles = defaultdict(list)
+                for file_id, title in session.execute(select(Note.source_file_id, NoteRevision.title)
+                        .join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id)
+                        .where(Note.source_file_id.is_not(None)).order_by(Note.relative_path)):
+                    titles[file_id].append(title)
+                result["choices"] = [
+                    dict(file_id=file.file_id, revision_id=file.observed_revision_id,
+                         path=file.relative_path, shared=file.visibility == "SHARED", notes=titles[file.file_id])
+                    for file in session.scalars(select(SourceFile).where(
+                        SourceFile.withdrawn_at.is_(None), SourceFile.observed_revision_id.is_not(None),
+                    ).order_by(SourceFile.relative_path))
+                    if file.visibility == "SHARED" or (not file.observation_error and file.status in ("PARSED", "READY"))
+                ]
+        return JSONResponse(result, headers=HEADERS)
+
+    @routes.get("")
+    def read(actor: Annotated[Actor, Depends(require_actor)], manage: bool = False):
+        return graph(actor, manage=manage)
+
+    @routes.post("/rebuild", dependencies=[Depends(require_owner)])
+    def rebuild():
+        return graph(OWNER, rebuild=True)
+
+    @routes.post("/visibility", dependencies=[Depends(require_owner)])
+    def visibility(change: Visibility):
+        return graph(OWNER, manage=True, change=change)
+
+    app.include_router(routes)

@@ -6,6 +6,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from noodlekb.models import Base
+from noodlekb import navigation_store as _navigation_store  # noqa: F401
 from noodlekb import workbench_chat_store as _workbench_chat_store  # noqa: F401
 
 target_metadata = Base.metadata

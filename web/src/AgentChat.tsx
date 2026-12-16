@@ -113,7 +113,9 @@ function RecentConversations({current,choose}:{current?:string;choose(id:string)
   </div>
 }
 
-function Reply({turn,files,open,decide,blocked,generate,receipt}:{turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;
+type RecordAnswer = (draft:{title:string;markdown:string})=>void
+
+function Reply({turn,files,open,decide,blocked,generate,receipt,record}:{turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;record?:RecordAnswer;
   decide(action:'confirm'|'reject'):void;blocked:boolean;generate(intent:GenerationIntent):void;receipt?:string}) {
   const [preview,setPreview]=useState<string>()
   const value = turn.result
@@ -128,6 +130,29 @@ function Reply({turn,files,open,decide,blocked,generate,receipt}:{turn:ChatTurn;
     return file?.relative_path || '固定原文 '+id.slice(0,6)
   }
   const sources=new Set(evidence.map(e=>e.file_id))
+  function keepAnswer() {
+    // Record an editable personal excerpt. Only server-resolved evidence supplies locators.
+    const refs=new Map<string,number>()
+    const lines:string[]=[]
+    const paragraphs=value?.paragraphs?.map(item=>{
+      const marks=item.evidence_ids.map(id=>{
+        const e=evidence.find(row=>row.evidence_id===id)
+        if(!e)return ''
+        if(!refs.has(id)) {
+          const number=refs.size+1
+          refs.set(id,number)
+          const pos=e.locator?.page ? '?page='+e.locator.page : e.locator?.line_start ?
+            '?line_start='+e.locator.line_start+'&line_end='+(e.locator.line_end ?? e.locator.line_start) : ''
+          lines.push('['+number+'] '+labelFor(e.file_id)+' · '+location(asEvidence(e))+
+            ' `noodlekb://sources/'+e.file_id+'/revisions/'+e.revision_id+'/views/'+e.view_id+pos+'`')
+        }
+        return '['+refs.get(id)+']'
+      }).join('')
+      return item.text+' '+marks
+    }) || []
+    record?.({title:(turn.question || '对话摘录').replace(/\s+/g,' ').slice(0,80),
+      markdown:['> 资料助手回答摘录',...paragraphs,...lines].join('\n\n')})
+  }
   return <article className="discover-result" aria-label="一轮资料对话">
     <header className="discover-turn-head"><div className="discover-question">{turn.question ?? '这轮内容不可见'}</div>
       {turn.source_count !== undefined && <div className="discover-attribution">{turn.source_count} 份固定资料</div>}
@@ -173,7 +198,11 @@ function Reply({turn,files,open,decide,blocked,generate,receipt}:{turn:ChatTurn;
         return <button type="button" className="inline-cite" key={id} aria-label={'出处 '+(evidence.indexOf(found)+1)+' '+location(ref)} onClick={()=>open(ref)}
           title={found.quote}>{evidence.indexOf(found)+1}</button>
       })}</div>)}
-      {!!value?.paragraphs?.length && <CopyAnswer text={value.paragraphs.map(item=>item.text).join('\n\n')}/>}
+      {!!value?.paragraphs?.length && <>
+        <CopyAnswer text={value.paragraphs.map(item=>item.text).join('\n\n')}/>
+        {record && <button type="button" className="quiet-button copy-answer" disabled={blocked}
+          onClick={keepAnswer}>摘到独立笔记</button>}
+      </>}
       {value?.page_only && value.source && <button type="button" className="evidence-link" onClick={()=>open({
           ...value.source!, locator:{page:value.physical_page}})}>打开第 {value.physical_page} 页</button>}
       {evidence.length > 0 && !value?.page_only && <section className="evidence-cards" aria-label="引用出处">
@@ -223,7 +252,8 @@ function Reply({turn,files,open,decide,blocked,generate,receipt}:{turn:ChatTurn;
   </article>
 }
 
-export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, editTarget, clearEdit, editing, generate, receipts}:{
+export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, editTarget, clearEdit, editing, generate, receipts, record}:{
+  record?:RecordAnswer
   organization:Organization
   readFailed?:boolean; visible:boolean; following?:boolean; onSaved?:(note:NoteDigest)=>void; files:SourceFile[];cloud:boolean
   generate(intent:GenerationIntent):void;receipts:Record<string,string>
@@ -497,7 +527,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
           {!editTarget && cloud && owner && selected.length===1 && /\.pdf$/i.test(selected[0].label) &&
             <button disabled={busy||!!query.trim()} onClick={()=>{setQuery('帮我生成笔记');form.current?.querySelector('textarea')?.focus()}}>帮我生成笔记</button>}
         </div>}
-        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} blocked={busy || editing || !owner}
+        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} record={record} blocked={busy || editing || !owner}
           generate={generate} receipt={receipts[turn.turn_id]}
           decide={decision=>void operate(async signal=>{
             const proposal=turn.result?.proposal

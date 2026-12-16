@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, ApiError } from './api'
@@ -7,8 +7,9 @@ import { GenerateBar, clearGenerationTracking } from './GenerateBar'
 import type { NoteDigest } from './api'
 import { canOpen, FolderRail, LibraryRows } from './LibraryHome'
 import { SyncLibrary } from './Preparation'
-import type { FixedSource } from './readerModel'
+import { readingTarget, type FixedSource } from './readerModel'
 import { Discovery } from './Discovery'
+import { KnowledgeMap } from './KnowledgeMap'
 import { AgentChat } from './AgentChat'
 import { canOrganize, trackOrganization, useOrganization } from './organization'
 import { clearChatTracking } from './workbenchChatTransport'
@@ -23,6 +24,8 @@ import './generation.css'
 import './reader.css'
 
 const Reader = lazy(() => import('./Reader').then(module => ({default:module.Reader})))
+const StandaloneNotes = lazy(() => import('./StandaloneNotes').then(module => ({default:module.StandaloneNotes})))
+const NoteCatalog = lazy(() => import('./NoteCatalog').then(module => ({default:module.NoteCatalog})))
 const PAGE_SIZE = 50
 const errorText = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试。'
 
@@ -104,6 +107,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   const [discovery,setDiscovery,compact]=useSidebar(960)
   const assistant = useRef<HTMLDialogElement>(null)
   const [editing,setEditing]=useState(false)
+  const [notesPanel,setNotesPanel]=useState<'catalog'|{title:string;markdown:string}>()
   const {page,visit,readSource,setReadSource,homeSearch,setHomeSearch,recent,positions,editTarget,setEditTarget,
     onNoteChange,onSaved,openFailure,setOpenFailure,backLabel,entryIndex}=useReaderNavigation(editing)
   const reading=page?.file
@@ -262,6 +266,33 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     visit({file,preferred,fixed,locator:item.locator},fromSearch)
     if (compact) setDiscovery(false)
   }
+  // This component mounts only after the browser's own login and model choice.
+  const followLink = useEffectEvent((target?:Evidence) => {
+    if (!target) setOpenFailure('阅读链接无效，或笔记与指定原文不一致。')
+    else if (notesPanel) setOpenFailure('请先关闭笔记窗口，再打开阅读链接。')
+    else openEvidence(target)
+  })
+  useEffect(()=>{
+    let pending:AbortController | undefined
+    function consume() {
+      pending?.abort()
+      const {hash,pathname,search} = window.location
+      if (!hash.startsWith('#read=') && !hash.startsWith('#note=')) return
+      history.replaceState(history.state,'',pathname)
+      if (search) { followLink(); return }
+      const request = new AbortController()
+      pending = request
+      const serial = ++localRead.current
+      readingTarget(hash,note=>api.savedNote(note,request.signal)).then(target=>{
+        if (!request.signal.aborted && localRead.current===serial) followLink(target)
+      }).catch(error=>{
+        if (!request.signal.aborted && localRead.current===serial) setOpenFailure(errorText(error))
+      })
+    }
+    consume()
+    window.addEventListener('hashchange',consume)
+    return ()=>{ pending?.abort(); window.removeEventListener('hashchange',consume) }
+  },[])
   async function signOut() {
     setSigningOut(true)
     try { await api.signOut(); clearGenerationTracking(); clearChatTracking(); trackOrganization(); controller.current?.abort(); onEnd() }
@@ -337,6 +368,9 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
         <label className="library-recursive"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.currentTarget.checked)}/>包含子文件夹</label>
         {owner && canOrganize(folder) && <button type="button" className="quiet-button" disabled={!!organization.busy || !!organization.hold}
           onClick={()=>previewFolder(folder)}>预览整理</button>}
+        {owner && <button type="button" className="quiet-button" onClick={()=>setNotesPanel('catalog')}>笔记目录</button>}
+        {owner && <button type="button" className="quiet-button" onClick={()=>setNotesPanel({title:'',markdown:''})}>独立笔记</button>}
+        <KnowledgeMap owner={owner} folder={folder} selectedId={selectedId} onOpen={openEvidence}/>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <div className="library-notice" role="alert">{notice}
@@ -366,6 +400,10 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       }}/>
   </div>}
   </div>
+  {owner && notesPanel && <Suspense fallback={<p role="status">加载笔记…</p>}>
+    {notesPanel!=='catalog' ? <StandaloneNotes draft={notesPanel} onClose={()=>setNotesPanel(undefined)}/>
+      : <NoteCatalog onOpen={openEvidence} onClose={()=>setNotesPanel(undefined)}/>}
+  </Suspense>}
   <Discovery hidden={!homeSearch} cloud={cloud} files={files} notesEpoch={notesEpoch} sourcesEpoch={sourcesEpoch} close={()=>setHomeSearch(false)}
     source={reading || (!page ? selected : undefined)} fixed={readSource ?? fixed} folder={folder} open={item=>openEvidence(item,true)}/>
   {openFailure && <button className="open-failure" type="button" onClick={()=>setOpenFailure('')}>
@@ -379,6 +417,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
       <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" title="收起资料助手 (Ctrl+Shift+L)" aria-expanded={true} aria-controls="workbench-discovery" onClick={toggleDiscovery}><Icon name="chevronRight"/></button>
     </header>
     <AgentChat organization={organization} visible={discovery} files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
+      record={owner ? setNotesPanel : undefined}
       source={reading || (!page ? selected : undefined)} fixed={readSource ?? undefined} readFailed={readSource===null}
       receipts={receipts} generate={intent=>{
         if(editing)return

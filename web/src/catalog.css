@@ -1,0 +1,19 @@
+.note-catalog {
+  width:min(760px,94vw); max-height:85dvh; padding:22px; border:1px solid var(--line);
+  color:var(--ink); background:var(--paper); border-radius:12px; overflow-wrap:anywhere
+}
+.note-catalog::backdrop { background:rgb(20 45 64 / 40%) }
+.note-catalog :is(header,form,footer) { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.note-catalog header { justify-content:space-between }
+.note-catalog h2 { font-size:19px; margin:0 }
+.note-catalog form { margin:16px 0 }
+.note-catalog :is(input,select) { min-width:0; padding:7px; font-size:14px; border:1px solid var(--line); border-radius:6px }
+.note-catalog input { flex:1 1 120px }
+.note-catalog article { border-top:1px solid var(--line); padding:14px 0; font-size:14px }
+.note-catalog .catalog-link { text-align:left; color:var(--accent-strong); font-weight:600; padding:4px 0; background:none; border:none }
+.note-catalog .catalog-link:hover { text-decoration:underline }
+.note-catalog p { margin:4px 0 }
+.note-catalog strong { color:var(--warning) }
+.note-catalog small { display:block; margin:4px 0; color:var(--quiet) }
+.note-catalog summary { cursor:pointer; padding:6px 0; color:var(--accent-strong) }
+.note-catalog footer { justify-content:center }

@@ -30,6 +30,8 @@ from .service import FileService
 from .settings import Settings
 from .qa_api import install_qa_routes
 from .note_api import install_note_routes
+from .navigation import install_navigation
+from .note_catalog import install_catalog
 from .notes import NoteService
 from .generation import GenerationService
 from .generation_api import install_generation_routes
@@ -331,6 +333,8 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
     install_qa_routes(private, app, require_actor)
     app.include_router(private)
     install_note_routes(app, require_actor, require_owner)
+    install_navigation(app, require_actor, require_owner)
+    install_catalog(app, require_owner)
     install_generation_routes(app, require_actor, require_owner)
     install_workbench_sessions(app, sessions)
     app.state.browser_sessions = sessions

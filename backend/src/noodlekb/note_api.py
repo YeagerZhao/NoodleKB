@@ -1,4 +1,4 @@
-"""Thin HTTP boundary for source-bound notes; save rules live in NoteService."""
+"""HTTP access to source-bound notes and private standalone records."""
 
 from typing import Annotated, Any
 
@@ -7,14 +7,22 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .access import Actor
+from .note_search import find_standalone_notes
 
 
-class CreateNoteRequest(BaseModel):
+class StandaloneNoteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     idempotency_key: str = Field(min_length=1, max_length=128)
     relative_path: str = Field(min_length=1, max_length=4096)
     title: str = Field(min_length=1, max_length=256)
     markdown: str = Field(min_length=1, max_length=5 * 1024 * 1024)
+
+
+class EditStandaloneNoteRequest(StandaloneNoteRequest):
+    base_revision_id: str = Field(min_length=1, max_length=36)
+
+
+class CreateNoteRequest(StandaloneNoteRequest):
     source_file_id: str = Field(min_length=1, max_length=36)
     source_revision_id: str = Field(min_length=1, max_length=36)
     source_view_id: str = Field(min_length=1, max_length=36)
@@ -31,6 +39,26 @@ def _response(result):
 
 def install_note_routes(app, require_actor, require_owner):
     router = APIRouter(prefix="/v1")
+
+    @router.get("/workbench/standalone-notes", dependencies=[Depends(require_owner)])
+    def standalone_notes(
+        actor: Annotated[Actor, Depends(require_actor)],
+        q: Annotated[str, Query(max_length=512)] = "",
+        offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+        history_of: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
+    ):
+        return _response(find_standalone_notes(app.state.service, actor, q, offset=offset, history_of=history_of))
+
+    @router.post("/workbench/standalone-notes", dependencies=[Depends(require_owner)], status_code=201)
+    def create_standalone(body: StandaloneNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        return JSONResponse(
+            app.state.notes.save_standalone(**body.model_dump(), actor=actor),
+            status_code=201, headers={"Cache-Control": "no-store"},
+        )
+
+    @router.put("/workbench/standalone-notes/{note_id}", dependencies=[Depends(require_owner)])
+    def edit_standalone(note_id: str, body: EditStandaloneNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        return _response(app.state.notes.save_standalone(note_id=note_id, **body.model_dump(), actor=actor))
 
     @router.post("/notes", dependencies=[Depends(require_owner)], status_code=201)
     def create_note(body: CreateNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):

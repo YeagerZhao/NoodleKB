@@ -73,6 +73,10 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
       if (exact && !sameSource(data,exact)) throw new Error('无法打开这个出处的固定版本。')
       if (data.file_id!==file.file_id || data.revision_id!==file.observed_revision_id || !data.view_id)
         throw new Error('资料修订已变化，请返回资料库重新打开。')
+      if (locator?.page && (!data.page_count || locator.page > data.page_count))
+        throw new Error('该链接的物理页码不在这份 PDF 中。')
+      if (locator?.line_start && data.page_count)
+        throw new Error('该链接使用行号，PDF 必须指定物理页码。')
       setSource(data)
       onSource?.({file_id:data.file_id, revision_id:data.revision_id, view_id:data.view_id})
       return api.sourceNotes(data, cancel.signal).then(rows => { if (!cancel.signal.aborted) {
@@ -88,7 +92,7 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
       }
     })
     return () => cancel.abort()
-  }, [file, isPdf, preferred, reload, fixed,onSource])
+  }, [file, isPdf, preferred, reload, fixed,onSource, locator])
   useEffect(() => {
     const current = notes.find(item => item.note_id === noteId)
     const target = current || (noteId === preferred?.note.note_id ? preferred.note : undefined)
