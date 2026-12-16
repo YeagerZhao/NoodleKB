@@ -11,7 +11,7 @@ from .errors import KnowledgeError
 from .workbench_session import COOKIE, require_model_permission
 from .workbench_chat_store import ChatStore, CHAT_GENERATION_PREFIX
 from .generation_document_plan import service_document_output_preview
-from .generation_book_runner import submit_book
+from .generation_book_runner import BOOK_PARENT, book_progress, submit_book
 from .generation_material import read_pdf_material
 from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
@@ -98,19 +98,27 @@ class ReconcileFigures(BaseModel):
     inventory_complete: StrictBool = False
 
 
-def response(job, status=200):
+def response(job, status=200, *, jobs=None):
     # Private Atom text and prompts are not a task-list response.
     visible = {k: job[k] for k in ("job_id", "state", "result", "error_code")}
-    visible["stage"] = (job["progress"].get("active_call") or {}).get("stage")
+    current = job
+    if job["input"].get("kind") == BOOK_PARENT:
+        visible["book"] = book_progress(job)
+        active = job["progress"].get("active_chapter")
+        if active and jobs and job["state"] == "RUNNING":
+            child = jobs.get(active["job_id"])
+            if child["input"].get("parent_job_id") == job["job_id"]:
+                current = child
+    visible["stage"] = (current["progress"].get("active_call") or {}).get("stage")
     at = now()
     elapsed = public_elapsed_seconds(job, at)
     if elapsed is not None:
         visible["elapsed_seconds"] = elapsed
-    if timing := public_timing(job, at):
+    if timing := public_timing(current, at):
         visible["timing"] = timing
-    if "diagnostics" in job:
+    if "diagnostics" in job and "book" not in visible:
         visible["diagnostics"] = job["diagnostics"]
-    if atomic := job["progress"].get("atomic_parallel"):
+    if atomic := current["progress"].get("atomic_parallel"):
         visible["atomic_progress"] = {k: atomic[k] for k in ("workers", "total", "completed")}
     visible["source"] = {k: job["input"][k] for k in ("file_id", "revision_id", "view_id")}
     from .generation_figure_delivery import POLICY
@@ -155,7 +163,8 @@ def install_generation_routes(app, require_actor, require_owner):
         return review_local(app.state.service,actor,job_id,body.model_dump())
 
     @router.post("/book", status_code=202)
-    def book(body: GenerateBookRequest, actor: Annotated[Actor, Depends(require_actor)]):
+    def book(request: Request, body: GenerateBookRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        require_model_permission(request)
         if body.idempotency_key.startswith(CHAT_GENERATION_PREFIX):
             raise KnowledgeError("INVALID_INPUT", "对话提交键仅用于单篇笔记。", 422)
         return response(submit_book(app.state.generation, body.source_file_id, body.output_dir,
@@ -200,11 +209,11 @@ def install_generation_routes(app, require_actor, require_owner):
     @router.get("")
     def find(actor: Annotated[Actor, Depends(require_actor)],
              idempotency_key: Annotated[str, Query(min_length=1, max_length=128)]):
-        return response(app.state.generation.find_job(idempotency_key, actor=actor))
+        return response(app.state.generation.find_job(idempotency_key, actor=actor), jobs=app.state.generation.jobs)
 
     @router.get("/{job_id}")
     def get(job_id: str, actor: Annotated[Actor, Depends(require_actor)]):
-        return response(app.state.generation.get_job(job_id, actor=actor))
+        return response(app.state.generation.get_job(job_id, actor=actor), jobs=app.state.generation.jobs)
 
     @router.get("/{job_id}/draft")
     def read_draft(job_id: str, actor: Annotated[Actor, Depends(require_actor)]):

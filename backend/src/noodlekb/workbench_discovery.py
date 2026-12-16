@@ -73,6 +73,7 @@ def install_workbench_discovery(app, require_actor):
 
     @router.get("/generation-history")
     def generation_history(actor: Annotated[Actor, Depends(require_actor)]):
+        from .generation_book_runner import BOOK_PARENT, book_progress
         if not actor.is_owner:
             raise KnowledgeError("OWNER_REQUIRED", "生成任务记录只对本人开放。", 403)
         service = app.state.service
@@ -83,8 +84,9 @@ def install_workbench_discovery(app, require_actor):
                 GenerationJob.progress,GenerationJob.result,GenerationJob.state,GenerationJob.created_at,GenerationJob.updated_at,
                 SourceFile.relative_path.label("source_path")).select_from(GenerationJob)
                 .outerjoin(SourceFile,SourceFile.file_id==GenerationJob.input["file_id"].as_string())
-                .where(GenerationJob.input["kind"].as_string().is_(None) |
-                       (GenerationJob.input["kind"].as_string()=="lecture-v1"))
+                .where(GenerationJob.input["parent_job_id"].as_string().is_(None),
+                       GenerationJob.input["kind"].as_string().is_(None) |
+                       GenerationJob.input["kind"].as_string().in_(("lecture-v1", BOOK_PARENT)))
                 .order_by(GenerationJob.updated_at.desc(),GenerationJob.job_id).limit(12)).mappings()
             data=[]
             for row in rows:
@@ -97,6 +99,9 @@ def install_workbench_discovery(app, require_actor):
                     "timing":public_timing(row,now()),"updated_at":row["updated_at"].isoformat(),
                     "elapsed_seconds":public_elapsed_seconds(row,now()),
                     "note_id":result.get("note_id"),"revision_id":result.get("revision_id")})
+                if inputs.get("kind") == BOOK_PARENT:
+                    progress = book_progress(row)
+                    data[-1]["book"] = {k: progress[k] for k in ("total", "saved")}
             return JSONResponse(data,headers=HEADERS)
 
     @router.post("/search")

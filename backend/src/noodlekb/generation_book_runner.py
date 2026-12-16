@@ -17,6 +17,30 @@ from .note_files import normalize_note_path
 BOOK_PARENT = "book-parent-v1"
 
 
+def book_progress(job):
+    """Match chapter receipts to the frozen plan, including while a retry is underway."""
+    plan = job["input"]["book_plan"]
+    progress = job["progress"]
+    results = progress.get("chapters") or (job.get("result") or {}).get("chapters", {})
+    active = (progress.get("active_chapter") or {}) if job["state"] == "RUNNING" else {}
+    rows = []
+    for output in plan["outputs"]:
+        key = output["output_id"]
+        previous = results.get(key, {})
+        row = {**output, "state": previous.get("state", "PENDING")}
+        if active.get("output_id") == key:
+            row.update(state="RUNNING")
+        elif row["state"] == "COMPLETED":
+            receipt = previous.get("result") or {}
+            if receipt.get("note_id") and receipt.get("revision_id"):
+                row.update(note_id=receipt["note_id"], revision_id=receipt["revision_id"])
+        elif previous.get("error_code"):
+            row["error_code"] = previous["error_code"]
+        rows.append(row)
+    return {"chapters": rows, "total": len(rows), "saved": sum("note_id" in row for row in rows),
+            "output_dir": job["input"]["output_dir"], "exclusions": plan["exclusions"]}
+
+
 def _get_by_key_or_none(generator, key):
     try:
         return generator.jobs.find(key)
@@ -129,14 +153,18 @@ def run_book(generator, parent):
         plan=inputs["book_plan"]
         if canonical_hash({k:v for k,v in plan.items() if k!="plan_hash"})!=plan["plan_hash"]:
             raise KnowledgeError("GENERATION_INPUT_CHANGED", "书籍计划已变化。", 409)
-        generator.jobs.change(job_id,state="RUNNING",error_code=None)
-        results={}
+        generator.jobs.change(job_id,state="RUNNING",error_code=None,progress={"active_chapter": None})
+        results=dict(parent["progress"].get("chapters", {}))
         for chapter in plan["outputs"]:
             if generator.stop_requested():
                 break
             output_id=chapter["output_id"]
+            if results.get(output_id, {}).get("state") == "COMPLETED":
+                continue
             try:
                 child=_ensure_chapter(generator,job_id,inputs,chapter,material)
+                generator.jobs.change(job_id, progress={"active_chapter": {
+                    "output_id": output_id, "job_id": child["job_id"]}})
                 item=generator.run(child["job_id"])
                 results[output_id]={"job_id":child["job_id"],"state":item["state"],
                                     "result":item["result"],"error_code":item["error_code"]}
@@ -144,7 +172,7 @@ def run_book(generator, parent):
                 if exc.code=="GENERATION_BUSY":
                     break
                 results[output_id]={"state":"FAILED","error_code":exc.code}
-            generator.jobs.change(job_id,progress={"chapters":results})
+            generator.jobs.change(job_id,progress={"chapters":results, "active_chapter":None})
         complete=len(results)==len(plan["outputs"]) and all(x["state"]=="COMPLETED" for x in results.values())
         return generator.jobs.change(job_id,state="COMPLETED" if complete else "FAILED",
                     error_code=None if complete else "GENERATION_BOOK_PARTIAL",

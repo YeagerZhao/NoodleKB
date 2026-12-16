@@ -282,7 +282,8 @@ class GenerationService:
         self._confirm_source(job["input"]["file_id"])
         material = read_pdf_material(self.service, job["input"]["file_id"],
                                      allow_pending_visuals=bool(job["input"].get("visual_profile_hash")
-                                                                or job["input"].get("chapter_scope")),
+                                                                or job["input"].get("chapter_scope")
+                                                                or job["input"].get("kind") == BOOK_PARENT),
                                      verification_pages=job["input"].get("verification_pages"))
         if job["input"].get("chapter_scope") is not None:
             material = chapter_material(material, job["input"]["chapter_scope"], chapter_title=job["input"]["title"])
@@ -388,6 +389,12 @@ class GenerationService:
             plan = resolve_plan(self, job, attempt, material)
         self.jobs.change(job_id, timed_stage="writing")
         atoms = run_atomic_writing(self, self.jobs.get(job_id), attempt, material, plan)
+        if job["input"].get("chapter_scope") and not atoms:
+            # Partial delivery can preserve valid sections alongside a gap.
+            # A chapter made entirely of placeholders is never a saved output.
+            failures = self.jobs.get(job_id)["progress"].get("section_failures") or []
+            code = failures[0]["error_code"] if failures else "GENERATION_DRAFT_NOT_READY"
+            raise KnowledgeError(code, "本章没有通过校验的正文，未保存笔记。", 422)
         self.jobs.change(job_id, timed_stage="review")
         atoms, review, rendered = finalize_quality(self, job, attempt, material, plan, atoms)
         progress = self.jobs.get(job_id)["progress"]

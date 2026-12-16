@@ -21,6 +21,21 @@
 .generate-form input:not([type=checkbox]) { flex: 1 1 8rem; min-width: 6rem; max-width: 35rem }
 .generate-form p { margin: 0; color: var(--quiet) }
 .generate-form button { justify-self: start }
+.generate-form :is(.single-generation,.book-form) { display:grid; gap:.66rem; min-width:0 }
+.book-ranges,.book-results ol { list-style:none; margin:0; padding:0; font-size:.86rem }
+.book-ranges li,.book-results li {
+  display:flex; flex-wrap:wrap; gap:.38rem; align-items:center;
+  border-bottom:1px solid var(--line); padding:.38rem 0;
+}
+.generate-form .book-ranges label { gap:.28rem; flex-wrap:nowrap }
+.generate-form .book-ranges input[type=number] { min-width:4.3rem; width:4.7rem; flex:none }
+.generate-form .book-ranges li>input:not([type=checkbox]) { flex:1 1 12rem; max-width:none }
+.book-results { flex-basis:100%; min-width:0 }
+.book-results li>span:first-child { flex:1 1 12rem }
+.book-results li[aria-current=step] { font-weight:600; color:var(--accent) }
+.book-results small,.book-form details,.book-results details { font-size:.83rem; color:var(--quiet) }
+.book-results details,.book-form details { padding:.3rem 0 }
+.book-form summary,.book-results summary { cursor:pointer }
 .note-edit {
   margin: .66rem 0; padding: .82rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-pane)
 }

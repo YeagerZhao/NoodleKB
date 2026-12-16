@@ -373,7 +373,8 @@ def test_harness_learning_goal_replay(prose, cited, issue, target):
         assert [u["unit_id"] for u in queue[0]["units"]] == ["p4-b53"]
 
 
-def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service):
+@pytest.mark.parametrize(("bad_chapters", "budgeted"), [(False, False), (True, False), (True, True)])
+def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service, bad_chapters, budgeted):
     from types import SimpleNamespace
     from noodlekb.access import OWNER
     from noodlekb.generation import GenerationService
@@ -384,6 +385,7 @@ def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service):
 
     class LocalBookProvider:
         parallel_safe = False
+        supports_physical_send_budget = budgeted
         config = SimpleNamespace(profile_hash="test-book-v4", input_token_limit=200000, max_output_tokens=8000)
 
         def generate(self, messages, before_send):
@@ -397,6 +399,10 @@ def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service):
                 }]}
             elif operation == "draft":
                 payload = draft(inputs["task"])
+                if bad_chapters and inputs["units"][0]["page"] == 1:
+                    payload["blocks"][0]["evidence_ids"] = ["outside-chapter"]
+                elif bad_chapters:
+                    payload["blocks"][0]["block_key"] = "unplanned-block"
             else:
                 assert operation == "review_candidate"
                 key = inputs["plan"]["sections"][0]["tasks"][0]["atom_key"]
@@ -415,6 +421,16 @@ def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service):
         {"title": "Second", "start_page": 2, "end_page": material["page_count"]},
     ], [], actor=OWNER)
     result = generator.run(parent["job_id"])
+    if bad_chapters:
+        chapters = result["result"]["chapters"]
+        for key, code in (("chapter-001", "GENERATION_INVALID_EVIDENCE"), ("chapter-002", "GENERATION_INVALID_OUTPUT")):
+            child = generator.get_job(chapters[key]["job_id"])
+            assert child["progress"]["section_failures"][0]["error_code"] == code
+            assert child["progress"]["atomic_parallel"]["completed"] == 0
+            assert chapters[key]["error_code"] == code
+        assert result["state"] == "FAILED"
+        assert all(not (row["result"] or {}).get("note_id") for row in chapters.values())
+        return
     assert result["state"] == "COMPLETED", result["result"]
     for chapter in result["result"]["chapters"].values():
         child = generator.get_job(chapter["job_id"])
