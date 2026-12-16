@@ -29,6 +29,8 @@ python scripts/init_demo.py
 
 ## 工作台里的三件事
 
+想看完整流程，可按[分章阅读、个人记录与知识导航](docs/WORKFLOWS.md)试用。已有库请先查看[备份与升级](docs/WORKFLOWS.md#备份与升级)，新版本需要迁移到 `0014_navigation`。
+
 ### 从新文件到问答
 
 将资料放入配置好的文件夹，点“同步目录”。Markdown 随同步解析，PDF 要先确认发送给 MinerU。可读后通过行末的 **更多操作 → 资料准备与索引** 检查当前版本。先建立本地索引，需要 Fast 或 Enhanced 时再建立向量索引。更新原件后重新同步并检查新修订，搜索不会自动重建索引。
@@ -111,7 +113,7 @@ flowchart TD
 
 查看[技术选型与验证记录](docs/TECHNICAL-SELECTION.md)和[评测方法](evals/README.md)。上表为分阶段实验记录，公开样例可以验证机制。私人语料和逐题轨迹不随仓库分发。CI 覆盖文档、演示初始化、部分离线测试和前端构建。真实模型、PostgreSQL 集成与 Windows 文件操作需独立验收。
 
-**当前边界**　短课件、论文生成与 Windows 本地工作台已有开发环境记录。整书验收、轻量导航图、多宿主互认和完整发行仍在[路线图](docs/blueprint/README.md)中。
+**当前边界**　分章生成与断点恢复、独立笔记、来源目录、共享导航和固定版本链接已经在隔离工作台验证。分章测试使用模拟解析与生成。真实长书质量、三种桌面宿主的完整对照和正式发行仍待验证。详见[实测记录](docs/TECHNICAL-SELECTION.md)。
 
 ## English overview
 

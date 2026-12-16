@@ -72,7 +72,7 @@ uv run --no-sync --env-file ../.env alembic current
 uv run --no-sync --env-file ../.env uvicorn noodlekb.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-当前迁移应显示 `0012_organization_plans (head)`。保持 API 窗口运行。打开 [API 健康检查](http://127.0.0.1:8000/health) 可以确认进程存活。
+当前迁移应显示 `0014_navigation (head)`。保持 API 窗口运行。打开 [API 健康检查](http://127.0.0.1:8000/health) 可以确认进程存活。已有库先查看[升级与恢复边界](WORKFLOWS.md#备份与升级)。
 
 ### 3　启动 Web 并登录
 

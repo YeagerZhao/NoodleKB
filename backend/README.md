@@ -54,7 +54,7 @@ uv run --no-sync --env-file ../.env uvicorn noodlekb.api:create_app --factory --
 
 打开 [健康检查](http://127.0.0.1:8000/health) 确认服务已响应。若使用浏览器，请在另一个终端按[工作台说明](../web/README.md)启动 Web，然后通过仓库根目录的 [Open-NoodleKB.cmd](../Open-NoodleKB.cmd) 登录。该入口只负责登录，要求 API 和 Web 已启动。
 
-迁移按顺序更新表结构。资料身份及 PDF 任务从 0001、0002 开始，词法和向量索引对应 0005、0006，笔记保存与生成对应 0007、0008，对话和笔记查找对应 0009、0010，移动回执与整理计划对应 0011、0012。以 [迁移目录](alembic/versions) 的 `head` 为准。迁移不会替用户执行整库解析和向量化。
+迁移按顺序更新表结构。资料身份及 PDF 任务从 0001、0002 开始，词法和向量索引对应 0005、0006，笔记保存与生成对应 0007、0008，对话和笔记查找对应 0009、0010，移动回执与整理计划对应 0011、0012。0013 支持本人独立笔记，0014 新增可重建的导航表。以 [迁移目录](alembic/versions) 的 `head` 为准。迁移不会替用户执行整库解析和向量化。已有库先核对[备份与升级](../docs/WORKFLOWS.md#备份与升级)。
 
 ## 4. 接口怎样使用
 
@@ -85,7 +85,7 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 | --- | --- |
 | `POST /preview` | 传入 UUID 格式的 `request_id`，可选 `prefix`、`file_ids`、`intelligent` 或 `share_client_id`。默认只预览已登记的 `00_inbox`。计划号即请求号，重复请求复用结果 |
 | `GET /plans/{plan_id}` | 查询原计划、逐项状态和回执，刷新不执行写入 |
-| `POST /plans/{plan_id}/assign` | 传新 `request_id`、`file_id` 和可选清单内的 `destination`。自主计划改选一项后生成单项计划，原批次其余项仍可执行 |
+| `POST /plans/{plan_id}/assign` | 传新 `request_id`、`file_id`、清单内的 `destination` 和可选的 `filename`。本人改选或指定新名称，生成单项计划待确认。原批次该项失效，涉及共享需重新确认 |
 | `POST /plans/{plan_id}/execute` | 仅提交原计划可执行的 `file_ids`。共享提案还须本人核对客户端、来源修订与关联笔记版本并显式提交 `confirm_share=true` |
 | `POST /plans/{plan_id}/reject` | 取消未执行的项，已完成的移动与授权保持不变 |
 | `POST /agent` | 传 `request_id`、`text`，可带当前 `prefix` 和 `plan_id`。只有明确指令触发普通归位，问答和笔记任务沿用原入口 |
