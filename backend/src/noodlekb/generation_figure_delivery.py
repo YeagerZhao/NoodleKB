@@ -11,10 +11,10 @@ import re
 from types import SimpleNamespace
 
 from PIL import Image
-import pypdfium2
 
 from .errors import KnowledgeError
 from .generation_contracts import canonical_hash
+from .generation_pdfium import open_pdf_document
 from .generation_reading_export import FENCE, strip_dangling_figure_refs
 
 POLICY = "relative-figure-delivery-v1"
@@ -61,20 +61,20 @@ def crop_original(pdf_bytes, page_number, box=None, *, scale=2.4):
         x0,y0,x1,y1 = box
         if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
             blocked("FIGURE_SOURCE_INVALID", "裁图不能越过原页。")
-    with closing(pypdfium2.PdfDocument(pdf_bytes)) as pdf:
+    with open_pdf_document(pdf_bytes) as pdf:
         if page_number > len(pdf):
             blocked("FIGURE_SOURCE_INVALID", "配图来源页无效。")
         with closing(pdf[page_number - 1]) as page:
             w,h = page.get_size()
             safe_scale = min(scale, 3000 / max(w, h))
-            with closing(page.render(scale=safe_scale)) as bitmap:
-                raster = bitmap.to_pil()
-                if box is not None:
-                    raster = raster.crop((floor(x0*raster.width), floor(y0*raster.height),
-                                          ceil(x1*raster.width), ceil(y1*raster.height)))
-                with BytesIO() as out:
-                    raster.save(out, format="PNG")
-                    return out.getvalue()
+            with closing(page.render(scale=safe_scale)) as bitmap, closing(bitmap.to_pil()) as raster:
+                # The PIL view may borrow the native bitmap's memory.
+                image = raster.copy() if box is None else raster.crop(
+                    (floor(x0*raster.width), floor(y0*raster.height),
+                     ceil(x1*raster.width), ceil(y1*raster.height)))
+    with closing(image), BytesIO() as out:
+        image.save(out, format="PNG")
+        return out.getvalue()
 
 
 def relative_image(asset, *, delivery_id=None):

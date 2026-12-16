@@ -2,6 +2,7 @@
 import re
 
 from .generation_contracts import canonical_hash
+from .generation_pdfium import open_pdf_document
 
 _CHAPTER = re.compile(r"^(?:chapter\s+(\d+)\b|第\s*(\d+)\s*章)", re.I)
 _NUMBERED = re.compile(r"^(\d+)(?:[.、]\s*|\s+)(?!\d)\S")
@@ -123,7 +124,7 @@ def bookmark_chapter_headings(pdf_bytes, expected_pages):
 
     matches = []
     try:
-        with closing(pypdfium2.PdfDocument(pdf_bytes)) as pdf:
+        with open_pdf_document(pdf_bytes) as pdf:
             if len(pdf) != expected_pages:
                 return []
             for index, bookmark in enumerate(pdf.get_toc()):

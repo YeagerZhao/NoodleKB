@@ -43,6 +43,48 @@ def test_unknown_and_conflicting_type_are_not_silently_routed():
     assert document_output_preview(m, "paper")["document_kind"] == "paper"
 
 
+def test_bookmark_preview_and_inventory_do_not_overlap_even_during_close(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import pypdfium2
+    from noodlekb.generation_document_plan import bookmark_chapter_headings
+    from noodlekb.generation_figure_inventory import numbered_pdf_inventory
+
+    closing, release, attempted, opened = (Event() for _ in range(4))
+
+    class Document:
+        def __init__(self, data):
+            self.data = data
+            if data == b"inventory":
+                opened.set()
+
+        def __len__(self):
+            return 0
+
+        def close(self):
+            if self.data == b"preview":
+                closing.set()
+                assert release.wait(5)
+
+    def inventory():
+        attempted.set()
+        return numbered_pdf_inventory(b"inventory")
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", Document)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        preview = pool.submit(bookmark_chapter_headings, b"preview", 1)
+        try:
+            assert closing.wait(3)
+            other = pool.submit(inventory)
+            assert attempted.wait(3)
+            assert not opened.wait(0.1)
+        finally:
+            release.set()
+        assert preview.result() == []
+        assert other.result()["page_count"] == 0 and opened.is_set()
+
+
 def test_missing_chapter_never_fabricated():
     m = make("Book", [(3, "Chapter 1 Basics", 1), (14, "Chapter 3 Details", 1)])
     p = document_output_preview(m, "book")

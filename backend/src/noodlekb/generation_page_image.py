@@ -1,11 +1,12 @@
 """Render one immutable PDF physical page to a bounded in-memory PNG."""
 
 import math
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from importlib.metadata import PackageNotFoundError, version
 from io import BytesIO
 
 from .errors import KnowledgeError
+from .generation_pdfium import open_pdf_document
 
 MAX_PAGE_IMAGE_SIDE = 2000
 MAX_PAGE_IMAGE_PIXELS = MAX_PAGE_IMAGE_SIDE**2
@@ -41,9 +42,7 @@ def render_page_png(pdf_bytes: bytes, page: int) -> bytes:
         raise KnowledgeError("GENERATION_VISUAL_RENDERER_UNAVAILABLE", "没有可用的本地 PDF 整页渲染器。", 503) from None
 
     try:
-        with ExitStack() as stack:
-            document = pypdfium2.PdfDocument(pdf_bytes)
-            stack.callback(document.close)
+        with open_pdf_document(pdf_bytes) as document, ExitStack() as stack:
             if page > len(document):
                 raise KnowledgeError("GENERATION_VISUAL_PAGE_INVALID", "指定页不在固定 PDF 的物理页范围内。", 422)
             pdf_page = document[page - 1]
@@ -54,11 +53,12 @@ def render_page_png(pdf_bytes: bytes, page: int) -> bytes:
             scale = min(MAX_PAGE_IMAGE_SCALE, math.nextafter(MAX_PAGE_IMAGE_SIDE / max(width, height), 0))
             bitmap = pdf_page.render(scale=scale)
             stack.callback(bitmap.close)
-            image: Image.Image = bitmap.to_pil()
-            stack.callback(image.close)
-            if max(image.size) > MAX_PAGE_IMAGE_SIDE or image.width * image.height > MAX_PAGE_IMAGE_PIXELS:
+            raster: Image.Image = bitmap.to_pil()
+            stack.callback(raster.close)
+            if max(raster.size) > MAX_PAGE_IMAGE_SIDE or raster.width * raster.height > MAX_PAGE_IMAGE_PIXELS:
                 raise KnowledgeError("GENERATION_VISUAL_IMAGE_TOO_LARGE", "PDF 页图超过视觉输入像素上限。", 422)
-            output = stack.enter_context(BytesIO())
+            image = raster.copy()  # Detach from the native bitmap before encoding.
+        with closing(image), BytesIO() as output:
             image.save(output, format="PNG")
             if output.tell() > MAX_PAGE_IMAGE_BYTES:
                 raise KnowledgeError("GENERATION_VISUAL_IMAGE_TOO_LARGE", "PDF 页图超过视觉输入字节上限。", 422)

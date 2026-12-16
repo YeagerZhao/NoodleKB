@@ -7,6 +7,8 @@ scanned captions have been found. Verify crops against the original page.
 from contextlib import closing
 import re
 
+from .generation_pdfium import open_pdf_document
+
 _CAPTION = re.compile(
     r"^[^\S\r\n]*(?P<kind>Figure|Fig\.?|Table|[\u56fe\u5716\u8868])[^\S\r\n]*"
     r"(?P<number>[A-Z]?[0-9]+(?:[.-][0-9]+)*(?:\([a-z]\))?)[^\S\r\n]*"
@@ -35,8 +37,6 @@ def numbered_caption_candidates(page_texts):
 
 def numbered_pdf_inventory(pdf_bytes):
     """Return text-layer candidates plus pages that need OCR or manual inspection."""
-    import pypdfium2
-
     no_text_pages = []
 
     def read_pages(doc):
@@ -47,7 +47,7 @@ def numbered_pdf_inventory(pdf_bytes):
                     no_text_pages.append(page_number + 1)
                 yield text
 
-    with closing(pypdfium2.PdfDocument(pdf_bytes)) as doc:
+    with open_pdf_document(pdf_bytes) as doc:
         return {"page_count": len(doc),
                 "numbered_caption_candidates": list(numbered_caption_candidates(read_pages(doc))),
                 "no_text_pages": no_text_pages}

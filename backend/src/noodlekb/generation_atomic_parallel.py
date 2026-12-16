@@ -14,6 +14,7 @@ from .generation_diagnostics import RECOVERY_POLICY, budgeted_permit, retryable
 from .generation_atomic_outline import checked_atomic_outline
 from .generation_contracts import atom_input_hash, canonical_hash, checked_atom, checked_plan, rejected
 from .generation_delivery import (PARTIAL_SECTION_ERROR_CODES, checked_delivery_atom, section_failure)
+from .generation_pdfium import open_pdf_document
 from .generation_planning import SECTION_PLAN_VERSION, compiled_atoms
 from .models import FileRevision
 
@@ -38,7 +39,7 @@ def read_outline(service, revision_id):
         data = service._snapshot_bytes(revision)
     rows = []
     try:
-        with closing(pypdfium2.PdfDocument(data)) as pdf:
+        with open_pdf_document(data) as pdf:
             for item in pdf.get_toc():
                 dest = item.get_dest()
                 if dest is not None:
