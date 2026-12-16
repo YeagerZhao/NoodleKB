@@ -17,6 +17,15 @@ from .note_files import normalize_note_path
 BOOK_PARENT = "book-parent-v1"
 
 
+def blocked_chapters(job):
+    """Frozen drafts cannot be filled in by replaying their existing review."""
+    if job["state"] != "FAILED" or job["input"].get("kind") != BOOK_PARENT:
+        return {}
+    return {key: row["job_id"] for key, row in job["progress"].get("chapters", {}).items()
+            if row.get("state") == "FAILED" and row.get("error_code") == "GENERATION_DRAFT_NOT_READY"
+            and row.get("job_id")}
+
+
 def book_progress(job):
     """Match chapter receipts to the frozen plan, including while a retry is underway."""
     plan = job["input"]["book_plan"]
@@ -37,8 +46,11 @@ def book_progress(job):
         elif previous.get("error_code"):
             row["error_code"] = previous["error_code"]
         rows.append(row)
-    return {"chapters": rows, "total": len(rows), "saved": sum("note_id" in row for row in rows),
-            "output_dir": job["input"]["output_dir"], "exclusions": plan["exclusions"]}
+    result = {"chapters": rows, "total": len(rows), "saved": sum("note_id" in row for row in rows),
+              "output_dir": job["input"]["output_dir"], "exclusions": plan["exclusions"]}
+    if blocked := blocked_chapters(job):
+        result["restart_blocked"] = canonical_hash(blocked)
+    return result
 
 
 def _get_by_key_or_none(generator, key):
@@ -106,9 +118,12 @@ def submit_book(generator, file_id, output_dir, key, preview_hash, outputs, excl
     return generator.jobs.create(key, digest, inputs)
 
 
-def _ensure_chapter(generator, parent_id, inputs, chapter, material):
+def _ensure_chapter(generator, parent_id, inputs, chapter, material, *, restart_of=None):
     output_id = chapter["output_id"]
-    parent_key = hashlib.sha256((parent_id + ":" + output_id).encode("ascii")).hexdigest()
+    key = parent_id + ":" + output_id
+    if restart_of:
+        key += ":" + restart_of
+    parent_key = hashlib.sha256(key.encode("ascii")).hexdigest()
     child_key = "book-chapter:" + parent_key
     scope = {"page_start": chapter["start_page"], "page_end": chapter["end_page"]}
     scoped = chapter_material(material, scope, chapter_title=chapter["title"])
@@ -162,7 +177,8 @@ def run_book(generator, parent):
             if results.get(output_id, {}).get("state") == "COMPLETED":
                 continue
             try:
-                child=_ensure_chapter(generator,job_id,inputs,chapter,material)
+                restart = parent["progress"].get("chapter_restarts", {}).get(output_id)
+                child=_ensure_chapter(generator,job_id,inputs,chapter,material,restart_of=restart)
                 generator.jobs.change(job_id, progress={"active_chapter": {
                     "output_id": output_id, "job_id": child["job_id"]}})
                 item=generator.run(child["job_id"])

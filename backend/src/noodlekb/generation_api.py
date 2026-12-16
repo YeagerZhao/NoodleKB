@@ -238,8 +238,9 @@ def install_generation_routes(app, require_actor, require_owner):
         return app.state.generation.review_figures(job_id,body.model_dump(),actor)
 
     @router.post("/{job_id}/resume")
-    def resume(request: Request, job_id: str, actor: Annotated[Actor, Depends(require_actor)]):
+    def resume(request: Request, job_id: str, actor: Annotated[Actor, Depends(require_actor)],
+               restart_blocked: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
         require_model_permission(request)
-        return response(app.state.generation.resume(job_id, actor=actor), 202)
+        return response(app.state.generation.resume(job_id, actor=actor, restart_blocked=restart_blocked), 202)
 
     app.include_router(router)

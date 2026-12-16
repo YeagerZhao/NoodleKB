@@ -15,7 +15,7 @@ export type BookRequest = {
 }
 export type BookCounts = {total:number; saved:number}
 export type BookProgress = BookCounts & {
-  output_dir:string; exclusions:Exclusion[]
+  output_dir:string; exclusions:Exclusion[]; restart_blocked?:string
   chapters:(Chapter & {output_id:string;state:string;error_code?:string;note_id?:string;revision_id?:string})[]
 }
 
@@ -127,6 +127,7 @@ export function Chapters({book,read,reason,stale}:{
 }) {
   return <div className="book-results">
     <small>保存目录 · {book.output_dir}</small>
+    {book.saved>0 && <small>模型可能漏掉条件或混淆对象。打开生成的笔记，点「更多 → 出处页」核对原文。</small>}
     <ol aria-label="各章保存结果">{book.chapters.map(row=>{
       const {note_id,revision_id,title}=row
       return <li key={row.output_id} aria-current={row.state==='RUNNING'&&!stale?'step':undefined}>

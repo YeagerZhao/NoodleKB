@@ -92,7 +92,8 @@ export const api = {
     generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
   generationHistory: (signal:AbortSignal) => request<GenerationSummary[]>('/v1/workbench/generation-history',{signal}),
   generation: (id:string, signal:AbortSignal) => request<Generation>(task(id),{signal:pollSignal(signal)}),
-  resume: (id:string) => request<Generation>(task(id)+'/resume',{method:'POST'}),
+  resume: (id:string, restart?:string) => request<Generation>(
+    task(id)+'/resume'+(restart ? '?restart_blocked='+encodeURIComponent(restart) : ''),{method:'POST'}),
   draft: (id:string) => request<string>(task(id)+'/draft',undefined,true),
   noteHistory: (source:FixedSource,id:string,offset:number,signal:AbortSignal) =>
     request<Revision[]>('/v1/workbench/notes/'+encodeURIComponent(id)+'/history?'+

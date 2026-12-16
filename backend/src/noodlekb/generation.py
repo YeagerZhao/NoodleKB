@@ -24,7 +24,7 @@ from .generation_planning import SECTION_PLAN_VERSION, SECTION_RENDER_POLICY, co
 from .generation_material import read_pdf_material
 from .generation_document_plan import document_output_preview, service_document_output_preview
 from .generation_book_plan import chapter_material
-from .generation_book_runner import BOOK_PARENT, run_book
+from .generation_book_runner import BOOK_PARENT, blocked_chapters, run_book
 from .generation_render import render_note
 from .generation_illustrations import attach_illustrations, ILLUSTRATION_POLICY
 from .generation_figure_assets import POLICY as FIGURE_POLICY, SUPPORTED_POLICIES, freeze_assets
@@ -251,7 +251,7 @@ class GenerationService:
         job = self.jobs.find(idempotency_key)
         return job | {"diagnostics": outcome_projection(job)}
 
-    def resume(self, job_id, *, actor=OWNER):
+    def resume(self, job_id, *, actor=OWNER, restart_blocked=None):
         require_owner(actor)
         if not self._run_lock.acquire(blocking=False):
             raise KnowledgeError("GENERATION_BUSY", "生成任务正在执行。", 409)
@@ -267,7 +267,16 @@ class GenerationService:
             if self._recover_receipt(job):
                 return self.jobs.get(job_id)
             self._material(job)
-            return self.jobs.change(job_id, state="QUEUED", error_code=None)
+            blocked = blocked_chapters(job)
+            progress = None
+            if blocked or restart_blocked is not None:
+                if not blocked or restart_blocked != canonical_hash(blocked):
+                    raise KnowledgeError("GENERATION_RESTART_REQUIRED",
+                                         "请刷新任务，核对草稿受阻的章节后再重新生成。", 409)
+                # Record the explicit new attempt before the worker runs. Restarts after
+                # interruption reuse that child, including its send budget and receipt.
+                progress = {"chapter_restarts": job["progress"].get("chapter_restarts", {}) | blocked}
+            return self.jobs.change(job_id, state="QUEUED", error_code=None, progress=progress)
         finally:
             self._run_lock.release()
 

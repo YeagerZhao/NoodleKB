@@ -70,7 +70,8 @@ function errorReason(code:string) {
     NOTE_TARGET_CONFLICT:'保存路径已有笔记，已保留原笔记。请换一个路径重新生成。',
     FIGURE_REVIEW_REQUIRED:'仍有配图需要处理，未保存正式笔记。',
     FIGURE_REVIEW_UNRESOLVED:'配图还有未解决的问题，未保存正式笔记。',
-    GENERATION_DRAFT_NOT_READY:'草稿仍有实质问题，未保存正式笔记。',
+    GENERATION_DRAFT_NOT_READY:'草稿不完整或未通过检查，尚未保存正式笔记。',
+    GENERATION_RESTART_REQUIRED:'章节状态已变化，请重新打开任务核对。',
     GENERATION_BOOK_PARTIAL:'部分章节未完成。继续时会保留已保存的章节。',
     GENERATION_INVALID_EVIDENCE:'引文未通过来源范围校验，未保存。请核对章节范围后重新生成。',
     GENERATION_INVALID_OUTPUT:'模型返回的正文结构无效，未保存。请重新生成。',
@@ -387,9 +388,10 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       {unknown && !job && <button disabled={busy || !cloud} onClick={()=>void perform(()=>send(tracked))}>用同一提交键重试</button>}
       {tracked.jobId && !job && watchError && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>停止跟踪</button>}
       {!stopped && watchError && <button disabled={busy} onClick={()=>setWatch(x=>x+1)}>重新查询</button>}
+      {book?.restart_blocked && <p>草稿受阻的章节需要整章重新调用模型，可能产生费用。已保存的章节不会重写。</p>}
       {job?.state === 'FAILED' && !figurePending && <button disabled={busy || !cloud} onClick={()=>void perform(async ()=>{
-        setDraft(undefined);setJob(await api.resume(job.job_id))
-      })}>从已有进度继续</button>}
+        setDraft(undefined);setJob(await api.resume(job.job_id,book?.restart_blocked))
+      })}>{book?.restart_blocked?'重新生成受阻章节并继续':'从已有进度继续'}</button>}
       {job?.state === 'FAILED' && (result?.draft_available === true) &&
         <button disabled={busy} onClick={()=>void perform(async()=>setDraft(await api.draft(job.job_id)))}>查看未保存草稿</button>}
       {stopped && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>关闭任务卡</button>}

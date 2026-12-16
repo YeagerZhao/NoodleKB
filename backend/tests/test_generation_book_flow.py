@@ -52,10 +52,10 @@ def test_book_parent_partial_then_resume_reuses_published_chapter(pdf_service,mo
              dict(title="Second",start_page=2,end_page=page_count)]
     parent=books.submit_book(generator,file_id,"notes/book","test-book",preview["preview_hash"],outputs,[],actor=OWNER)
     actual=books._ensure_chapter
-    def fail_second_once(g,parent_id,inputs,chapter,material):
+    def fail_second_once(g,parent_id,inputs,chapter,material,**kwargs):
         if chapter["output_id"]=="chapter-002":
             raise KnowledgeError("GENERATION_ANSWER_TIMEOUT","controlled",502)
-        return actual(g,parent_id,inputs,chapter,material)
+        return actual(g,parent_id,inputs,chapter,material,**kwargs)
     monkeypatch.setattr(books,"_ensure_chapter",fail_second_once)
     first=generator.run(parent["job_id"])
     assert first["state"]=="FAILED",first
@@ -76,7 +76,8 @@ def test_book_parent_partial_then_resume_reuses_published_chapter(pdf_service,mo
     assert "?page=2" not in first_note["markdown"] and "?page=1" not in second_note["markdown"]
 
 
-def test_browser_book_permissions_recovery_and_individual_receipts(database, roots):
+@pytest.mark.parametrize("failure", ["GENERATION_ANSWER_TIMEOUT", "GENERATION_DRAFT_NOT_READY"])
+def test_browser_book_permissions_recovery_and_individual_receipts(database, roots, failure):
     route = "/v1/note-generation"
     history = "/v1/workbench/generation-history"
     observed = []
@@ -85,7 +86,7 @@ def test_browser_book_permissions_recovery_and_individual_receipts(database, roo
         def plan(self, material, before_send):
             observed.append(client.get(task).json())
             if len(observed) == 1:
-                raise KnowledgeError("GENERATION_ANSWER_TIMEOUT", "controlled", 502)
+                raise KnowledgeError(failure, "controlled", 502)
             return super().plan(material, before_send)
 
     with TestClient(app_for(database, roots), base_url=ORIGIN) as client:
@@ -126,13 +127,25 @@ def test_browser_book_permissions_recovery_and_individual_receipts(database, roo
         partial = client.get(task).json()
         assert partial["state"] == "FAILED" and partial["book"]["saved"] == 1
         failed, saved = partial["book"]["chapters"]
-        assert failed["error_code"] == "GENERATION_ANSWER_TIMEOUT" and "note_id" not in failed
+        assert failed["error_code"] == failure and "note_id" not in failed
         assert saved["note_id"] and saved["revision_id"]
         assert [row["book"] for row in client.get(history).json()] == [{"total": 2, "saved": 1}]
-        assert client.post(task + "/resume", headers=SAME).json()["book"]["saved"] == 1
+        original = partial["result"]["chapters"]["chapter-001"]["job_id"]
+        params = {}
+        if failure == "GENERATION_DRAFT_NOT_READY":
+            assert client.post(task + "/resume", headers=SAME).status_code == 409
+            assert client.post(task + "/resume?restart_blocked=" + "0" * 64, headers=SAME).status_code == 409
+            params["restart_blocked"] = partial["book"]["restart_blocked"]
+        assert client.post(task + "/resume", headers=SAME, params=params).json()["book"]["saved"] == 1
+        if params:
+            assert client.post(task + "/resume", headers=SAME, params=params).status_code == 409
         generator.run(job_id)
         assert len(observed) == 3 and observed[-1]["book"]["chapters"][1] == saved
         complete = client.get(task).json()
+        current = complete["result"]["chapters"]["chapter-001"]["job_id"]
+        assert (current != original) == bool(params)
+        if params:
+            assert generator.jobs.get(original)["state"] == "FAILED"
         assert complete["state"] == "COMPLETED" and complete["book"]["saved"] == 2
         assert [row["job_id"] for row in client.get(history).json()] == [job_id]
         for chapter in complete["book"]["chapters"]:
