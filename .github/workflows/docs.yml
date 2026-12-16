@@ -17,3 +17,8 @@ jobs:
           python-version: "3.12"
       - name: Check documentation and repository boundaries
         run: python scripts/check_docs.py
+      - name: Check public fixtures and initialize an empty demo checkout
+        run: |
+          python scripts/check_g0_samples.py
+          python scripts/init_demo.py
+          cmp evals/fixtures/g0/source/guide.md knowledge/guide.md

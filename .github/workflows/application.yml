@@ -24,7 +24,12 @@ jobs:
           python -m pip install uv
           uv sync --locked --python 3.12
       - name: Run offline retrieval and workbench checks
-        run: uv run --no-sync pytest -q tests/test_hybrid.py tests/test_embeddings.py tests/test_lexical_tokens.py tests/test_workbench_chat_evidence.py -k "not pg"
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_hybrid.py tests/test_embeddings.py tests/test_lexical_tokens.py
+          tests/test_workbench_chat_evidence.py
+          tests/test_part_retrieval.py::test_duplicate_pdf_text_is_removed_before_rerank_within_each_route_only
+          -k "not pg"
 
   workbench:
     runs-on: ubuntu-latest
