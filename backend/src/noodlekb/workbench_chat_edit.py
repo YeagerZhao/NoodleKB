@@ -15,7 +15,7 @@ from .markdown import markdown_lines, parse_markdown
 from .note_files import require_note_edit_supported
 from .retrieval import check_retrieval_scope
 from .workbench_chat_evidence import SOURCE_KEYS, read_source_page, search_in_scope
-from .workbench_chat_followup import source_page
+from .workbench_chat_followup import source_pages
 from .workbench_chat_graph import Contract, Model, _page_evidence
 from .workbench_chat_store import authorized, missing, owner, project, turns
 
@@ -153,7 +153,7 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
         heads = [head]
         initial_steps.append(Step(action="read_note_section", section=pinned))
         if "页" not in question and not re.search(r"\bpage\b", question, re.I):
-            if page_hint := source_page(task, note, head):
+            for page_hint in source_pages(task, note, head):
                 initial_steps.append(Step(action="read_source_page", page=page_hint))
     headings = [{"section": h["line_start"], "path": h["section_path"]} for h in heads
                 if h["level"] > 1 and not any(h["line_start"] < k["line_start"] <= h["line_end"] for k in heads)]
@@ -217,6 +217,8 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
                 raise _fail("CHAT_EDIT_SOURCE", "原页不在该笔记的来源范围内。")
             page = read_source_page(service, actor, scope, scope[0], cmd.page)
             items, _ = _page_evidence(page)
+            # Short unambiguous IDs are easier to copy than 24-digit hashes.
+            items = [item | {"evidence_id": f"p{cmd.page}-{i}"} for i, item in enumerate(items, 1)]
         elif cmd.action == "read_note_section":
             stage("reading_section")
             if state.get("section") not in (None, cmd.section):
@@ -259,11 +261,14 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
                  "selected_by": "runtime" if len(state["admitted"]) < len(initial_steps) else "model"}
         if tools is not None:
             tools.append(entry)
+        started = monotonic()
         try:
             result = perform(state)
         except KnowledgeError as error:
             entry["result"] = error.code
             raise
+        finally:
+            entry["seconds"] = round(monotonic() - started, 4)
         if "outcome" in result:
             outcome = result["outcome"]
             entry["result"] = outcome.get("reason", outcome["status"])

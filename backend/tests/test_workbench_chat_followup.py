@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from noodlekb.workbench_chat_followup import edit_request, source_page
+from noodlekb.workbench_chat_followup import edit_request, source_pages
 from test_generation_api import FakeGenerationModel, source_pdf
 from test_workbench_chat import body, client_for
 from test_workbench_chat_edit import resolve
@@ -23,15 +23,17 @@ def test_direct_section_request_only():
         assert edit_request(text) is None
 
 
-def test_only_unique_page_can_be_prefetched():
+def test_prefetch_requires_unambiguous_manifest_and_room_to_propose():
     task = {"previous_line": None}
     head = {"title": "Identity", "line_start": 12}
     ids = ["p5-b11", "p5-b12"]
     note = {"assembly_manifest": {"sections": [{"title": "Identity", "atom_keys": ["a"]}],
                                   "atoms": [{"atom_key": "a", "evidence_ids": ids}]}}
-    assert source_page(task, note, head) == 5
+    assert source_pages(task, note, head) == (5,)
     ids.append("p6-b13")
-    assert source_page(task, note, head) is None
+    assert source_pages(task, note, head) == (5, 6)
+    ids.append("p7-b11")
+    assert source_pages(task, note, head) == ()
 
 
 class Model:

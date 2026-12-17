@@ -50,7 +50,7 @@ ACTIVE = "running"
 CHAT_GENERATION_PREFIX = "chat-gen:"
 TERMINAL = {
     "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
-    "forbidden", "failed", "interrupted", "edit_preview", "generation_ready",
+    "forbidden", "failed", "interrupted", "edit_preview", "generation_ready", "organization",
 }
 
 
@@ -108,13 +108,15 @@ class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None, resolve_task=None):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None, resolve_task=None, context_key=None):
         actor_id = owner(actor)
         identity = [thread_id, question, scope if browse_scope is None else browse_scope]
         if allow_generation_cloud:
             identity.append(True)
         if edit_target:
             identity.append({"edit": edit_target})
+        if context_key:
+            identity.append(context_key)
         if authorized_preset:
             # Preserve existing query-only receipts across upgrades. Enhanced adds permissions.
             identity.append({"query_cloud": True})
@@ -202,6 +204,33 @@ class ChatStore:
             return [{"question": row["question"], "answer": "\n".join(
                 p["text"] for p in row["result"]["paragraphs"])[:2000]}
                 for row in reversed(rows) if set(map(tuple, row["scope"])) <= allowed]
+
+    def last_plan(self, actor, thread_id):
+        """Only a server-recorded receipt in this owner's thread can bind a follow-up."""
+        if not actor.is_owner:
+            return None
+        with Session(self.engine) as session:
+            row = session.execute(select(turns.c.result, turns.c.scope).where(
+                turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id,
+                turns.c.status.not_in((ACTIVE, "forbidden")),
+                turns.c.result["organization"]["plan_id"].astext.is_not(None),
+            ).order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(1)).first()
+            if row:
+                authorized(session, actor, row.scope)
+                org = row.result["organization"]
+                return org["plan_id"], tuple(map(tuple, row.scope)) if org.get("selected") else ()
+
+    def bind_context(self, actor, turn_id, execution_id, organization, scope):
+        """Checkpoint a tool receipt before continuing. Never replay a filesystem write."""
+        with Session(self.engine) as session, session.begin():
+            authorized(session, actor, scope)
+            changed = session.execute(update(turns).where(
+                turns.c.owner_id == owner(actor), turns.c.turn_id == turn_id,
+                turns.c.execution_id == execution_id, turns.c.status == ACTIVE,
+                turns.c.lease_expires_at > func.clock_timestamp(),
+            ).values(scope=scope, result={"organization": organization}))
+            if not changed.rowcount:
+                raise ExecutionEnded
 
     def read(self, actor, turn_id, after=None):
         with Session(self.engine) as session, session.begin():

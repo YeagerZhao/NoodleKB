@@ -4,7 +4,10 @@ from uuid import uuid4
 import pytest
 
 from noodlekb import organization_graph
+from noodlekb.access import OWNER, Actor
 from noodlekb.answers import AnswerError
+from noodlekb.errors import KnowledgeError
+from noodlekb.workbench_organization import Command, get_plan, run_command
 from test_organization_graph import Classifier
 from test_workbench_organization import AGENT, PLANS, library, windows
 from test_workbench_session import SAME, login_with_models
@@ -48,6 +51,66 @@ def planner(library, monkeypatch):
         return service.sync_markdown(path)
 
     return client, root, put, model
+
+
+def test_chat_tool_pins_versions_before_classification_and_shares_http_receipts(planner):
+    client, root, put, model = planner
+    service = client.app.state.service
+    doc = put("1.md", "# 天文学课程")
+    put("2.md", "# 未选择")
+    selected = ((doc["file_id"], doc["revision_id"], doc["view_id"]),)
+    model.answers = iter([place(1, "天文学")])
+
+    def preview(refs, *, cloud=True, actor=OWNER, request_id=None):
+        return run_command(service, actor, Command(request_id=request_id or uuid4(), prefix="00_inbox",
+                           text="把收件箱里的文件按课程归类"), allow_cloud=cloud, guard=lambda: None,
+                           model=model, selected=refs)
+
+    with pytest.raises(KnowledgeError) as denied:
+        preview(selected, actor=Actor(client_id="reader"))
+    assert denied.value.status == 403
+    for invalid in [(), ((doc["file_id"], doc["revision_id"], str(uuid4())),)]:
+        with pytest.raises(KnowledgeError):
+            preview(invalid)
+    assert not model.calls
+    local = preview(selected, cloud=False)
+    assert local["action"] == "preview" and not model.calls
+    plan = preview(selected)["plan"]
+    assert len(plan["items"]) == len(model.calls) == 1
+    assert plan["items"][0]["file_id"] == doc["file_id"]
+    assert client.get(PLANS + plan["plan_id"], headers=SAME).json() == plan
+    with pytest.raises(KnowledgeError):
+        get_plan(service, Actor(client_id="reader"), plan["plan_id"])
+    assert (root / "00_inbox/1.md").exists()
+    put("1.md", "# 已改变")
+    with pytest.raises(KnowledgeError) as changed:
+        preview(selected)
+    assert changed.value.code == "ORGANIZATION_SOURCE_CHANGED"
+    assert len(model.calls) == 1
+
+
+@windows
+def test_chat_tool_selects_original_ordinals_without_broadening_or_duplicate_moves(planner):
+    client, root, put, model = planner
+    service = client.app.state.service
+    for name in ("1.md", "课程-2.md", "课程-3.md"):
+        put(name, "# 测试")
+    plan = invoke(client, "按规则预览整理收件箱")["plan"]
+    assert [i["status"] for i in plan["items"]] == ["clarify", "ready", "ready"]
+    command = Command(request_id=uuid4(), text="执行刚才的计划", plan_id=plan["plan_id"])
+
+    def execute(positions):
+        return run_command(service, OWNER, command, allow_cloud=False, guard=lambda: None, positions=positions)
+
+    for positions in ([], [0], [4], [2, 1], [2, 2], [True]):
+        with pytest.raises(KnowledgeError):
+            execute(positions)
+    assert len(list((root / "00_inbox").iterdir())) == 3
+    result = execute([2])
+    assert execute([2]) == result
+    assert result["plan"] == get_plan(service, OWNER, plan["plan_id"])
+    assert result["plan"]["items"][1]["operation"]["state"] == "COMPLETED"
+    assert (root / "00_inbox/课程-3.md").exists() and not model.calls
 
 
 @windows

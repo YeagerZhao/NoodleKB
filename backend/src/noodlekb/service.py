@@ -77,6 +77,8 @@ class FileService:
         # A discovery snapshot must not race a managed rename. Always take
         # this before _write_lock and never reacquire it from single-file sync.
         self._inventory_lock = threading.Lock()
+        self._organization_decisions = threading.Lock()
+        self._organization_continuing = set()
         self.warmup_timing = {}
 
     def start(self):

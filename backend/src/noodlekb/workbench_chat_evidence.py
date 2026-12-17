@@ -150,3 +150,28 @@ def read_source_page(service, actor, selected_sources, source, physical_page):
     return {**identity, "physical_page": physical_page, "page_count": document["page_count"],
             "blocks": [{"locator": {"page": physical_page, "block_id": block["block_id"]},
                         "quote": block["text"]} for block in document["blocks"]]}
+
+
+def overview_evidence(service, actor, scope, guard):
+    """One bounded opening excerpt per version for a cross-document overview."""
+    _selection(actor, scope)
+    with Session(service.engine) as session:
+        kinds = dict(session.execute(select(SourceFile.file_id, SourceFile.kind).where(
+            SourceFile.file_id.in_([ref[0] for ref in scope]))).all())
+    result = []
+    for index, ref in enumerate(scope, 1):
+        guard()
+        identity = dict(zip(SOURCE_KEYS, ref, strict=True))
+        if kinds.get(ref[0]) == "PDF":
+            blocks = read_source_page(service, actor, scope, ref, 1)["blocks"]
+            quote = "\n".join(b["quote"] for b in blocks if b["quote"].strip())[:1200]
+            if quote:
+                result.append({**identity, "evidence_id": f"S{index}", "quote": quote,
+                               "locator": {"page": 1}})
+        else:
+            doc = service.read_revision(**identity, actor=actor)
+            quote = doc["text"][:1200].strip()
+            if quote:
+                result.append({**identity, "evidence_id": f"S{index}", "quote": quote,
+                               "locator": {"line_start": 1, "line_end": len(doc["text"][:1200].splitlines())}})
+    return result

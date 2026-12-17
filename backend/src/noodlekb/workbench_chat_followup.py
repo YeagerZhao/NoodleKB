@@ -43,27 +43,27 @@ def edit_request(text):
     return None
 
 
-def source_page(task, note, head):
-    """Use a unique locator as a read hint, never as evidence for the new proposal."""
+def source_pages(task, note, head):
+    """Read all uniquely mapped pages only if they fit the four-action edit budget."""
     if head["line_start"] == task["previous_line"]:
-        return task.get("prior_page")
+        return (task["prior_page"],) if task.get("prior_page") else ()
     manifest = note.get("assembly_manifest") or {}
     # Match the actual title, not an assumed section index == page number.
     sections = [s for s in manifest.get("sections", []) if s["title"] == head["title"]]
     if len(sections) != 1:
-        return None
+        return ()
     keys = set(sections[0]["atom_keys"])
     atoms = [a for a in manifest["atoms"] if a["atom_key"] in keys]
     if len(atoms) != len(keys):
-        return None
+        return ()
     pages = set()
     for atom in atoms:
         for unit in atom["evidence_ids"]:
             match = re.fullmatch(r"p([1-9][0-9]*)-b[0-9]+", unit)
             if not match:
-                return None
+                return ()
             pages.add(int(match[1]))
-    return next(iter(pages)) if len(pages) == 1 else None
+    return tuple(sorted(pages)) if len(pages) <= 2 else ()
 
 
 def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):

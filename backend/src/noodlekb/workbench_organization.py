@@ -1,6 +1,5 @@
 """Owner-only organization. Preview freezes a candidate, execution trusts only its stored copy."""
 import re
-from threading import Lock
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -10,7 +9,7 @@ from . import organization_operations as moves
 from .access import OWNER
 from .errors import KnowledgeError
 from .organization_commands import assignment, classification_mode, intent
-from .organization_plan import build_plan, check_destination, current_rule_digest
+from .organization_plan import build_plan, check_destination, current_rule_digest, require_organizer
 from .organization_store import read_plan, reject_plan, reserve_plan
 from .workbench_session import require_model_permission
 
@@ -75,6 +74,12 @@ def _public(service, plan):
     return {**plan, "items": items, "remaining_count": remaining}
 
 
+def get_plan(service, actor, plan_id):
+    """Read an existing plan plus the latest per-file receipts, never re-plan."""
+    require_organizer(actor)
+    return _public(service, read_plan(service, str(plan_id)))
+
+
 def _check_plan(service, plan):
     if plan["rejected"]:
         _fail("REJECTED", "该计划已取消，请重新预览。")
@@ -98,22 +103,28 @@ def _impact(service, item, client_id):
             item["reason"] = "仅在确认后移动并向指定客户端授权此修订及关联笔记。"
 
 
-def _model_access(request):
+def _owner_access(request):
     if "authorization" not in request.headers:
         actor = request.app.state.browser_sessions.authenticate(request, request.app.state.access)
         if not actor.is_owner:
             _fail("OWNER_REQUIRED", "需要本人登录。")
+
+
+def _model_access(request):
+    _owner_access(request)
     require_model_permission(request)
 
 
-def _preview(service, body, request, *, action="preview", model=None, goal="", previous_id=None):
+def _preview(service, body, check_cloud, *, action="preview", model=None, goal="", previous_id=None, selected=None):
     if body.intelligent:
-        _model_access(request)
+        check_cloud()
         if not service.allow_generation_cloud:
             raise KnowledgeError("ORGANIZATION_CLOUD_DISABLED", "服务未允许使用模型分类。", 403)
 
     def build():
         ids = None if body.file_ids is None else [str(i) for i in body.file_ids]
+        if selected is not None:
+            ids = [ref[0] for ref in selected]
         if previous_id:
             previous = read_plan(service, previous_id)
             _check_plan(service, previous)
@@ -125,6 +136,10 @@ def _preview(service, body, request, *, action="preview", model=None, goal="", p
                 _fail("BATCH_CHANGED", "原计划已无待继续的资料，请查阅原计划。")
             ids = list(pending)
         plan = build_plan(service, OWNER, prefix=body.prefix, file_ids=ids, autonomous=body.intelligent)
+        if selected is not None:
+            current = {(i["file_id"], i["revision_id"], i["view_id"]) for i in plan["items"]}
+            if current != set(selected):
+                _fail("SOURCE_CHANGED", "所选资料的修订或解析视图已变化，请重新选择。")
         if previous_id:
             for item in plan["items"]:
                 old = pending[item["file_id"]]
@@ -138,7 +153,7 @@ def _preview(service, body, request, *, action="preview", model=None, goal="", p
             plan["preference"] = previous.get("preference", "") if previous_id else (preference[0] if preference else "")
             plan = enrich_plan(service, OWNER, plan, allow_cloud=True, model=model,
                                goal=plan["preference"] if previous_id else goal,
-                               max_calls=24, timeout_seconds=120, check_permission=lambda: _model_access(request))
+                               max_calls=24, timeout_seconds=120, check_permission=check_cloud)
         for item in plan["items"]:
             _impact(service, item, body.share_client_id)
         return plan
@@ -146,6 +161,8 @@ def _preview(service, body, request, *, action="preview", model=None, goal="", p
     identity = [action, body.model_dump(mode="json")]
     if previous_id or goal:
         identity.append(previous_id or goal)
+    if selected is not None:
+        identity.append(selected)
     return reserve_plan(service, str(body.request_id), identity, build)
 
 
@@ -187,7 +204,7 @@ def _assigned(service, plan_id, body):
     return result
 
 
-def _execute(service, plan, file_ids, confirm_share=False):
+def _execute(service, plan, file_ids, confirm_share=False, *, guard=None):
     selected = set(file_ids)
     items = [i for i in plan["items"] if i["file_id"] in selected]
     if len(items) != len(selected) or any(i["status"] != "ready" for i in items):
@@ -219,6 +236,8 @@ def _execute(service, plan, file_ids, confirm_share=False):
         if not items:
             _fail("RULE_CHANGED", "整理规则已变化，请重新预览。")
     for item in items:
+        if guard:
+            guard()
         moves.execute_move(service, OWNER, {**item, "rule_digest": plan["rule_digest"]},
                            idempotency_key=_key(plan, item), confirm_share=confirm_share)
     return _public(service, plan)
@@ -236,7 +255,19 @@ def _answer(action, message, plan=None):
     return dict(action=action, message=message, plan=plan)
 
 
-def _respond(service, request, body, decisions, model, continuing):
+def run_command(service, actor, body: Command, *, allow_cloud: bool, guard, model=None,
+                selected=None, positions=None, implicit_cloud=True):
+    """Run an owner command from chat or the dedicated endpoint, using the same plan and locks."""
+    require_organizer(actor)
+    guard()
+
+    def check_cloud():
+        if allow_cloud is not True:
+            raise KnowledgeError("WEB_CLOUD_DISABLED", "本次未授权模型服务。", 403)
+        guard()
+
+    decisions = service._organization_decisions
+    continuing = service._organization_continuing
     text = body.text.strip()
     inbox = re.search("收件箱|待整理区|00_inbox", text, re.I)
     sources = "sources" in text.lower()
@@ -246,6 +277,16 @@ def _respond(service, request, body, decisions, model, continuing):
         return _answer("clarify", "请在文件树中打开一个目标文件夹，再说“预览整理当前目录”。")
     action = intent(text, has_plan=bool(body.plan_id))
     plan_id = str(body.plan_id)
+    if selected is not None:
+        if action not in ("preview", "intelligent", "organize") or not 1 <= len(selected) <= 200:
+            _fail("SCOPE", "请选择本次要整理的原件，不可替换原计划范围。")
+        if ((inbox and body.prefix and body.prefix != "00_inbox")
+                or (sources and body.prefix and body.prefix != "sources")):
+            _fail("SCOPE", "所选资料目录与整理指令不一致，请核对。")
+        if len({ref[0] for ref in selected}) != len(selected):
+            _fail("SCOPE", "请只选择每份原件的一个版本。")
+    if positions is not None and (not positions or action != "execute" or not body.plan_id):
+        _fail("SCOPE", "请指定原计划中需要执行的项目。")
     if action == "unhandled":
         return _answer(action, "")
     if action == "continue":
@@ -262,7 +303,7 @@ def _respond(service, request, body, decisions, model, continuing):
             continuing.add(plan_id)
         try:
             plan = _preview(service, Preview(request_id=body.request_id, prefix=previous["prefix"], intelligent=True),
-                            request, action=action, model=model, previous_id=plan_id)
+                            check_cloud, action=action, model=model, previous_id=plan_id)
         finally:
             with decisions:
                 continuing.remove(plan_id)
@@ -279,6 +320,7 @@ def _respond(service, request, body, decisions, model, continuing):
             return _answer("clarify", "请先核对共享范围并确认或拒绝。", previous)
     if action in ("execute", "assign", "reject"):
         with decisions:
+            guard()
             if action == "reject":
                 return _answer("reject", "已取消未执行的计划项，已完成的操作保持不变。", _reject(service, plan_id))
             plan = read_plan(service, plan_id)
@@ -301,64 +343,73 @@ def _respond(service, request, body, decisions, model, continuing):
             if prefix.startswith("sources/"):
                 return _answer("clarify", "当前位于子目录，请明确选择整理当前目录还是整个 sources。")
             prefix = "sources"
-        intelligent = classification_mode(text, action, getattr(request.state, "workbench_cloud", False))
+        intelligent = classification_mode(text, action, allow_cloud and implicit_cloud)
         if action == "organize" and not intelligent and not re.search(r"按(?:照)?规则", text):
             return _answer("clarify", "自主整理需要本次登录授权模型。仅本地模式可先预览，或明确说“按规则整理收件箱”。")
         plan = _preview(service, Preview(request_id=body.request_id, prefix=prefix, intelligent=intelligent),
-                        request, action=action, model=model, goal=text if intelligent else "")
+                        check_cloud, action=action, model=model, goal=text if intelligent else "", selected=selected)
         if action != "organize":
             return _answer("preview", "已生成整理建议，原件未移动。", _public(service, plan))
     with decisions:
+        guard()
         # A previous identical request or another tab may have cancelled the plan.
         current = read_plan(service, plan["plan_id"])
         visible = _public(service, current) if _interrupted(current) else current
-        ready = [i["file_id"] for i in visible["items"] if i["status"] == "ready"]
+        # Ordinals refer to the immutable original order, never to a filtered list of ready items.
+        items = visible["items"]
+        if positions is not None:
+            if (any(type(n) is not int or not 1 <= n <= len(items) for n in positions)
+                    or len(set(positions)) != len(positions)):
+                _fail("SCOPE", "请核对原计划中的项目编号。")
+            items = [items[n - 1] for n in positions]
+            if any(i["status"] != "ready" for i in items):
+                _fail("NOT_READY", "请只选择计划中已核对的可归位项。")
+        ready = [i["file_id"] for i in items if i["status"] == "ready"]
         if not ready:
             return _answer("preview", "没有可直接归位的原件，请检查计划或先同步目录。", _public(service, current))
         if current.get("autonomous") and action == "organize":
-            _model_access(request)
-        result = _execute(service, current, ready)
+            check_cloud()
+        result = _execute(service, current, ready, guard=guard)
         done = sum(i.get("operation", {}).get("state") == "COMPLETED" for i in result["items"])
         return _answer("execute", f"本计划已归位 {done} 份，另有 {len(result['items']) - done} 份未完成。", result)
 
 
 def install_organization(app, require_owner, *, model=None):
     routes = APIRouter(prefix="/v1/workbench/organization", dependencies=[Depends(require_owner)])
-    # FileService already enforces a single running local instance per database.
-    # Serialize rejection/assignment with execution, not with model inference.
-    decisions = Lock()
-    continuing = set()
 
     @routes.post("/preview")
     def preview(body: Preview, request: Request):
         service = app.state.service
-        return _public(service, _preview(service, body, request, model=model))
+        return _public(service, _preview(service, body, lambda: _model_access(request), model=model))
 
     @routes.get("/plans/{plan_id}")
     def read(plan_id: UUID):
-        service = app.state.service
-        return _public(service, read_plan(service, str(plan_id)))
+        return get_plan(app.state.service, OWNER, plan_id)
 
     @routes.post("/plans/{plan_id}/assign")
     def assign(plan_id: UUID, body: Assign):
         service = app.state.service
-        with decisions:
+        with service._organization_decisions:
             return _public(service, _assigned(service, str(plan_id), body))
 
     @routes.post("/plans/{plan_id}/execute")
     def execute(plan_id: UUID, body: Execute):
         service = app.state.service
-        with decisions:
+        with service._organization_decisions:
             return _execute(service, read_plan(service, str(plan_id)),
                             [str(i) for i in body.file_ids], body.confirm_share)
 
     @routes.post("/plans/{plan_id}/reject")
     def reject(plan_id: UUID):
-        with decisions:
+        with app.state.service._organization_decisions:
             return _reject(app.state.service, str(plan_id))
 
     @routes.post("/agent")
     def agent(body: Command, request: Request):
-        return _respond(app.state.service, request, body, decisions, model, continuing)
+        # Bearer clients still need an explicit request for content classification.
+        browser_cloud = getattr(request.state, "workbench_cloud", False) is True
+        return run_command(app.state.service, OWNER, body, model=model, implicit_cloud=browser_cloud,
+                           allow_cloud=browser_cloud or "authorization" in request.headers,
+                           guard=lambda: _model_access(request) if browser_cloud else _owner_access(request))
 
     app.include_router(routes)

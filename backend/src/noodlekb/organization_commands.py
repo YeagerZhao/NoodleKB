@@ -7,7 +7,7 @@ from .errors import KnowledgeError
 # Explicit commands only. A question, negation, or arbitrary document text
 # must not authorize a move, an external call, or a sharing decision.
 _LOCATIONS = r"(?:收件箱(?:里|中|里的|中的)?|待整理区|00_inbox|当前目录|这个目录|当前文件夹|这个文件夹|sources)"
-_VERBS = r"(?:整理|归档|归位|分类|分拣)"
+_VERBS = r"(?:整理|归档|归位|分类|归类|分拣)"
 _ACTION = re.compile(
     rf"(?:按规则|按照规则|自动|直接|自主|智能|按主题|按内容|按学科|按类型|按领域)?(?:把|将)?(?:{_VERBS}(?:一下)?{_LOCATIONS}(?:的)?(?:文件|资料|原件)?|"
     rf"{_LOCATIONS}(?:的)?(?:文件|资料|原件)?(?:按规则|自动|自主|按主题|按内容|按类型)?{_VERBS})(?:吧)?(?:[，,]按(?:主题|学科|类型|内容|领域)分类)?", re.I)
@@ -35,7 +35,7 @@ def intent(text, *, has_plan):
     if has_plan and _EXECUTE.fullmatch(command) and command not in ("归档", "移动", "运行"):
         return "execute"
     if _ACTION.fullmatch(command):
-        if command.startswith("智能分类"):
+        if command.startswith(("智能分类", "智能归类")):
             return "intelligent"
         return "organize"
     if re.search("不许|不要|禁止|别动|不动|不执行|不移动|不整理|不上传|不外发|不调用|仅本地|离线|[?？]|吗|能否", command):
@@ -43,7 +43,7 @@ def intent(text, *, has_plan):
     if has_plan and re.search("共享|执行|移动|归位|取消|拒绝|目标", command):
         if not re.search("预览|先看|只看|建议|别动|不动|不移动|不要|不执行", command):
             return "clarify"
-    if not re.search(r"整理|归位|归档|分类|移动|分拣|收纳|计划", command):
+    if not re.search(r"整理|归位|归档|分类|归类|移动|分拣|收纳|计划", command):
         return "unhandled"
     if not has_plan and not re.search(_LOCATIONS + r"|文件|资料|原件", command, re.I):
         return "unhandled"
@@ -63,7 +63,7 @@ def classification_mode(text, action, cloud):
         return True
     if action == "organize":
         return cloud or bool(re.search("自主|智能|按主题|按内容|按类型|按领域|按学科", command))
-    return cloud and bool(re.search("先看|预览|看看|看一下|给.*建议|整理收件箱|整理当前文件夹|按.+分类", command))
+    return cloud and bool(re.search("先看|预览|看看|看一下|给.*建议|整理收件箱|整理当前文件夹|按.+(?:分类|归类)", command))
 
 
 def assignment(text, items):

@@ -13,11 +13,13 @@ from starlette.concurrency import run_in_threadpool
 from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
-from .workbench_chat_edit import MAX_TOOLS, Target, build_edit_graph, check_current_source, decide_proposal
+from .workbench_agent import MAX_ACTIONS, Runtime
+from .workbench_chat_edit import MAX_TOOLS, Target, check_current_source, decide_proposal
 from .workbench_chat_followup import bind_edit, edit_request
 from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
 from .workbench_discovery import Scope
-from .workbench_chat_graph import AnswerClientModel, Contract, build_graph
+from .workbench_chat_graph import AnswerClientModel, Contract
+from .workbench_organization import get_plan
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
 from .workbench_session import require_model_permission
 
@@ -39,8 +41,11 @@ class Submit(Contract):
     allow_rerank_cloud: bool = False
     browse_scope: Scope | None = None
     edit_target: Target | None = None
+    current_folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    following_source: bool = False
+    expected_plan_id: str | None = Field(default=None, min_length=36, max_length=36)
 
-    @field_validator("thread_id")
+    @field_validator("thread_id", "expected_plan_id")
     @classmethod
     def thread_uuid(cls, value):
         return str(UUID(value)) if value is not None else None
@@ -70,7 +75,9 @@ def _usage(value):
     return "unknown"
 
 
-def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False, notes=None, edit_target=None, authorized_preset=None):
+def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False,
+                 notes=None, edit_target=None, authorized_preset=None, *, folder=None, following=False,
+                 allow_cloud=False, session_guard=None, expected_plan=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -79,12 +86,15 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     task = (handle.get("result") or {}).get("task")
     tools = []
     sends = 0
+    runtime = None
 
     def update(stage, **fields):
         if not store.advance(actor, turn_id, execution_id, stage, **fields):
             raise ExecutionEnded
 
     def guard():
+        if session_guard:
+            session_guard()
         store.guard(actor, turn_id, execution_id)
         if task and edit_target:
             check_current_source(service, actor, scope)
@@ -112,21 +122,11 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
             edit_target = Target(note_id=task["note_id"], revision_id=task["revision_id"])
             guard()
         with tracing_context(enabled=False):
-            if task and task.get("reason"):
-                outcome = {"status": "needs_clarification", "reason": task["reason"]}
-            elif edit_target is not None:
-                outcome = build_edit_graph(service, notes, actor, model, stage, guard, observe,
-                                           question, scope, edit_target, turn_id, task=task, tools=tools)
-            else:
-                history = store.model_history(actor, handle["thread_id"], turn_id, scope)
-                final = build_graph(service, actor, model, stage, guard, observe,
-                                    authorized_preset=authorized_preset).invoke(
-                    {"question": question, "scope": scope, "history": history, "followup": followup, "browse_scope": browse_scope},
-                    config={"recursion_limit": 12},
-                )
-                outcome = final["outcome"]
-                if "retrieval" in final:
-                    outcome["retrieval"] = final["retrieval"]
+            runtime = Runtime(service, actor, store, handle, execution_id, scope, model, stage, guard, observe,
+                              notes=notes, edit_target=edit_target, task=task, tools=tools, followup=followup,
+                              browse=browse_scope, preset=authorized_preset, folder=folder,
+                              following=following, allow_cloud=allow_cloud, expected_plan=expected_plan)
+            outcome = runtime.invoke(question)
         status = outcome["status"]
     except ExecutionEnded:
         return
@@ -147,9 +147,15 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     end = monotonic()
     if task:
         outcome["task"] = task
-    if task or edit_target:
-        outcome["trace"] = {"tools": tools, "tool_limit": MAX_TOOLS, "model_steps": len(calls),
-                            "model_sends": sends, "stop": outcome.get("reason", status)}
+    outcome["trace"] = {"tools": tools, "tool_limit": MAX_TOOLS if task or edit_target else MAX_ACTIONS,
+                        "outer_steps": runtime.steps if runtime else 0, "outer_limit": MAX_ACTIONS,
+                        "edit_limit": MAX_TOOLS if edit_target else None,
+                        "scope": "chat", "model_steps": len(calls), "model_sends": sends,
+                        "stop": outcome.get("reason", status)}
+    if runtime and runtime.organization and status != "forbidden":
+        outcome["organization"] = runtime.organization
+        if runtime.org_trace:
+            outcome["trace"]["organization"] = runtime.org_trace
     timing = {"total_seconds": round(end - start, 4), "model_calls": calls, "stages": [
         {"stage": label, "seconds": round((stages[i + 1][1] if i + 1 < len(stages) else end) - tick, 4)}
         for i, (label, tick) in enumerate(stages)
@@ -170,6 +176,20 @@ def install_workbench_chat(app, require_actor, model):
 
     def db():
         return ChatStore(app.state.service.engine)
+
+    def present(actor, turn, cache=None):
+        # Resolve a live plan on GET only. Persist a reference, never a stale executable copy.
+        info = (turn.get("result") or {}).get("organization")
+        if actor.is_owner and info and info.get("plan_id") and turn["status"] != ACTIVE:
+            plans = {} if cache is None else cache
+            key = info["plan_id"]
+            try:
+                if key not in plans:
+                    plans[key] = get_plan(app.state.service, actor, key)
+                info["plan"] = plans[key]
+            except KnowledgeError:
+                info["message"] = "暂时无法核对该计划，请检查原操作回执。"
+        return turn
 
     @router.post("/turns", status_code=202)
     def submit(request: Request, body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
@@ -211,16 +231,36 @@ def install_workbench_chat(app, require_actor, model):
             return bind_edit(session, actor, thread_id, selected, number, browse=selector is not None,
                              permitted=body.allow_generation_cloud)
 
+        context_key = {}
+        if "expected_plan_id" in body.model_fields_set:
+            context_key["expected_plan"] = str(body.expected_plan_id) if body.expected_plan_id else ""
+        if body.current_folder:
+            context_key["folder"] = body.current_folder
+        if body.following_source:
+            if len(scope) != 1:
+                raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "跟随阅读只接受一份已打开的原件。", 422)
+            context_key["following"] = True
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
             body.allow_generation_cloud, browse_scope=browse_key, authorized_preset=authorized_preset,
+            context_key=context_key,
             resolve_scope=None if selector is None or number is not None else lambda: snapshot_scope(service, actor, selector),
             resolve_task=followup if number is not None else None,
             edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
+            def session_guard():
+                if "authorization" not in request.headers:
+                    current = app.state.browser_sessions.authenticate(request, app.state.access)
+                    if current != actor:
+                        raise KnowledgeError("AUTH_REQUIRED", "需要重新登录。", 403)
+                    if body.allow_generation_cloud:
+                        require_model_permission(request)
+
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
                                 body.text, selected_model, body.thread_id is not None, selector is not None,
-                                app.state.notes, body.edit_target, authorized_preset)
-        return JSONResponse(handle, status_code=202, headers={"Cache-Control": "no-store"})
+                                app.state.notes, body.edit_target, authorized_preset, folder=body.current_folder,
+                                following=body.following_source, allow_cloud=body.allow_generation_cloud,
+                                session_guard=session_guard, expected_plan=context_key.get("expected_plan"))
+        return JSONResponse(present(actor, handle), status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/turns/{turn_id}/edit-decision")
     def edit_decision(turn_id: UUID, body: EditDecision, actor: Annotated[Actor, Depends(require_actor)]):
@@ -229,16 +269,18 @@ def install_workbench_chat(app, require_actor, model):
 
     @router.get("/threads/{thread_id}")
     def history(thread_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
-        return JSONResponse({"thread_id": str(thread_id), "turns": db().history(actor, str(thread_id))},
+        plans = {}
+        items = [present(actor, row, plans) for row in db().history(actor, str(thread_id))]
+        return JSONResponse({"thread_id": str(thread_id), "turns": items},
                             headers={"Cache-Control": "no-store"})
 
     @router.get("/receipts/{client_turn_id}")
     def receipt(client_turn_id: str, actor: Annotated[Actor, Depends(require_actor)]):
-        return JSONResponse(db().read_receipt(actor, client_turn_id), headers={"Cache-Control": "no-store"})
+        return JSONResponse(present(actor, db().read_receipt(actor, client_turn_id)), headers={"Cache-Control": "no-store"})
 
     @router.get("/turns/{turn_id}")
     def status(turn_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
-        return JSONResponse(db().read(actor, str(turn_id)), headers={"Cache-Control": "no-store"})
+        return JSONResponse(present(actor, db().read(actor, str(turn_id))), headers={"Cache-Control": "no-store"})
 
     @router.get("/turns/{turn_id}/events")
     async def events(turn_id: UUID, request: Request, actor: Annotated[Actor, Depends(require_actor)],
