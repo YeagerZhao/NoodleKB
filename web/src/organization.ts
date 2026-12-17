@@ -8,21 +8,6 @@ export function canOrganize(folder:string) {
   return /^(?:00_inbox|sources)(?:\/|$)/i.test(folder) && !/(^|\/)(notes|\.noodle|\.{1,2})(\/|$)/i.test(folder)
 }
 
-export function continueIntent(text:string) {
-  return /^(?:请)?(?:帮我|给我)?继续整理(?:剩余(?:资料|文件|原件))?[。！!]*$/.test(text.replace(/\s+/g,''))
-}
-
-// This only routes a short command. The server decides whether it can act.
-// In particular, “整理成笔记” stays in the existing generation flow.
-export function organizationIntent(text:string, inPlan:boolean) {
-  if (!text || text.length>96 || /[\r\n“”"「」]|笔记|小节|摘要|引用|问答|举例|怎么|如何|为什么|什么意思/.test(text)) return false
-  const command=text.replace(/\s+/g,'')
-  if (continueIntent(command)) return true
-  if (inPlan && /执行|归位|运行|应用|共享|拒绝|取消|放弃|预览|确认|放入|归到|放到|移到|移至|分到|指定|目标|按内容|分类|整理|归档|计划/.test(command)) return true
-  return /整理|归位|归档|分类|移动|分拣|收纳|计划/.test(command) &&
-    /收件箱|待整理区|00_inbox|sources|文件|资料|原件|当前目录|这个目录/i.test(command)
-}
-
 export type PlanItem = {
   file_id:string
   revision_id:string|null
@@ -160,55 +145,32 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
     return ()=>{active.current?.abort();active.current=null}
   },[owner])
 
-  function preview(folder:string,options:{intelligent:true;share_client_id?:never}|{intelligent?:never;share_client_id?:string}={}) {
+  // A chat receipt already contains the authorized projection. Never replay
+  // the request when showing a completed turn or loading a conversation.
+  function fromChat(result:Plan) {
+    if (!owner) return
+    if (result.items.some(item=>item.operation)) refresh()
+    if (active.current || (hold && plan?.plan_id!==result.plan_id) || unknown) return
+    setPlan(result);setPrefix(result.prefix);setError('');setMessage('')
+    trackOrganization()
+  }
+  function preview(folder:string,options:{intelligent:true;share_client_id?:never}|{intelligent?:never;share_client_id?:string}={},items?:PlanItem[]) {
     if (!owner || !canOrganize(folder) || active.current || hold) return
     const id=crypto.randomUUID()
     setPrefix(folder);setPlan(undefined);setUnknown('')
     const label=options.intelligent?'Agent 正在查看目录和资料，规划归属…':
       options.share_client_id?'正在核对共享影响…':'正在按本地规则检查文件名…'
     return run(id,folder,label,async signal=>({
-      action:'preview',message:'',plan:await post<Plan>(base+'/preview',{request_id:id,prefix:folder,...options},signal)
+      action:'preview',message:'',plan:await post<Plan>(base+'/preview',{
+        request_id:id,prefix:folder,file_ids:items?.map(item=>item.file_id),...options
+      },signal)
     }))
   }
-  function command(text:string,folder:string,cloud=false) {
-    const words=text.replace(/\s+/g,'')
-    if (hold) {
-      if (!prepared.length && /^(?:请)?(?:帮我|给我)?(?:取消|拒绝|放弃)(?:本次|这次|这个|刚才的?)?(?:整理|归档|共享|计划)(?:计划|操作)?[。！!]*$/.test(words)) {
-        return reject()
-      }
-      setMessage(hold)
-      return true
-    }
-    if (continueIntent(words)) {
-      if (active.current) return true
-      if (plan?.next_plan_id) return recover(plan.next_plan_id)
-      if (!plan || !canContinue || !cloud) {
-        if (!plan) setPrefix('请先预览')
-        setMessage(!cloud?'本次登录未授权模型，无法继续按内容分类。':
-          plan?'当前计划没有可继续预览的资料。':'请先打开一份有待继续资料的整理计划。')
-        return true
-      }
-      const request_id=crypto.randomUUID()
-      return run(request_id,plan.prefix,'正在预览剩余资料，原件不会移动…',signal=>
-        post<Reply>(base+'/agent',{request_id,text,prefix:plan.prefix,plan_id:plan.plan_id},signal),true)
-    }
-    const namedInbox=/收件箱|待整理区|00_inbox/i.test(words)
-    const namedSources=/sources/i.test(words)
-    const currentFolder=/当前目录|这个目录|当前文件夹|这个文件夹/.test(words)
-    // Explicit paths and conflicting locations must never be widened to the
-    // entire inbox, sources tree or a previous plan.
-    if (/[\\/]/.test(words) || (namedInbox && namedSources) ||
-        (currentFolder && (namedInbox || namedSources || !canOrganize(folder)))) {
-      setPrefix('请选择目录');setPlan(undefined);setError('');trackOrganization()
-      setMessage('请在资料库打开要整理的文件夹，再说“整理当前目录”。可选 00_inbox、sources 或其子目录。')
-      return true
-    }
+  function continueBatch() {
+    if (!plan || !canContinue) return
     const request_id=crypto.randomUUID()
-    const scope=currentFolder ? folder : namedInbox ? inbox : namedSources ? 'sources' : canOrganize(prefix) ? prefix : undefined
-    const current=plan && scope===plan.prefix ? plan.plan_id : undefined
-    const existing=current && /执行|取消|拒绝|放弃|应用|运行|上次|刚才/.test(text)
-    return run(existing ? current : request_id,scope || inbox,'正在核对整理请求…',signal=>
-      post<Reply>(base+'/agent',{request_id,text,prefix:scope,plan_id:current},signal))
+    return run(request_id,plan.prefix,'正在预览剩余资料，原件不会移动…',signal=>
+      post<Reply>(base+'/agent',{request_id,text:'继续整理剩余资料',prefix:plan.prefix,plan_id:plan.plan_id},signal),true)
   }
   function execute(items:PlanItem[],confirmShare=false) {
     if (!plan || plan.rejected || !items.length || (sharing && !confirmShare)) return
@@ -238,6 +200,6 @@ export function useOrganization(owner:boolean,refresh:()=>void) {
     setPrefix('');setError('');setMessage('');setPlan(undefined);setUnknown('');trackOrganization()
     return true
   }
-  return {prefix,plan,busy,error,message,unknown,hold,pending,childPending,canContinue,recover,preview,execute,assign,reject,command,close}
+  return {prefix,plan,busy,error,message,unknown,hold,pending,childPending,canContinue,recover,preview,execute,assign,reject,continueBatch,close,fromChat}
 }
 export type Organization = ReturnType<typeof useOrganization>

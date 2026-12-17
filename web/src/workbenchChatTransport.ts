@@ -1,6 +1,7 @@
 import { ApiError, request } from './api'
 import type { Evidence, Locator } from './discoveryTransport'
 import type { FixedSource } from './readerModel'
+import type { Plan } from './organization'
 
 const base = '/v1/workbench/chat'
 const key = 'noodle-workbench-chat-v1'
@@ -15,6 +16,9 @@ export type ChatInput = {
   allow_rerank_cloud?: boolean
   edit_target?: {note_id:string; revision_id:string}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
+  current_folder?: string
+  following_source?: boolean
+  expected_plan_id?: string | null
 }
 export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
 export type EditProposal = {digest:string; title:string; heading:string; before:string; after:string;
@@ -24,17 +28,21 @@ export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
   result: null | {
-    retrieval?: {mode:"lexical"|"hybrid"|"fast"|"enhanced"; reason?:string; complete?:boolean;
+    retrieval?: {mode:"lexical"|"hybrid"|"fast"|"enhanced"|"overview"; reason?:string; complete?:boolean;
       status?:"matched"|"partial"|"no_results"}
     proposal?: EditProposal
+    organization?: {action:string;message:string;plan_id?:string;plan?:Plan;position?:number}
     task?: {from_turn_id?:string; job_id?:string|null}
-    trace?: {model_steps:number;model_sends:number;tool_limit:number;stop:string
-      tools:{action:string;remaining_before:number;result:string;selected_by?:'runtime'|'model'}[]}
+    trace?: {model_steps:number;model_sends:number;tool_limit:number;stop:string;scope?:string
+      outer_steps?:number;outer_limit?:number;edit_limit?:number|null
+      organization?:{model_steps:number;model_sends:number;usage:Record<string,number>|'unknown';seconds:number}
+      tools:{action:string;remaining_before?:number;seconds?:number;result:string;selected_by?:'runtime'|'model'}[]}
     generation?: GenerationIntent
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
     evidence?: ChatEvidence[]; page_only?: boolean; physical_page?: number; source?: FixedSource
-    timing?: {total_seconds: number; stages: {stage:string; seconds:number}[]}
+    timing?: {total_seconds: number; stages: {stage:string; seconds:number}[]
+      model_calls?: {task:string;seconds:number;usage:Record<string,number>|'unknown'}[]}
   }
 }
 
@@ -93,7 +101,8 @@ function stageStream(id: string, after: number, signal: AbortSignal, update: (se
         const data = JSON.parse(event.data)
         if (data.turn_id === id && Number.isSafeInteger(data.sequence) && typeof data.stage === 'string') {
           update(data.sequence, data.stage)
-          if (!['accepted','resolving','searching','reading','answering','planning_edit','reading_section','preparing_edit'].includes(data.stage)) close()
+          if (!['accepted','resolving','searching','reading','answering','planning_edit','reading_section','preparing_edit',
+                'organizing','checking_plan','selecting_sources'].includes(data.stage)) close()
         }
       } catch { /* status GET is authoritative */ }
     })

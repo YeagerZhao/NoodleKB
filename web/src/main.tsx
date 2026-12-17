@@ -307,7 +307,6 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     file={reading} local={page.local} owner={owner} cloud={cloud} positions={positions} initialMode={page.mode}
     leftOpen={foldersOpen} setLeftOpen={setFoldersOpen} onOpenDiscovery={discovery ? undefined : toggleDiscovery}
     onProposeEdit={cloud ? (note,source)=>{
-        if (!organization.close()) {setDiscovery(true);return}
       setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
         source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}})
       setDiscovery(true)

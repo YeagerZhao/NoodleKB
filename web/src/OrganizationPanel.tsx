@@ -69,7 +69,9 @@ function Row({item,index,state,plan,disabled}:{
   </li>
 }
 
-function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean}) {
+function Result({state,plan,cloud,continueBatch}:{
+  state:Organization;plan:Plan;cloud:boolean;continueBatch:()=>void
+}) {
   const [client,setClient]=useState('')
   const {busy,preview,execute,reject,pending,childPending}=state
   const {items,trace}=plan
@@ -84,10 +86,7 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
   const toPrepare=items.filter(item=>item.code==='not_prepared' && !item.operation).length
   const toCreate=new Set(ready.filter(item=>item.create_folder).map(directory)).size
   const locked=!!busy || !!plan.rejected
-  const title=plan.rejected?(done?'余下计划已取消':'计划已取消'):completed?'整理结果':plan.manual?'指定目标确认':
-    plan.autonomous?'Agent 整理预览':'整理预览'
   return <>
-    <h3 role="status">{title} · {items.length} 份原件</h3>
     {plan.skill_version && <p>本机整理规则 v{plan.skill_version}</p>}
     {!items.length ? <p>这里没有已登记的原件。请检查目录或从首页同步资料。</p> :
       completed ? <p>已归位 {done} 份，未完成 {items.length-done} 份。</p> :
@@ -104,10 +103,13 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
       <button type="button" className="primary" disabled={locked} onClick={()=>void execute(eligible)}>
         {pending.length?'恢复待核对项':plan.manual?'确认归位到指定目录':plan.autonomous?'执行归位':'执行可归位项'}（{eligible.length}）
       </button>}
+    {!requestedShare && !plan.rejected && !state.hold && items.some(i=>!i.operation && !i.child_plan_id && i.status!=='keep') &&
+      <button type="button" className="quiet-button" disabled={locked}
+        onClick={()=>void reject()}>{completed?'取消余下计划':'取消计划'}</button>}
     {plan.parent_plan_id && <button type="button" className="quiet-button" disabled={!!busy || !!state.hold}
       onClick={()=>void state.recover(plan.parent_plan_id!)}>返回整批计划</button>}
     {cloud && state.canContinue && <div className="organize-agent">
-      <button type="button" onClick={()=>void state.command('继续整理剩余资料',plan.prefix,cloud)}>继续预览剩余 {plan.remaining_count} 份</button>
+      <button type="button" onClick={continueBatch}>继续预览剩余 {plan.remaining_count} 份</button>
       <p>另起一轮模型分析，只预览待继续的资料，不移动原件。</p>
     </div>}
     {(plan.previous_plan_id || plan.next_plan_id) && <div className="organize-agent">
@@ -118,7 +120,7 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
     </div>}
     {cloud && !plan.autonomous && !plan.manual && !plan.rejected && !requestedShare && !completed && !!items.length &&
       <div className="organize-agent">
-        <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true})}>让 Agent 按内容整理</button>
+        <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true},items)}>让 Agent 按内容整理</button>
         <p>先预览。模型可读取目录名、标题和必要片段，归位时保留原名。</p>
       </div>}
     <ul>{items.map((item,index)=><Row key={item.file_id} item={item} index={index} state={state} plan={plan}
@@ -138,7 +140,7 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
         <input type="text" value={client} disabled={locked} maxLength={64} autoComplete="off" onChange={e=>setClient(e.target.value)}/>
       </label>
       {client && !validClient && <p role="alert">只能使用英文字母、数字、下划线和连字符。</p>}
-      <button type="button" disabled={locked || !validClient} onClick={()=>void preview(plan.prefix,{share_client_id:client.trim()})}>预览共享影响</button>
+      <button type="button" disabled={locked || !validClient} onClick={()=>void preview(plan.prefix,{share_client_id:client.trim()},items)}>预览共享影响</button>
     </details>}
     <details>
       <summary>查看整理记录</summary>
@@ -153,29 +155,26 @@ function Result({state,plan,cloud}:{state:Organization;plan:Plan;cloud:boolean})
   </>
 }
 
-export function OrganizationPanel({state,cloud}:{state:Organization;cloud:boolean}) {
+export function OrganizationPanel({state,cloud,blocked,inline=false,compact=false,continueBatch}:{
+  state:Organization;cloud:boolean;blocked:boolean;inline?:boolean;compact?:boolean;continueBatch?:()=>void
+}) {
   const {prefix,plan,busy,error,message,unknown,close,preview}=state
-  return <>
-    <section className="agent-context" aria-label="原件整理">
-      <div className="context-bar">
-        <strong>整理原件</strong>
-        <button type="button" className="quiet-button" disabled={!!busy || !!state.hold} onClick={close}>
-          <Icon name="back" size={14}/>返回对话
-        </button>
-      </div>
-      <div className="organize-folder"><Icon name="folder" size={15}/><span>{prefix}</span>
-        {!unknown && !plan?.parent_plan_id && !plan?.previous_plan_id && !plan?.next_plan_id && canOrganize(prefix) && <button type="button" disabled={!!busy || !!state.hold}
-          onClick={()=>void preview(prefix,cloud && plan?.autonomous?{intelligent:true}:{})}>重新预览</button>}
-      </div>
-    </section>
-    <div className="discover-thread-area">
-      <section className="discover-thread organize-plan" tabIndex={0} aria-label="整理计划" key={plan?.plan_id}>
-        {busy && <p role="status">{busy}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
-        {(message || state.hold) && <p role="status">{message || state.hold}</p>}
-        {unknown && <button type="button" disabled={!!busy} onClick={()=>void state.recover(unknown)}>重新查询</button>}
-        {plan && <Result state={state} plan={plan} cloud={cloud}/>}
-      </section>
+  const title=plan?.rejected?'计划已取消':plan?.items.some(i=>i.operation)?'整理结果':plan?.manual?'指定目标确认':
+    plan?.autonomous?'按内容整理':'整理预览'
+  return <fieldset className="organize-plan" disabled={blocked} aria-label="整理计划">
+    <div className="organize-folder"><Icon name="folder" size={15}/><span>{prefix}</span>
+      {!inline && !plan && <button type="button" className="quiet-button" disabled={!!busy || !!state.hold} onClick={close}>关闭</button>}
     </div>
-  </>
+    {busy && <p role="status">{busy}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {(message || state.hold) && <p role="status">{message || state.hold}</p>}
+    {unknown && <button type="button" disabled={!!busy} onClick={()=>void state.recover(unknown)}>重新查询</button>}
+    {plan && <details key={plan.plan_id} className="organize-items" open={!!state.hold || (!compact && plan.items.length<=3)}>
+      <summary>{title} · {plan.items.length} 份原件</summary>
+      <Result state={state} plan={plan} cloud={cloud} continueBatch={continueBatch ?? state.continueBatch}/>
+      {!inline && !unknown && !plan.parent_plan_id && !plan.previous_plan_id && !plan.next_plan_id && canOrganize(prefix) &&
+        <button type="button" disabled={!!busy || !!state.hold} onClick={()=>void preview(prefix,
+          cloud && plan.autonomous?{intelligent:true}:{},plan.items.length ? plan.items : undefined)}>重新预览</button>}
+    </details>}
+  </fieldset>
 }

@@ -7,7 +7,9 @@ import type { FixedSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
 import { canOpen, fileName } from './LibraryHome'
 import type { Organization } from './organization'
-import { continueIntent, inbox, organizationIntent } from './organization'
+import { inbox } from './organization'
+import { conversationScope, expectedPlanId, lastPlanTurn } from './chatRuntime'
+import type { ReactNode } from 'react'
 import { OrganizationPanel } from './OrganizationPanel'
 import { Icon, Status } from './ui'
 
@@ -15,14 +17,26 @@ const ChatMarkdown=lazy(()=>import('./ChatMarkdown'))
 
 const stages: Record<string,string> = {accepted:'已提交',resolving:'正在理解问题',searching:'正在检索选定资料',
   reading:'正在回读固定原页',answering:'正在根据证据回答',planning_edit:'正在选择修改步骤',
-  reading_section:'正在读取目标小节',preparing_edit:'正在生成改动预览'}
+  reading_section:'正在读取目标小节',preparing_edit:'正在生成改动预览',organizing:'正在核对并整理原件',
+  checking_plan:'正在查询整理记录',selecting_sources:'正在确认本次资料'}
 const stepNames:Record<string,string>={accepted:'接收请求',resolving:'理解问题',searching:'检索资料',reading:'回读原文',
-  answering:'生成回答',planning_edit:'选择工具',reading_section:'读取小节',preparing_edit:'准备预览'}
+  answering:'生成回答',planning_edit:'选择工具',reading_section:'读取小节',preparing_edit:'准备预览',
+  organizing:'整理原件',checking_plan:'查询计划',selecting_sources:'确认资料'}
 const states: Record<string,string> = {partial:'部分有据，尚未核对完整',insufficient:'选定资料没有足够证据',
   needs_clarification:'请明确资料、问题或页码',unsupported:'暂不支持这个操作',
   no_matches:'没有找到匹配的资料或笔记。',
   forbidden:'这轮所用的资料已不可访问',interrupted:'本轮执行已中断，可发起新一轮',failed:'本轮未能完成'}
 const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改的单节或缺少有效证据，请说得更具体。',
+  select_sources:'请先选择资料、文件夹或全库，再输入问题。',
+  CHAT_PLAN_MISSING:'本对话没有可接续的整理计划。请先预览整理收件箱。',
+  CHAT_PLAN_POSITION:'请按本次整理计划的编号指定原件。',
+  CHAT_PLAN_SCOPE:'请核对当前资料范围和上一次整理的目录。',
+  CHAT_PLAN_NO_MATCH:'这批资料中没有符合要求的原件。',
+  CHAT_PLAN_UNAVAILABLE:'无法回读本次整理计划，请先核对计划和资料状态。',
+  CHAT_PLAN_CHANGED:'本对话的整理计划已变化。请刷新并核对当前计划，再决定是否继续。',
+  CHAT_SELECTION_COUNT:'所选资料数量与指令不一致，请核对后再发送。',
+  CHAT_PLAN_UNCERTAIN:'请明确要先预览整理建议，还是执行归位。',
+  CHAT_RUNTIME_LIMIT:'本轮已达到动作上限，请按执行记录确认结果后再继续。',
   CHAT_CONTINUE_PERMISSION:'仅本人启用模型后可接着修改笔记。',
   CHAT_CONTINUE_SCOPE:'请清除目录、全库或多选范围，再指定一份原文。',
   CHAT_CONTINUE_UNSAVED:'上次生成还没有保存回执，请先在底栏检查任务。',
@@ -51,9 +65,15 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
   CHAT_MODEL_INPUT_BUDGET:'本轮超出输入预算，请缩小范围。'}
 type Selected = { ref: FixedSource; label: string }
 const labels: Record<string,string> = {read_note_section:'读笔记小节',read_source_page:'读原页',
+  organize_files:'规划整理',get_organization_plan:'查询整理计划',execute_organization:'执行归位',
+  select_sources:'选择资料',read_sources:'读取开头摘录',search_knowledge:'检索资料',generate_note:'提出笔记生成请求',
+  summarize:'概述资料',search:'检索',unsupported:'暂不支持',plan_route:'判断计划追问',edit_step:'选择编辑动作',
+  answer:'组织回答',validate:'核实引用',route:'判断意图',edit_note:'编辑笔记',organization:'已处理整理请求',
+  preview:'已预览',execute:'已执行',assign:'已指定目标',reject:'已取消',status:'已查回',
+  answered:'已回答',found:'已找到',generation_ready:'待确认设置',ok:'完成',completed:'完成',matched:'已命中',
   search_sources:'查原文',propose_note_edit:'提议修改',clarify:'追问',unknown:'未知动作',
   read:'已读取',edit_preview:'已生成预览',no_evidence:'无证据'}
-const errorText = (error:unknown) => error instanceof ApiError ? error.message : '连接中断。恢复只找回本轮，不会自动重新发送。'
+const errorText = (error:unknown) => error instanceof ApiError ? issues[error.code || ''] || error.message : '连接中断。恢复只找回本轮，不会自动重新发送。'
 
 function CopyAnswer({text}:{text:string}) {
   const [result,setResult]=useState('')
@@ -115,7 +135,7 @@ function RecentConversations({current,choose}:{current?:string;choose(id:string)
 
 type RecordAnswer = (draft:{title:string;markdown:string})=>void
 
-function Reply({turn,files,open,decide,blocked,generate,receipt,record}:{turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;record?:RecordAnswer;
+function Reply({turn,files,open,decide,blocked,generate,receipt,record,children}:{turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;record?:RecordAnswer;children?:ReactNode;
   decide(action:'confirm'|'reject'):void;blocked:boolean;generate(intent:GenerationIntent):void;receipt?:string}) {
   const [preview,setPreview]=useState<string>()
   const value = turn.result
@@ -155,14 +175,18 @@ function Reply({turn,files,open,decide,blocked,generate,receipt,record}:{turn:Ch
   }
   return <article className="discover-result" aria-label="一轮资料对话">
     <header className="discover-turn-head"><div className="discover-question">{turn.question ?? '这轮内容不可见'}</div>
-      {turn.source_count !== undefined && <div className="discover-attribution">{turn.source_count} 份固定资料</div>}
+      {!!turn.source_count && !value?.organization && <div className="discover-attribution">{turn.source_count} 份固定资料</div>}
     </header>
     <div className="discover-reply">
       <div className="answer-head"><Icon name="spark" size={17}/>资料助手
         {turn.status === 'running' && <span className="live-stage" role="status">{stages[turn.stage] || '正在核对结果'}</span>}
         {value?.timing && <span>{value.timing.total_seconds.toFixed(2)} 秒</span>}
       </div>
-      {states[turn.status] && <p role="status">{issues[value?.reason || ''] || states[turn.status]}</p>}
+      {value?.organization?.message && <p>{value.organization.message}</p>}
+      {children}
+      {states[turn.status] && !(value?.retrieval?.mode==='overview' && turn.status==='partial') &&
+        <p role="status">{issues[value?.reason || ''] || states[turn.status]}</p>}
+      {value?.retrieval?.mode==='overview' && <p className="discover-hint retrieval-label">片段概述 · 仅依据每份 PDF 首页或 Markdown 开头，未核对全文。</p>}
       {intent && <div>
         <p>{intent.label}</p>
         <p role="status">{jobId ? '任务已受理。进度、草稿和保存结果见任务详情。' : '请在底栏确认预览和保存路径。'}</p>
@@ -224,7 +248,7 @@ function Reply({turn,files,open,decide,blocked,generate,receipt,record}:{turn:Ch
           </div>}
         </div>)}
       </section>}
-      {value?.retrieval && <p className="discover-hint retrieval-label">{value.retrieval.mode==='fast' || value.retrieval.mode==='enhanced'
+      {value?.retrieval && value.retrieval.mode!=='overview' && <p className="discover-hint retrieval-label">{value.retrieval.mode==='fast' || value.retrieval.mode==='enhanced'
         ? (value.retrieval.mode==='fast' ? 'Fast · 纯向量检索' : 'Enhanced · 双语混合检索与证据筛选')
           + (value.retrieval.complete===false ? ' · 部分资料缺少向量索引' : '')
           + (value.retrieval.status==='partial' ? ' · 证据仅支持部分问题' : '')
@@ -237,11 +261,21 @@ function Reply({turn,files,open,decide,blocked,generate,receipt,record}:{turn:Ch
         <summary>{value.trace?'本轮执行记录':value.timing.stages.map(s=>stepNames[s.stage]||s.stage).join(' → ')}</summary>
         <ul>{value.timing.stages.map((step,i)=><li key={i}>{stepNames[step.stage] || step.stage} <time>{step.seconds.toFixed(2)} 秒</time></li>)}</ul>
         {value.trace && <>
-        <p>工具上限 {value.trace.tool_limit} 步 · 模型调用 {value.trace.model_steps} 次 · 实际发送 {value.trace.model_sends} 次</p>
-        <ol>{value.trace.tools.map((tool,i)=><li key={i}>{tool.selected_by==='runtime'?'程序定位':'模型选择'} · {labels[tool.action]} · {labels[tool.result] || issues[tool.result] || tool.result}
-          （执行前剩 {tool.remaining_before} 步）</li>)}</ol>
-        <p>结束原因 · {labels[value.trace.stop] || issues[value.trace.stop] || value.trace.stop}</p>
+        {value.trace.outer_limit!=null && <p>主流程已执行 {value.trace.outer_steps}/{value.trace.outer_limit} 步
+          {value.trace.edit_limit && ' · 单节编辑最多 '+value.trace.edit_limit+' 个动作'}。下方列出各步骤的内部操作。</p>}
+        <p>{value.trace.scope==='chat'?'对话层':''}模型调用 {value.trace.model_steps} 次 · 实际发送 {value.trace.model_sends} 次
+          {value.trace.scope==='chat' && '（不含检索与整理）'}</p>
+        {value.timing.model_calls?.map((call,i)=><p key={i}>{labels[call.task] || call.task} · {call.seconds.toFixed(2)} 秒 · 用量 {call.usage==='unknown'?'未知':
+          Object.entries(call.usage).map(([key,n])=>key+' '+n).join(' · ') || '未知'}</p>)}
+        {value.trace.organization && <p>整理模型调用 {value.trace.organization.model_steps} 次 · 发送 {value.trace.organization.model_sends} 次
+          · {value.trace.organization.seconds.toFixed(2)} 秒 · 用量 {value.trace.organization.usage==='unknown'?'未知':
+            Object.entries(value.trace.organization.usage).map(([key,n])=>key+' '+n).join(' · ') || '未知'}</p>}
+        <ol>{value.trace.tools.map((tool,i)=><li key={i}>{tool.selected_by==='model'?'模型选择':'程序选择'} · {labels[tool.action] || tool.action} · {labels[tool.result] || issues[tool.result] || states[tool.result] || tool.result}
+          {tool.seconds!=null && <time> · {tool.seconds.toFixed(2)} 秒</time>}
+          {tool.remaining_before!=null && '（执行前剩 '+tool.remaining_before+' 步）'}</li>)}</ol>
+        <p>结束原因 · {labels[value.trace.stop] || issues[value.trace.stop] || states[value.trace.stop] || value.trace.stop}</p>
         <div style={{overflowWrap:'anywhere'}}>本轮 {turn.turn_id}
+          {value.organization?.plan_id && <div>整理计划 {value.organization.plan_id}</div>}
           {value.task?.from_turn_id && <div>接续自 {value.task.from_turn_id}</div>}
           {value.task?.job_id && <div>生成任务 {value.task.job_id}</div>}
           {proposal?.receipt?.operation_id && <div>保存操作 {proposal.receipt.operation_id}</div>}
@@ -278,14 +312,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   const [browse,setBrowse]=useState<ChatInput['browse_scope']>()
   const [question,setQuestion]=useState('')
   const [instruction,setInstruction]=useState('')
-  const [command,setCommand]=useState('')
-  const organizing=owner && !!organization.prefix && !editTarget
-  const query=editTarget ? instruction : organizing ? command : question
-  const setQuery=editTarget ? setInstruction : organizing ? setCommand : setQuestion
-  useEffect(()=>{
-    setCommand('')
-    setPanel(undefined)
-  },[organization.plan?.plan_id,organizing])
+  const query=editTarget ? instruction : question
+  const setQuery=editTarget ? setInstruction : setQuestion
   useEffect(()=>{setInstruction('')}, [editTarget?.note.revision_id])
   const [tier,setTier]=useState<'fast'|'enhanced'>('fast')
   const queryCloud=cloud && !editTarget
@@ -308,6 +336,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     tracking.current={thread,pending}; trackChat(tracking.current);setCanReconnect(Boolean(thread||pending))
   }
   function show(turn:ChatTurn) {
+    const plan=turn.result?.organization?.plan
+    if (plan) organization.fromChat(plan)
     setTurns(items=>items.some(item=>item.turn_id===turn.turn_id)
       ? items.map(item=>item.turn_id===turn.turn_id?turn:item) : [...items.slice(-49),turn])
   }
@@ -338,6 +368,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     if (threadId) {
       const history=await getThread(threadId,signal)
       signal.throwIfAborted();setTurns(history.turns)
+      const plan=lastPlanTurn(history.turns)?.result?.organization?.plan
+      if (plan) organization.fromChat(plan)
       current=current ? history.turns.find(turn=>turn.turn_id===current?.turn_id) || current :
         pending ? undefined : history.turns.find(turn=>turn.status==='running')
     }
@@ -353,7 +385,9 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     // Restore by opaque IDs only on entry to this pane.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[])
-  useEffect(()=>{if(visible && pinned.current && list.current)list.current.scrollTop=list.current.scrollHeight},[turns,busy,visible])
+  useEffect(()=>{
+    if (visible && pinned.current && list.current) list.current.scrollTop=list.current.scrollHeight
+  },[turns,busy,visible,organization.plan,organization.error])
   useEffect(()=>{selectOp.current?.abort();selectOp.current=null;setSelecting(false)},
     [source?.file_id,source?.observed_revision_id,fixed?.view_id])
 
@@ -380,13 +414,17 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   const selected=auto && current ? [current] : scope
   const canContinue=owner && cloud && !editing && !browse && scope.length<=1 && turns.some(turn=>
     turn.result?.proposal?.state==='saved' || turn.result?.generation?.job_id || receipts[turn.turn_id])
-  const intent=owner && !editing && !editTarget && organizationIntent(query.trim(),organizing)
-  const modelPlan=cloud && intent && !organization.hold && /整理|分类|归档|归位|分拣|收纳/.test(query)
-    && !/按(?:照)?规则|仅本地|离线|执行|拒绝|取消|放弃|不|别|禁|[?？]|吗|能否/.test(query)
-  const requiresSource=auto ? !current : !scope.length && !browse && !canContinue
-  const disabled=busy || selecting || !!organization.busy || (editTarget ? editing || !cloud :
-    organizing ? editing || !!organization.unknown || (!!organization.hold && !intent) : !intent && requiresSource) ||
-    !query.trim() || (!organizing && !!tracking.current.pending)
+  const latest=lastPlanTurn(turns)
+  const latestId=expectedPlanId(tracking.current.thread,latest)
+  const active=organization.plan && lastPlanTurn(turns,organization.plan.plan_id)
+  // Folder buttons and manual corrections may show another plan. A text
+  // action would still refer to the last plan bound to this thread on the server.
+  const separatePlan=!!organization.plan && organization.plan.plan_id!==latestId
+  const locked=busy || selecting || !!organization.busy || !!tracking.current.pending
+  const requiresSource=!owner && !selected.length && !browse
+  const blocked=locked || editing || separatePlan || !!organization.unknown || !!organization.hold ||
+    requiresSource || (!!editTarget && !cloud) || (auto && !current)
+  const disabled=blocked || !query.trim()
   async function send(input:ChatInput) {
     await operate(async signal=>{
       retry.current=input
@@ -406,7 +444,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     })
   }
   function resetComposer() {
-    retry.current=null;setError('');setPanel(undefined);clearEdit()
+    retry.current=null;setError('');setPanel(undefined);clearEdit();organization.close()
     setScope([]);setBrowse(undefined);setQuestion('');setInstruction('');pinned.current=true
   }
   function newThread() {
@@ -421,44 +459,49 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       const history=await getThread(id,signal)
       signal.throwIfAborted()
       resetComposer();save(id);setTurns(history.turns)
+      const plan=lastPlanTurn(history.turns)?.result?.organization?.plan
+      if (plan) organization.fromChat(plan)
       const running=history.turns.find(turn=>turn.status==='running')
       if (running) await watchChat(running,signal,show)
     })
   }
 
-  async function submit() {
-    if (disabled) return
+  async function submit(requestedText?:string) {
+    if (blocked || (!requestedText && disabled)) return
     setPanel(undefined)
-    const text=query.trim()
-    if (intent) {
-      const handled=await organization.command(text,folder,cloud)
-      if (handled) {
-        setQuery(value=>value.trim()===text?'':value)
-        return
-      }
-    }
-    if (organizing) {
-      if (!organization.close()) return
-      if (question || requiresSource || tracking.current.pending) {
-        if (!question) setQuestion(text)
-        setError(question?'已回到对话，保留了原来的草稿。':'请核对资料范围或上次发送的回执，再继续提问。')
-        return
-      }
-    } else if (intent && requiresSource) {
-      setError('请选择资料后提问，或输入“预览整理收件箱”。')
-      return
-    }
     pinned.current=true
     await send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
-      text,selected_sources:editTarget ? [editTarget.source] : selected.map(item=>item.ref),
-      browse_scope:editTarget ? undefined : browse,allow_generation_cloud:cloud,
+      expected_plan_id:latestId,
+      text:requestedText ?? query.trim(),
+      ...conversationScope(selected.map(item=>item.ref),browse,folder,auto,editTarget?.source),
+      allow_generation_cloud:cloud,
       allow_query_cloud:queryCloud,
       preset:queryCloud ? tier : undefined,
       allow_rerank_cloud:queryCloud && tier==='enhanced',
       edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
   }
+  function closeSeparatePlan() {
+    if (!organization.close()) return
+    pinned.current=true
+    if (latestId) void organization.recover(latestId)
+    form.current?.querySelector('textarea')?.focus()
+  }
+  function planCard(turn:ChatTurn) {
+    if (!owner) return
+    const result=turn.result?.organization
+    const planId=result?.plan_id ?? result?.plan?.plan_id
+    if (!planId) return
+    if (turn===active) return <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing}
+      compact={turn.status!=='organization' || result?.action==='status' || result?.action==='execute'}
+      inline continueBatch={turn===latest && !editTarget ? ()=>void submit('继续整理剩余资料') : undefined}/>
+    const linked=organization.plan?.plan_id===planId ? organization.plan : undefined
+    return <button className="quiet-button" type="button" disabled={locked || !!organization.hold || !!organization.unknown}
+      onClick={async()=>{
+        await organization.recover(planId)
+        requestAnimationFrame(()=>list.current?.querySelector('.organize-plan')?.scrollIntoView({block:'nearest'}))
+      }}>查看整理计划{linked && (linked.rejected?' · 已取消':' · 已归位 '+linked.items.filter(i=>i.operation?.state==='COMPLETED').length+'/'+linked.items.length)}</button>
+  }
   return <>
-    {organizing ? <OrganizationPanel state={organization} cloud={cloud}/> : <>
     <section ref={context} onKeyDown={e=>{
       if(e.key==='Escape' && panel) {
         e.preventDefault()
@@ -474,9 +517,9 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
         </button>}
         {editTarget && <strong>修改单节</strong>}
         <button type="button" className="quiet-button recent-trigger" aria-expanded={panel==='recent'}
-          disabled={busy||selecting||Boolean(tracking.current.pending)}
+          disabled={locked || !!organization.hold || !!organization.unknown}
           onClick={()=>setPanel(panel==='recent'?undefined:'recent')}>最近对话</button>
-        <button type="button" className="quiet-button" disabled={busy||selecting} onClick={newThread}><Icon name="plus" size={14}/>新对话</button>
+        <button type="button" className="quiet-button" disabled={busy||selecting||!!organization.busy||!!organization.hold||!!organization.unknown} onClick={newThread}><Icon name="plus" size={14}/>新对话</button>
       </div>
       {panel==='recent' && <RecentConversations current={tracking.current.thread} choose={switchThread}/>}
       {editTarget ? <div className="edit-subject"><span>{editTarget.note.title} · 修订 {editTarget.note.revision_id.slice(0,8)}</span>
@@ -510,8 +553,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
         {folder && <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'folder',folder});setChoosing(false)}}>
           <Icon name="folder"/>当前文件夹 · {folder}</button>}
         <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'all'});setChoosing(false)}}><Icon name="book"/>选择全库</button>
-        {owner && !editing && <button type="button" disabled={busy||selecting||!!organization.busy}
-          onClick={()=>void organization.preview(inbox)}><Icon name="folder"/>预览整理收件箱</button>}
+        {owner && !editing && <button type="button" disabled={locked || !!organization.hold || !!organization.unknown}
+          onClick={()=>{setPanel(undefined);pinned.current=true;void organization.preview(inbox)}}><Icon name="folder"/>预览整理收件箱</button>}
         <p>{auto?'选择下方资料将切换为固定范围':'已加载的可读资料'}</p>
         {files.filter(canOpen).map(file=><button key={file.file_id} disabled={busy||selecting||scope.length>=20||
           scope.some(x=>x.ref.file_id===file.file_id && x.ref.revision_id===file.observed_revision_id)}
@@ -521,13 +564,15 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     <div className="discover-thread-area">
       <div className="discover-thread" role="log" aria-label="资料对话" tabIndex={0} ref={list}
         onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48}}>
-        {!turns.length && <div className="discover-empty">
-          <h3>{editTarget?'想修改哪一节？':selected.length || browse?'想了解什么？':'从资料中找答案'}</h3>
-          <p>{editTarget?'说明改动要求，确认差异后才会保存。':selected.length || browse?'回答中的引用可以带你回到原文。':'在上方选择资料、文件夹或全库，再输入问题。'}</p>
+        {!turns.length && !organization.prefix && <div className="discover-empty">
+          <h3>{editTarget?'想修改哪一节？':selected.length || browse?'想了解什么？':owner?'提问或整理资料':'从资料中找答案'}</h3>
+          <p>{editTarget?'说明改动要求，确认差异后才会保存。':selected.length || browse?'回答中的引用可以带你回到原文。':
+            owner?'选择资料后提问，或直接输入“预览整理收件箱”。':'在上方选择资料、文件夹或全库，再输入问题。'}</p>
+          {owner && !editTarget && <p>明确要求整理时可建目录并移动原件。{cloud && '模型可查看目录名、标题和必要片段。'}</p>}
           {!editTarget && cloud && owner && selected.length===1 && /\.pdf$/i.test(selected[0].label) &&
             <button disabled={busy||!!query.trim()} onClick={()=>{setQuery('帮我生成笔记');form.current?.querySelector('textarea')?.focus()}}>帮我生成笔记</button>}
         </div>}
-        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} record={record} blocked={busy || editing || !owner}
+        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} record={record} blocked={locked || editing || !owner}
           generate={generate} receipt={receipts[turn.turn_id]}
           decide={decision=>void operate(async signal=>{
             const proposal=turn.result?.proposal
@@ -537,38 +582,41 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             show(updated)
             const receipt=updated.result?.proposal?.receipt
             if (receipt) onSaved?.({note_id:receipt.note_id,revision_id:receipt.revision_id,title:proposal.title})
-          })}/>)}
+          })}>{planCard(turn)}</Reply>)}
+        {owner && organization.prefix && !active && <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing}/>}
       </div>
     </div>
-    </>}
     <form className="discover-form" ref={form} onSubmit={event=>{event.preventDefault();void submit()}}>
-      {!organizing && !editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
-      {!organizing && error && <p className="error" role="alert">{error}</p>}
-      {!organizing && organization.busy && <p role="status">{organization.busy}</p>}
-      {modelPlan && !continueIntent(query) && <p className="discover-hint">模型可查看目录名、标题和必要片段。整理时可建目录并移动原件，保留原名。只想查看建议可说“预览整理收件箱”。</p>}
+      {editing && <p className="discover-hint">请先保存或退出笔记编辑，再发送消息。</p>}
+      {!editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {organization.busy && <p role="status">{organization.busy}</p>}
+      {organization.hold && <p role="status">{organization.hold}</p>}
+      {separatePlan && !organization.busy && !organization.hold && <div className="scope-actions">
+        <span className="discover-hint">当前查看另一份计划，请在卡片内操作。</span>
+        <button type="button" disabled={busy} onClick={closeSeparatePlan}>关闭并继续对话</button>
+      </div>}
       <div className="discover-composer">
         <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
-          placeholder={organizing?'例如，执行刚才可直接归位的…':editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':!cloud?'查找资料或笔记…':'输入问题，或提出修改要求…'} onKeyDown={event=>{
+          placeholder={editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':owner?'提问、整理资料或接着上一步…':'查找资料或笔记…'} onKeyDown={event=>{
             if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode!==229) {
               event.preventDefault();if(!disabled)form.current?.requestSubmit()
             }
           }}/>
         <div className="discover-submit">
-          {cloud && !editTarget && !organizing && !intent && <label className="discover-consent">
+          {cloud && !editTarget && <label className="discover-consent">
             <select aria-label="取证方式" value={tier} disabled={busy} onChange={e=>setTier(e.target.value as typeof tier)}>
               <option value="fast">Fast · 向量</option>
               <option value="enhanced">Enhanced · 双语混合</option>
             </select></label>}
-          {organizing || intent ? <span className="discover-hint">整理原件 · {!cloud?'仅本地规则': modelPlan?'按内容规划':
-            organization.plan?.autonomous?'Agent 计划': '核对目录'}</span> :
-            !cloud && <span className="discover-hint">仅本地查找与阅读，未启用云模型</span>}
+          {!cloud && <span className="discover-hint">仅本地操作，未启用云模型</span>}
           <button type="submit" className="primary" disabled={disabled} aria-label="发送" title="发送 (Enter)">发送</button>
         </div>
       </div>
-      <div className="scope-actions" hidden={organizing}>
+      <div className="scope-actions">
         {busy ? <button type="button" onClick={()=>op.current?.abort()}>停止等待</button> :
           canReconnect && (error || tracking.current.pending || turns.some(t=>t.status==='running')) && <button type="button" onClick={()=>void operate(restore)}>重新连接</button>}
-        {!busy && error && retry.current && (!retry.current.allow_generation_cloud || cloud) && <button type="button" onClick={()=>{
+        {!busy && error && retry.current && !separatePlan && !organization.busy && !organization.hold && !organization.unknown && (!retry.current.allow_generation_cloud || cloud) && <button type="button" onClick={()=>{
           if(retry.current)void send(retry.current)
         }}>按原请求找回或重试</button>}
       </div>

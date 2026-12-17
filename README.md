@@ -54,6 +54,8 @@ python scripts/init_demo.py
 
 设置 `00_inbox` 和 `sources` 后同步。在右栏说 **智能分类收件箱** 先看建议，或在授权后说 **按主题整理收件箱**，让助手自动归位依据充分的资料。也可用 **按规则整理收件箱** 执行本地前缀规则。
 
+同一对话可以接着问“第三项为什么没移动？”，也可以说“按主题整理收件箱，再分别总结刚才归位的资料”。助手会先核对移动回执，再从可读的原件中取证。批量概述最多读取五份资料的 PDF 首页或 Markdown 开头，并标明范围。选择“查看整理计划”可查看逐项状态。
+
 <details>
 <summary>查看真实整理结果 · 两份天体物理讲义归位，一份资料待澄清</summary>
 
@@ -70,10 +72,13 @@ python scripts/init_demo.py
 ```mermaid
 flowchart TD
     Web["React + TypeScript 工作台"] --> API["FastAPI · 会话与授权"]
-    API --> Agent["LangGraph · 读页、问答、改写与整理"]
+    API --> Agent["统一 Agent Runtime · 对话、工具选择与回执"]
     Host["外部 Agent"] --> MCP["MCP Server · 客户端授权"]
     MCP --> RAG["共享检索服务 · Fast / Enhanced"]
-    Agent --> RAG
+    Agent --> QA["问答与引用核验"]
+    QA --> RAG
+    Agent --> Intent["提出 PDF 生成请求"]
+    Intent -->|本人确认设置| Job
     API --> Job["PDF 笔记生成任务"]
     Agent --> Edit["笔记提案与确认"]
     Job --> Save["保存与版本回执"]
@@ -84,7 +89,7 @@ flowchart TD
     Save --> Store
 ```
 
-- [LangGraph 问答图](backend/src/noodlekb/workbench_chat_graph.py)根据请求选择搜索、读页或澄清。[整理图](backend/src/noodlekb/organization_graph.py)处理补读和冲突反馈。权限校验、保存和原件移动由 Python 服务执行。
+- [统一对话入口](backend/src/noodlekb/workbench_agent.py)在同一线程内调度[问答](backend/src/noodlekb/workbench_chat_graph.py)、[小节修改](backend/src/noodlekb/workbench_chat_edit.py)和[原件整理](backend/src/noodlekb/organization_graph.py)。权限、版本、写入和恢复由业务服务核对。可跟读[复合任务和旧标签页的回归测试](backend/tests/test_workbench_agent.py)。
 - [笔记生成](backend/src/noodlekb/generation.py)有独立的任务号和固定阶段，包括图文取证、规划、分节起草、审阅与保存。任务受理、候选完成和正式保存分别记录。可查看[写入后丢失任务回执的恢复用例](backend/tests/test_note_generation.py)。
 - Web 与外部宿主复用[检索服务](backend/src/noodlekb/rag_search.py)。首页本地关键词查找可以直接打开片段。右栏问答还会生成回答并校验引用编号。
 
