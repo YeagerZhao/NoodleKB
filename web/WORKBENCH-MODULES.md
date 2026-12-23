@@ -1,37 +1,21 @@
-# 工作台：旧版对照、模块取舍与验收
+# 工作台模块与数据流
 
-## 任务与边界
+[使用说明](README.md)介绍操作步骤，[设计约定](DESIGN.md)说明布局和交互。下表按用户动作列出 `src/` 下的代码入口。
 
-阅读界面首先给正文留空间：首页不是详情仪表板，打开文件也不应先看到两层导航。沿用夜蓝书脊、纸白和钴蓝的 NoodleKB 设计语言。Windows 只读对照旧 `Noodle_Agent` 版本 `76b66f0`，目录 `services/noodle/src/noodle_agent/web/next/`。
+| 用户动作 | 入口 | 数据与边界 |
+| --- | --- | --- |
+| 登录、选择项目、返回资料库 | [main.tsx](src/main.tsx)、[ProjectSpace.tsx](src/ProjectSpace.tsx)、[projectService.ts](src/projectService.ts) | 读取会话与项目列表。切换项目时重新挂载工作区，避免沿用上一项目的选区、对话和生成回执 |
+| 打开资料、准备索引 | [LibraryHome.tsx](src/LibraryHome.tsx)、[Preparation.tsx](src/Preparation.tsx) | 文件树和列表共用已加载的资料。选定原文后可检查解析、关键词与向量索引状态 |
+| 管理项目文件 | [ProjectFiles.tsx](src/ProjectFiles.tsx)、[ProjectRuns.tsx](src/ProjectRuns.tsx) | 添加、确认移出、恢复和资料准备分别读取服务端结果。移出前展示关联笔记的影响 |
+| 问答、追问、修改笔记 | [AgentChat.tsx](src/AgentChat.tsx)、[chatRuntime.ts](src/chatRuntime.ts)、[workbenchChatTransport.ts](src/workbenchChatTransport.ts) | 对话首页与阅读右栏共用组件。按轮次订阅阶段事件，断线后凭游标和回执恢复。小节修改先显示差异，确认后读取保存版本 |
+| 直接搜索 | [Discovery.tsx](src/Discovery.tsx)、[discoveryTransport.ts](src/discoveryTransport.ts) | `Ctrl+K` 单独打开搜索框，查原文或已保存笔记。调用 `/v1/workbench/search`，不创建对话轮次 |
+| 核对整理计划和外部任务 | [OrganizationPanel.tsx](src/OrganizationPanel.tsx)、[organization.ts](src/organization.ts)、[HostActivity.tsx](src/HostActivity.tsx) | 整理按计划与逐项回执展示。外部客户端的归位、候选和发布记录在「外部任务」中核对 |
+| 生成和打开笔记 | [GenerateBar.tsx](src/GenerateBar.tsx)、[generationActions.ts](src/generationActions.ts)、[BatchGeneration.tsx](src/BatchGeneration.tsx) | 底栏显示单任务阶段、耗时和恢复操作。项目批量生成逐份核对与提交，分别显示保存结果和正文缺口 |
+| 浏览关联 | [KnowledgeMap.tsx](src/KnowledgeMap.tsx)、[ProjectGraph.tsx](src/ProjectGraph.tsx)、[SpatialGraph.tsx](src/SpatialGraph.tsx) | 资料库知识导航和项目图谱共用来源定位。项目列表和三维视图使用同一组关系，切换视图不重新提取主题 |
 
-| 旧版入口 | 本轮处理 |
-|---|---|
-| `source-library-view.js` 的条目表格、文件夹与行操作 | 资料按行显示，左树按可见的真实路径展开；行内直接阅读、找同源笔记、发起 PDF 生成；可按名称或最近同步排序已加载条目。移除仅为承载“阅读资料”按钮的重复右侧详情栏。仍不启用没有受管接口的重命名、移动、软删除/恢复和批量写入。空文件夹不从已登记文件反推。 |
-| `app.js`、`presentation.js` 的全幅笔记/PDF 切换 | 默认单页，支持笔记、原文、对照三模式；前两者独立显示，切换保留滚动。对照是额外模式。重复顶部工具条并入同一阅读工具栏，版本、同步设置和其他操作藏入“更多”。 |
-| `source-reading-view.js`、`article-outline.js`、`pdf-reader.js` 的目录同步 | TOC 与对应视图走同一个滚动容器，点按跳转、滚动高亮、自动跟随；手动浏览目录时不抢滚动。PDF 有页码导航；对照不重复展示第二份目录。只同步同一固定版本上双向唯一的对应关系，无确定证据时独立滚动，或由用户在对照模式中明确绑定当前小节与已打开的原页（仅本次阅读生效）。固定出处可打开对应 PDF 页或 Markdown 行。 |
-| `task-panel.js`、`task-polling.js` 的底部任务中心 | 底栏保持短摘要，可展开真实的阶段时间、完成小节数、失败原因和恢复操作；提交仍幂等，断线不自动重报。最近任务与当前任务共用主题。未复刻无后端契约的暂停、批量调度或未采集的 Token 明细。 |
+## 从一条引用跟到原文
 
-## 模块判断
-
-| 模块 | 决定 | 理由 / 复用方式 |
-|---|---|---|
-| 登录、同源会话、资料选中和固定引用路由 | 保留薄壳 `main.tsx` | 这是跨页协调，不负责列表渲染、任务轮询或解析。没有新增路由库。 |
-| 树、资料行、同源笔记 | 合为 `LibraryHome.tsx` | 共用同一文件视图与权限，文件夹过滤不维护第二份业务状态。普通行与关联笔记重复使用按钮、图标、状态。|
-| 读笔记、读原文、对照 | 共用 `Reader` 壳 | 不造三个页面或三份工具条。模式只是视图选择，数据身份和滚动控制仍为同一会话。 |
-| 文章 / PDF 渲染 | 两个适配器必须独立 | `ArticlePane` 管 Markdown/DOM/章节；`PdfPane` 管 PDF.js/字节 Range/渲染生命周期；共用目录测位算法、样式、主题和标签语义。对照隐藏多余目录，不借另一侧猜位置。 |
-| `readerModel.ts`、`markdown.ts`、`pdfBytes.ts` | 保留最小的非组件层 | 定位纯函数、Markdown 清洗和 PDF 字节校验分别有独立约束。合并到界面只会把渲染细节与授权错误绑一起。 |
-| 阶段进度、失败反馈、任务历史 | 收到同一个 `GenerateBar` | 都来自服务端同一任务账本，留一个底栏，不为每种状态建面板。没有历史统计的字段不编造。 |
-| 资料检索与问答 | 共用 `Discovery` 面板与每轮信息结构 | 共享范围、历史视口和键盘操作；搜索命中仍是资料列表，问答仍保持“问题、回答、出处”结构，不强制一个卡片样式。 |
-| 问答传输 | 保留 `discoveryTransport.ts` | SSE 的断线、编码和终止属于传输，不应混入样式；以后 Agent 接入可加真实事件类型，不造第二个聊天界面。 |
-| `api.ts` | 保留共用请求边界 | 列表、阅读、任务和检索共同处理同源 Cookie、无缓存与服务端错误码；不在单个按钮里再造 API 客户端。 |
-| UI 基础样式 | 复用 `ui.tsx`、`style.css`、`DESIGN.md` | Icon / Status / Segmented 共用，同一主题变量和原生可访问控件；局部 CSS 只管布局与业务呈现。不因复用少量样式层再引入组件库。 |
-
-删除：主页单独详情栏及其旧卡片样式、阅读页重复的品牌工具栏、对照视图第二份目录、聊天区常驻的大块设置表单。没有给每个视图添加一套独立按钮样式，也没把 PDF、Markdown 媒体加载硬写成一个万能组件。
-
-## 聊天参考与取舍
-
-- [assistant-ui Thread](https://www.assistant-ui.com/docs/primitives/thread)：借鉴独立滚动、只在贴底时自动跟随、可主动回到最新。阅读旧回答或展开出处时，不抢滚动。
-- [assistant-ui Tool UI](https://www.assistant-ui.com/docs/tools/tool-ui)：运行过程宜有简短而真实的状态块。当前只渲染存在的检索、回读、撰写和验引用事件。未来 Agent 的真实工具调用扩展事件即可。
-- [Vercel AI Elements chatbot](https://elements.ai-sdk.dev/examples/chatbot)：参考持久置底输入区、回答下出处和分离的展示层；复用信息结构，不拷依赖或模拟逐字输出。
-
-退出/断线不自动重发或宣称已取消服务器调用。审批和版本绑定仍由真实后端确定。未声称此轮已经实现 Agent、多轮记忆、文件管理或线上可用性。
+1. 在 [AgentChat.tsx](src/AgentChat.tsx) 的 `Reply` 查看段落中的证据编号。搜索结果也沿用 [discoveryTransport.ts](src/discoveryTransport.ts) 定义的 `Evidence`。
+2. [main.tsx](src/main.tsx) 的 `openEvidence` 把文件、修订、解析视图和页码或行范围传给阅读器。若包含笔记及其修订，优先打开指定版本。
+3. [Reader.tsx](src/Reader.tsx) 统一处理笔记、原文与对照模式。[ArticlePane.tsx](src/ArticlePane.tsx) 负责 Markdown 和章节定位，[PdfPane.tsx](src/PdfPane.tsx) 通过 [pdfBytes.ts](src/pdfBytes.ts) 读取并校验 PDF 字节。只有映射明确时才同步滚动。
+4. 引用无法回读时显示错误。权限与版本是否仍然有效由后端核验，共用的同源请求和错误处理见 [api.ts](src/api.ts)。

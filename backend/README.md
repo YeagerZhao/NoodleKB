@@ -4,7 +4,7 @@
 
 | 使用场景 | 阅读入口 |
 | --- | --- |
-| 准备原文、建立索引、管理文件 | [工作台资料准备](#工作台资料准备) · [原件整理](#原件整理) · [固定引用的位置规则](#固定引用的位置规则) |
+| 准备原文、建立索引、管理文件 | [项目与图谱](#项目与图谱) · [工作台资料准备](#工作台资料准备) · [原件整理](#原件整理) · [固定引用的位置规则](#固定引用的位置规则) |
 | 配置外部检索 | [配置 MCP 客户端](#配置mcp客户端) · [检索策略](#两档在mcp内部怎样执行) · [检索计时](#检索计时与执行方式) |
 | 生成与保存笔记 | [笔记生成当前策略](#笔记生成当前策略) · [保存与恢复](#来源笔记保存g3-a) |
 | 连接 Web | [登录和取证](#工作台右栏取证) · [提交生成](#从工作台对话提交单篇-pdf) · [接续修改](#在同一对话接着修改笔记) |
@@ -26,7 +26,7 @@
 
 模板不含可用密码。数据库密码与连接地址中的密码需要一致；若密码含有特殊 URL 字符，需先做 URL 编码。可以使用随机生成的字母、数字、连字符和下划线，减少手工配置出错。
 
-以下后端命令均从 `backend` 运行。手工配置时需先在仓库根目录创建 `knowledge` 文件夹，放入公开样例 [guide.md](../evals/fixtures/g0/source/guide.md)。业务资料建议单独放在仓库外。一个数据库绑定一对资料与快照目录，切换到其他目录请使用单独的数据库。
+后端服务从 `backend` 目录启动，下文的 Compose 与安装命令从仓库根目录开始。手工配置时需先在仓库根目录创建 `knowledge` 文件夹，放入公开样例 [guide.md](../evals/fixtures/g0/source/guide.md)。业务资料建议单独放在仓库外。一个数据库绑定一对资料与快照目录，切换到其他目录请使用单独的数据库。
 
 Windows 路径包含空格时请加双引号，并使用正斜杠，例如 "D:/My Knowledge"；这样环境文件解析器不会把反斜杠误认为转义符。
 
@@ -54,7 +54,30 @@ uv run --no-sync --env-file ../.env uvicorn noodlekb.api:create_app --factory --
 
 打开 [健康检查](http://127.0.0.1:8000/health) 确认服务已响应。若使用浏览器，请在另一个终端按[工作台说明](../web/README.md)启动 Web，然后通过仓库根目录的 [Open-NoodleKB.cmd](../Open-NoodleKB.cmd) 登录。该入口只负责登录，要求 API 和 Web 已启动。
 
-迁移按顺序更新表结构。资料身份及 PDF 任务从 0001、0002 开始，词法和向量索引对应 0005、0006，笔记保存与生成对应 0007、0008，对话和笔记查找对应 0009、0010，移动回执与整理计划对应 0011、0012。0013 支持本人独立笔记，0014 新增可重建的导航表。以 [迁移目录](alembic/versions) 的 `head` 为准。迁移不会替用户执行整库解析和向量化。已有库先核对[备份与升级](../docs/WORKFLOWS.md#备份与升级)。
+当前 [Alembic 迁移目录](alembic/versions) 的唯一头版本是 `0018_note_concepts`。0013、0014 支持独立笔记和共享导航，0015、0016 引入项目及项目对话，0017 保存外部项目整理计划，0018 保存项目笔记概念。升级请按[备份与升级](../docs/WORKFLOWS.md#备份与升级)操作。迁移不会解析原件、向量化或发送旧笔记。
+
+### 项目与图谱
+
+工作区给同一资料库中的项目分组。[项目](src/noodlekb/project_scope.py)各自绑定 `sources` 下互不重叠的一层或两层目录。本人从 `GET /v1/workbench/projects` 查看项目，向同一路径 POST `workspace`、`name` 和可选 `prefix` 创建或绑定目录。项目相关路径以下均相对 `/v1/workbench/projects/{project_id}`。
+
+| 路径 | 使用与恢复 |
+| --- | --- |
+| [POST /runs](src/noodlekb/projects.py) | 传 `request_id` 和 `action`。`preview` 只盘点文件名。`prepare` 同步后按授权解析、分类和建索引。`allow_cloud` 默认关闭，`organize` 默认开启，保留原位置请显式设为 `false` |
+| GET /runs 或 GET /runs/{run_id} | 看任务与逐项报告。`partial` 或 `interrupted` 的准备任务可用新请求号提交 `action="resume"` 和原 `run_id`。回执丢失时用原请求号和原参数重发，不另建任务 |
+| [POST /files](src/noodlekb/project_files.py) | `import` 仅为导入的单份文件启动准备。`remove` 须先预览，再用摘要确认。已共享或已授权的原件不能直接移出。GET 列出已移出项，`restore` 可恢复到未被占用的原位置 |
+| [GET /graph](src/noodlekb/navigation.py) | 本人查看项目关系，无需共享。共享主题按当前修订、视图与可见原文内容去重，至少两份独立原文才显示 |
+
+[项目对话](src/noodlekb/project_chat.py)继续使用 `POST /v1/workbench/chat/turns`，传 `project_id` 限定范围。`GET /v1/workbench/chat/threads?project_id=…` 读取本人的项目线程。项目任务的阶段、移动与索引结果按 `run_id` 读取，不能从对话文字推断完成状态。
+
+[项目概念](alembic/versions/0018_note_concepts.py)按正式笔记修订保存。原件移出、换版或撤回后，旧记录不再贡献别名和计数。
+
+本人可在工作台「图谱 → 列表」逐篇补提取，调用 `POST /notes/{note_id}/topics`。下列[维护操作](src/noodlekb/concept_api.py)需本人 Bearer 凭证，MCP 不开放图谱工具。
+
+| 请求 | 效果 |
+| --- | --- |
+| `GET /concepts` | 读取当前项目概念和按笔记修订列出的归属，含只有一份来源的概念 |
+| `POST /concepts/review` | 明确传入 `{"allow_cloud":true}` 后，按权限发送名称、定义和候选别名。单次项目最多 40 项，向量筛出至多 12 对供模型复核。仅返回建议和用量，不改归属 |
+| `POST /notes/{note_id}/concept-identity` | 提交 `note_revision_id`、`concept_id`、`target_id`，将本条关联移到当前项目中另一概念。目标为 `null` 时拆分。当前修订已变化会拒绝 |
 
 ## 4. 接口怎样使用
 
@@ -73,13 +96,11 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 
 没有指定视图时，先选择该修订的当前解析规则；若只有一份旧规则结果，也兼容回读。存在多份旧结果且没有当前规则时返回409，要求明确选择。新解析规则不会覆盖旧视图，历史引用应保存并传入 view_id，以免标题结构随规则升级改变。
 
-本轮不批量重解析。更新代码后，已有资料仍可读；下次显式同步才按新规则生成需要的新视图。若已有双视图，不要直接退回早期只允许单视图的读取代码，应保留兼容读取逻辑再评估回退。
+更新代码后，可按旧修订和视图回读。下次显式同步才会按新规则生成需要的新视图。若已有双视图，不要直接退回早期只允许单视图的读取代码，应保留兼容读取逻辑再评估回退。
 
 ### 原件整理
 
-升级前先停止本机 API，使用当前库配置运行上文的 `alembic upgrade head`。迁移 0011 保存移动回执和客户端撤权版本，0012 保存整理计划。若更换资料根，应使用单独的数据库和内部数据目录，不可直接替换旧库绑定。原库的客户端授权不会跨库继承。
-
-所有路径以 `/v1/workbench/organization` 开头，要求本人身份。浏览器沿用工作台同源会话。外部 MCP 未增加整理工具。
+以下路径以 `/v1/workbench/organization` 开头，要求本人身份。浏览器沿用工作台同源会话。外部 MCP 客户端使用单独的[项目委托工具](#可选的项目内文件整理)，不能借用本人身份执行全库整理。
 
 | 方法与相对路径 | 用途 |
 | --- | --- |
@@ -96,7 +117,7 @@ revision_id 固定内容版本，view_id 固定当时的解析结构。只传 vi
 
 每次智能规划上限为 24 次模型调用、24 次真实发送和 120 秒活动时间，含补读、占用调整和主题复核。超出时间的分类结果不采纳，网络调用本身不保证严格墙钟中断。目录发现最多保留 64 个候选（包括根）。逐份规划在开始下一份前为主题复核预留一次调用。补读、重试等仍可能用尽预算。若模型异常、用尽预算或复核失败导致中断，未复核的分类降为 `review_pending` 建议，不能直接批量移动。响应格式、无效目录、引文缺失、长度异常和原文未命中分别提示。
 
-`remaining_count` 表示 `pending_classification` 项的数量。本人在授权会话向 `POST /agent` 发送“继续整理剩余资料”、原 `plan_id`、新的 `request_id`，可选择传相同的 `prefix`。新一轮只预览原计划未处理的资料，重新核对身份、路径、修订与解析视图，不包含新增文件、已判定项或共享提案。核对后再执行。通过 `previous_plan_id` 与 `next_plan_id` 回查相邻批次，同一请求回读原结果。已受理的操作从对应计划查回执。刷新或切换批次不发起新推理。外部 MCP 不增加写权限。
+`remaining_count` 表示 `pending_classification` 项的数量。本人在授权会话向 `POST /agent` 发送“继续整理剩余资料”、原 `plan_id`、新的 `request_id`，可选择传相同的 `prefix`。新一轮只预览原计划未处理的资料，重新核对身份、路径、修订与解析视图，不包含新增文件、已判定项或共享提案。核对后再执行。通过 `previous_plan_id` 与 `next_plan_id` 回查相邻批次，同一请求回读原结果。已受理的操作从对应计划查回执。刷新或切换批次不发起新推理。
 
 [移动服务](src/noodlekb/organization_operations.py)使用计划号与文件 ID 标识一次操作。每项独立提交，逐项重验身份、内容、规则、授权与占用。Windows 同卷移动不覆盖、不静默更名。已受理的 `PREPARED` 从原计划核对，`COMPLETED` 表示已登记，`CONFLICT` 需排除冲突后重新预览，`NEEDS_REVIEW` 保留现场及路径供人工核对。不要删除记录或盲目重新移动。中断的模型规划不会因查询自动重发。
 
@@ -143,7 +164,7 @@ uv run --no-sync pytest -q tests/test_hybrid.py tests/test_embeddings.py tests/t
 
 运行数据库集成测试需单独配置 `NOODLE_TEST_DATABASE_URL`，指向允许创建临时结构的本机测试库，数据库名须含独立的 `test` 字段，例如 `noodlekb_test`。不要使用日常库或 Compose 默认的开发库。配置后可用 `uv run --no-sync --env-file ../.env pytest` 运行测试。未配置时数据库用例会跳过。
 
-资料默认 PRIVATE；本人可管理，独立客户端只能读取获授权的修订和解析视图。本地 HTTP 端口监听 127.0.0.1。
+资料默认 PRIVATE。本人管理资料，客户端读权限定到已授权的修订和解析视图。外部归类与新建笔记还需单独委托。本地 HTTP 端口监听 127.0.0.1。
 
 ## 6. 手动同步整个资料目录
 
@@ -157,7 +178,7 @@ uv run --no-sync pytest -q tests/test_hybrid.py tests/test_embeddings.py tests/t
 
 从旧版升级时，先停服务，用原有资料根和快照目录配置运行迁移，再启动后台。一个 PostgreSQL 资料库绑定一对目录。若要使用另一套目录，使用另一套数据库配置。移动、撤回和任务授权验收见 [评测与验证范围](../evals/README.md)。
 
-## 7. 只读客户端和 MCP
+## 7. 客户端授权和 MCP
 
 MCP 通过 Streamable HTTP 连接同一后端，默认地址为 `http://127.0.0.1:8000/mcp/`。请求使用客户端 Bearer 凭证，身份由程序验证。原文需先同步、解析并显式建索引。正式笔记可单独按标题和正文在本地查找。
 
@@ -188,7 +209,7 @@ MCP 未注册 `read_source`。宿主可将 `source_path` 映射到自己的资�
 
 ### 配置MCP客户端
 
-可信本地NOODLE_MCP_CLIENT_PROFILES以client_id为键，本人用$owner。产品只有fast/enhanced、默认fast；以下示例保留默认关闭的正文外发许可：
+本地可信配置 `NOODLE_MCP_CLIENT_PROFILES` 以 `client_id` 为键，本人使用 `$owner`。MCP 原文检索只接受 `fast` 和 `enhanced`。未配置时默认 Fast。下面的示例保留默认关闭的正文外发许可。
 
 ~~~dotenv
 NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast"],"default_preset":"fast","allow_evidence_cloud":false}}
@@ -202,11 +223,24 @@ NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast","enhanced"
 
 `allowed_presets` 仅接受 `fast` 和 `enhanced`，`default_preset` 必须在其中。`allow_evidence_cloud` 默认关闭，仅增强模式需要。未配置的客户端默认使用 Fast，仍需要资料授权与查询向量许可。含 `local_bm25` 的旧配置需人工迁移，显式选择未获准的档位会返回错误。配置变更后重启服务，必要时在宿主刷新工具列表。
 
-可选的宿主笔记工具按客户端 ID 分别启用。三个环境变量 `NOODLE_MCP_HOST_VISION_CLIENTS`、`NOODLE_MCP_HOST_CANDIDATE_CLIENTS` 和 `NOODLE_MCP_HOST_PUBLISH_CLIENTS` 均使用逗号分隔的名单，默认留空。候选客户端必须已获视觉许可，发布客户端还需候选许可。名单不会替代对具体来源的授权。
+可选的宿主笔记工具按客户端 ID 分别启用。三个环境变量 `NOODLE_MCP_HOST_VISION_CLIENTS`、`NOODLE_MCP_HOST_CANDIDATE_CLIENTS` 和 `NOODLE_MCP_HOST_PUBLISH_CLIENTS` 均使用逗号分隔的名单，默认留空。候选客户端必须已获视觉许可，发布客户端还需候选许可。名单不会替代对具体来源的授权。详情见[宿主候选与发布](#mcp-host-note-candidate-protocol)。
 
-fast只需查询Embedding许可与兼容向量索引，不需要ANSWER或正文生成许可。enhanced仍需allow_evidence_cloud=true、ANSWER服务及全局生成政策，一次规划用QUERY_TRANSLATION配置与许可，另外需查询Embedding和重排政策；各许可独立，模型不传allow_*，读权不等于任意云外发权。
+### 可选的项目内文件整理
+
+`NOODLE_MCP_FILE_PROJECTS` 默认为 `{}`，此时不注册 `NoodleKB_ManageFiles`。若要授权，在本地配置客户端与实际项目 ID 的映射，例如 `NOODLE_MCP_FILE_PROJECTS={"codex-demo":["<项目ID>"]}`，替换占位符后重启服务。每份来源还须独立授予该客户端固定文件、修订和解析视图的读权。项目授权允许外部宿主读取这些资料的标题和短摘录，并在项目内执行归类。只应授权可信的宿主及其模型。
+
+| `action` | 参数和返回 |
+| --- | --- |
+| `inspect` | 不传项目时列出委托项目。再传 `project_id` 列出项目内获权资料，按 `next_offset` 传入 `offset` 翻页。宿主将摘录当作资料，自行判断分类。 |
+| `plan` | 传 `project_id`、本次唯一的 `request_key` 和 1 至 20 个 `moves`。每项含原样返回的 `file_id`、`revision_id`、`view_id` 及宿主选择的单级目录名 `category`。返回计划与摘要，原件保持原位。 |
+| `apply` | 用户已要求执行时，传 `project_id`、原 `plan_id` 和 `digest`。服务逐项复核并移动，仅在项目内按需建目录，保留原名，禁止覆盖、删除和扩大共享。 |
+| `status` | 传 `project_id` 和 `plan_id` 读取逐项回执。只将 `COMPLETED` 计入已移动数量。中断后核实原计划，可用原参数重试；批量移动逐项落盘，可能只完成一部分。 |
+
+本人在工作台「外部任务」按项目核对移动回执、候选稿状态和正式笔记。
 
 ### 两档在MCP内部怎样执行
+
+Fast 需要查询向量许可和兼容向量索引。Enhanced 还需 `allow_evidence_cloud=true`、回答服务与全局生成许可、`QUERY_TRANSLATION_*` 规划许可及重排许可。模型不能通过请求授予任何外发权。
 
 增强档结果示意（问题编号从1开始，模型不分配题号）：
 
@@ -266,7 +300,6 @@ search无命中仍成功返回空结果；可见证据缺失/损坏返回 `EVIDE
 测试与公开评测共用 `checked_test_database`：只接受明确的本地测试库、`postgresql+psycopg`及无查询参数的URL，数据库名中test须为独立名称段，如 `noodlekb_test`。显式固定地址、端口及UUID测试schema；冲突的PGHOSTADDR/PGPORT和启用的PGSERVICE/PGOPTIONS在创建引擎前拒绝。迁移与HTTP测试额外连接复用同一校验配置，不再靠全局PGOPTIONS切换。运行前自行准备独立测试库，不能用日常开发库代替。
 
 切片配置已升为v2，更新后本人显式调用现有建索引接口，才会把旧配置重建为当前可搜版本；不重解析或改写历史原文。详见 [评测与验证范围](../evals/README.md)。
-
 
 ## 兼容 HTTP 的快速与增强档
 
@@ -365,7 +398,6 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 该 tokenizer 是公开的**参考计数器**，不是已证明与云端 `text-embedding-v4` 一致的计数器。实际服务用量另记，不能把参考计数当作账单。切换切片配置后重新调用 `/v1/index`，再明确建立文档向量；不重写历史原文和旧引用。
 
-
 ## 兼容 HTTP 的有据问答
 
 `POST /v1/ask-knowledge` 和内部评测共用一次搜索、固定修订回读、至多一次生成；ask_knowledge 不再注册 MCP。请求示例（公开合成问题）：
@@ -376,12 +408,13 @@ NOODLE_TOKENIZER_SHA256=def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9d
 
 先配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`（HTTPS 的 OpenAI 兼容根地址，服务追加 `/chat/completions`）、`ANSWER_MODEL`。`ANSWER_PROVIDER_ID=deepseek` 会显式关闭 thinking；其他服务不额外发送该字段。`NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 默认 false，须本机政策与本次 `allow_generation_cloud` 同时许可，才会把问题及实际上下文发送给回答服务。查询向量化另由 `NOODLE_EMBEDDING_ALLOW_QUERY_CLOUD` 和本次 `allow_query_cloud` 管理；只允许生成不会自动允许向量外发。问答请求另可显式传 `allow_rerank_cloud=true`，在旧 hybrid 模式或 enhanced 预设及 `NOODLE_RERANK_ALLOW_CLOUD=true` 下启用上述重排；其实际状态保留在 `retrieval.rerank`。
 
-`ANSWER_INPUT_TOKEN_LIMIT=16000` 是配置的模型总窗口参考预算，包含提示和输出预留；`ANSWER_MAX_OUTPUT_TOKENS=1200`、`ANSWER_TIMEOUT_SECONDS=45` 可按实际服务设置。不再按内部引用渲染文本另限6000参考tokens。MCP先保留有界补齐后的原文，再逐次计入实际系统提示、问题、证据JSON、128参考token余量和输出预留；超出配置预算则发送前报 `EVIDENCE_INPUT_TOO_LONG`，不静默丢片或伪装缺证。增强档每个子问单独检查，检查完成后才并行发送。兼容HTTP问答仍按其模型剩余预算组织上下文。结构模式复用已固定的本地参考 tokenizer，v2默认用保守UTF-8字节计数；它们都不是云模型的精确token计费。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
+`ANSWER_INPUT_TOKEN_LIMIT=16000` 是提示与预留输出共用的参考窗口。普通回答默认 `ANSWER_MAX_OUTPUT_TOKENS=1200`，超时默认 `ANSWER_TIMEOUT_SECONDS=45`。工作台使用 DeepSeek Flash 时，Enhanced 数值比较可能在一次请求中同时生成推理和正文。示例配置单独给这类请求 `ANSWER_REASONING_MAX_OUTPUT_TOKENS=4096`，留空或未设置时沿用普通输出上限。调高会减少相同窗口内可用的历史和补读空间。应同时核对服务窗口和实际费用。
+
+MCP 按每条消息核算系统提示、问题、证据 JSON、128 参考 token 余量和输出预留。超出预算会在发送前报 `EVIDENCE_INPUT_TOO_LONG`。增强档逐个检查子问后再并行发送。兼容 HTTP 问答按剩余预算组织上下文。结构模式使用固定的本地参考 tokenizer，v2 默认按 UTF-8 字节保守估算。领域调用可注入 `service.answer_token_counter`。实际提供方用量保留在 `usage`，缺失记 `unknown`。
 
 上下文只合并真实页块/行字符位置重叠，超预算按排名从末尾舍弃完整单元，返回 `context.included_chunk_ids`、`dropped_chunk_ids` 和预算前后参考计数。模型返回带引用编号的 `claims` 和 `evidence_gaps`；服务生成 `answer` 与完整 `citations`，引用固定文件/修订/视图/页行和必要字符范围。运行时验证身份与授权，语义是否真正支持结论仍须评测或人工核对。
 
 `POST /v1/ask-knowledge/stream` 接受相同请求，返回 SSE `progress`，仅在正文完成格式、引用及当前权限/版本检查后发一个 `result`。任一证据撤权、撤回、观测失败、索引或已观察版本变化都会拒绝整份交付；`error` 不携带模型正文。没有证据或完整单元超过预算时不请求生成。此功能不追加搜索、不重新生成或自动修复坏响应，不实现外层Agent Loop；临时传输失败只按第7节有界重试，请求拒绝外发时调用数为零，所有回答接口均需有效客户端凭证。
-
 
 ## 不生成答案的共享证据入口
 
@@ -399,31 +432,24 @@ HTTP `POST /v1/retrieve-context` 一次检索后组装证据，不需要回答�
 
 评测 `evaluate_answers.py --expansion none|adjacent` 继续使用既有冻结文件协议，记录上下文schema、策略hash、单命中1800边界、可空的总预算及计数器。当前上下文策略为 `fixed-source-context-v3`，固定全局上限为空；旧6000/v2上下文策略只能配合历史代码复现，当前冻结校验会拒绝混用，不能把旧none成绩当新adjacent结果。三层实际证据仅在内部trace取得；正式工具不返回预算前扩展全文。效果与尚未实测项见 [评测说明](../evals/README.md)。
 
-
 ## 历史分数筛选实验的边界
 
-历史MCP两工具适配曾完成阶段一必要验证；当时阶段二33项离线、2项新增 PostgreSQL 测试通过，并已复用旧题与候选缓存完成零生成对照。只在原始 Top5 后筛选：fast 比较余弦分数，enhanced 比较 rerank_score；不增加早期 BM25/向量过滤，本轮候选均有新增事实损失，未获采纳，两档默认保持 off。候选排序、完整重排池和两档算法不因后置筛选改变。
+兼容 HTTP 和 MCP 共用可信配置，空值语义不同。MCP 客户端不能从工具参数更改阈值。
 
-可选分数下限由可信本地配置控制，不是 MCP 模型参数；本轮实验没有选出可上线的数值，保留空值：
+| 配置 | 兼容 HTTP | MCP 原文检索 |
+| --- | --- | --- |
+| `NOODLE_FAST_MIN_SCORE` | 空值关闭，设置后保留余弦分数不低于阈值的候选 | 空值采用 0.60，必须严格高于阈值 |
+| `NOODLE_ENHANCED_MIN_SCORE` | 空值关闭，设置后筛选重排分数 | 逐问语义筛选，不使用该阈值 |
 
-~~~dotenv
-NOODLE_FAST_MIN_SCORE=
-NOODLE_ENHANCED_MIN_SCORE=
-~~~
+早期的分数筛选对照在 Fast 150 题、Enhanced 143 题中均观察到必要事实损失。当前 Fast 的初始值来自特定语料上的取舍，换模型或资料后需重新验证。[评测说明](../evals/README.md)记录了复核条件。
 
-兼容HTTP的空值仍表示off：NOODLE_FAST_MIN_SCORE比较原始Top5余弦score，NOODLE_ENHANCED_MIN_SCORE比较最终rerank_score，按>=保序且无Top1兜底。新MCP fast复用可信配置值，但为空时采用0.60初值，比较符严格>；增强MCP仍只做语义筛选，不套用此旧重排阈值。MCP模型不能传min_score或allow_*，新契约见第7节，修改配置需重启服务。
-
-历史阈值比较轮fast回放150题，enhanced严格子集143题（排除7道翻译回退），最低候选阈值分别造成2题丢4事实、1题丢1事实，当时不满足无损采纳门槛而关闭。当前用户选择fast无生成LLM后，重新用原保存分数严格>0.60复算并采用保守初值；不是推翻旧实验或声称它可靠拒答。新旧事实覆盖与缺证清空结果见评测说明。enhanced阈值保持off。
-
-旧真实资料题已曝光，问答对仅作开发与分组回放；人工语义标注未完成，增强缓存另有7道历史翻译回退。只有 query、完整有序候选池、输入正文/模板及模型指纹一致才复用分数。无对应缓存的新题记待验，本轮不新增向量、重排、真实问答生成或模型裁判调用。离线事实覆盖和格式检查不能证明能可靠识别所有缺证，也不代替最终回答的引用支撑评测。
-
+旧题仅作开发与分组回放。仅在问题、完整有序候选池、输入正文、模板及模型指纹一致时复用分数。评估最终回答还需逐项核对事实与引用。
 
 ## 证据服务验证方法
 
-单工具NoodleKB_Search、原文补齐、Query规划和证据选择在同一轮实现和验证。固定Top5比较补齐前后，固定上下文比较未筛与一次LLM选择，再冻结选择方法比较原query与规划；每项单独记录输入指纹、事实覆盖、误收/误拒、引用、延迟和费用。不额外生成答案，也不缺证补搜。
+评估 `NoodleKB_Search` 时可先固定 Top 5 比较原文补齐前后，再固定上下文比较筛选前后，最后固定筛选方法比较原问题与规划后的子问。各项分别记录输入指纹、事实覆盖、误收、误拒、引用、延迟和费用。单次检索评测不包含工作台的选档、补查与作答。
 
 对照实验中的新题和参考事实由 Agent 据真实来源构建，未经人工金标审核。私人正文和逐题输出不入仓。实测条件见[评测说明](../evals/README.md)。
-
 
 ## 检索计时与执行方式
 
@@ -490,9 +516,9 @@ GET返回身份、当前或指定revision_id、version、title、markdown、来�
 
 已发布笔记和未解决操作按路径及已记录文件身份与原件隔离。笔记在资源管理器改名或移到其他子目录后，扫描先将其排除并给出NOTE_PATH_CHANGED，直接同步也拒绝；当前不自动更新笔记路径，可恢复登记路径后继续使用，历史仍按修订读取。notes目录里未登记的普通Markdown仍可同步。工作台编辑和笔记生成复用该保存服务。资料助手改写已有笔记先展示修改提案，确认时再核对目标版本。
 
-## 完整课件生成（G3-B首轮）
+## PDF 笔记生成
 
-单篇生成使用已完成解析的完整 PDF 视图，提交时固定原文修订、解析视图、页码、模型和模板配置。下表为本人接口。各阶段算法说明保留了旧任务的恢复语义，新任务的交付和质量边界以[笔记生成当前策略](#笔记生成当前策略)为准。
+单篇生成使用已完成解析的完整 PDF 视图，提交时固定原文修订、解析视图、页码、模型和模板配置。下表为本人接口。交付和质量边界见[笔记生成当前策略](#笔记生成当前策略)，分章生成另见[书籍工作流](../docs/WORKFLOWS.md#按章生成一本书)。
 
 | OWNER接口 | 输入与返回 |
 | --- | --- |
@@ -505,74 +531,28 @@ GET返回身份、当前或指定revision_id、version、title、markdown、来�
 
 配置 `ANSWER_API_KEY`、`ANSWER_BASE_URL`、`ANSWER_MODEL`，并明确允许 `NOODLE_ANSWER_ALLOW_GENERATION_CLOUD` 后，后端进程内的消费者推进生成任务。Python 函数与 Pydantic 负责各阶段执行和校验，PostgreSQL 持久化任务和写作结果（Atom）。已校验的结果按输入指纹复用。若上次模型调用的返回状态未知，恢复时可能再次发送。
 
-0008_note_generation新增任务/Atom结果表，并给note_revisions增加服务端生成来源与采用清单。保存仍使用G3-A同一操作记录与文件写入流程；发布后丢回执只回查并核对任务归属，不重复发布。公开笔记保存接口不能自称INTERNAL_GENERATED，人工编辑新修订清空旧生成清单。
+### 图文材料与预算
 
-早期生成适配器沿用 AnswerClient 配置和发送前输入/输出预算检查。当时的短课件演示单独使用32000输入参考预算、6000输出预留、90秒超时，不改仓库默认RAG配置；该样例最大单次输出904个提供方token，不证明长课件也能使用同样预算。
+[图文取证](src/noodlekb/generation_visuals.py)基于 MinerU 固定视图和同版原件。流程可复用原文图注、同一任务内的已核图页与本地判断，按需送页图给已配置的视觉服务。图像解读单独标识。局部解读失败且允许保留原图时，流程可继续。涉及必核页、损坏证据或来源不一致时仍需处理。
 
-实现入口：generation.py（阶段推进）、generation_jobs.py（持久结果）、generation_contracts.py（覆盖/引用校验）、generation_model.py（现有模型适配）、generation_render.py（Markdown和固定页引用）、generated_publication.py（发布归属），最终进入notes.py/note_operations.py。
+视觉服务使用 `VISION_API_KEY`、`VISION_BASE_URL`、`VISION_MODEL` 和 `NOODLE_VISION_ALLOW_CLOUD=true`。任务需要外发图片时还需 `allow_visual_cloud=true`。可选的 `verification_pages` 最多指定 32 个物理页，用于补核解析遗漏。核对页须有实质解读，不能只留下原图。页集和许可均参与任务输入校验。
 
-旧任务的严格覆盖策略要求实质原文块归入写作单元，页眉和页码等结构块可附理由排除。旧版固定输入、覆盖校验和恢复行为见下文。
+写作沿用 ANSWER 的端点和模型。独立的 `NOTE_GENERATION_INPUT_TOKEN_LIMIT`、`NOTE_GENERATION_MAX_OUTPUT_TOKENS` 和 `NOTE_GENERATION_TIMEOUT_SECONDS` 默认分别为 262144、8000 和 120 秒。参考计数用于发送前准入，需按实际模型窗口配置。RAG 预算不变。
 
-### G3-B可靠性修补与恢复边界
+按仓库 `.env.example` 配置时，正文 `NOTE_GENERATION_DRAFT_MAX_OUTPUT_TOKENS` 上限为 16000，推理审核及复杂返修 `NOTE_GENERATION_REVIEW_MAX_OUTPUT_TOKENS` 上限为 18000，视觉 `VISION_MAX_OUTPUT_TOKENS` 为 6000。上限包含模型推理消耗。未配置分项时正文沿用普通额度，推理审核在默认窗口下使用 16000，视觉默认 4000。上下文不足时先减掉额外预留，连基础预留也无法容纳时拒绝发送。视觉另有 8 MiB 与 2000 像素长边限制。
 
-图表回读增加visual_inventory_known：它表示原解析产物包含合法清单，不能用返回的空数组推断旧视图已检查过图。旧视图页回读继续兼容；完整课件生成对未知清单明确报错。
-
-生成服务启动时向同一FileService注入可信运行配置检查；生成续跑与G3-A准备/最终提交共用它。仅未完成的INTERNAL_GENERATED发布需要当前模型/配置和外发许可仍有效，公开人工笔记保存不因此依赖模型。已完成操作验归属后重放回执，不因换模型而抹掉历史。
-
-候选一旦冻结，续跑直接读取原快照，不能重新生成后沿用旧发布键。新候选按原文顺序渲染；旧候选仅允许可证明的排除说明尾序差异，其余正文、采用清单与来源必须精确匹配。不能复验则保留现场并报冲突。
-
-后台消费者将单任务失败与服务不可用分开；调用记录在换attempt/新调用/完成前保留历史。当前调用的usage与Atom采用同一份已绑定记录，未知保持unknown。没有新增数据库表或迁移，不增加自动重试层。
-
-### Section优先规划与版本（Round 02-B）
-
-早期阶段的内置适配器采用 section-first-v2。先规划读者要解决的学习问题（Section），再决定每节的写作任务；一次任务可包含多个有稳定编号的正文块。该阶段的任务逐个执行，成功结果仍保存为不可变Atom。没有固定小节或Atom数量，没有新增并行调度和数据库表。
-
-每个原文Unit有唯一主归属或合法结构排除；shared_unit_ids只是其他任务提供的原文前提，不要求重复写进正文。程序检查引用身份、块编号和覆盖声明，语义是否真正支持结论仍由原文Review和后续质量对照判断。requires_sections表示阅读顺序，不表示要多调用模型或等待前节生成。
-
-原始sections计划保存一次；generation_planning.compiled_atoms只在执行和发布时派生任务。原完整计划仍进入Atom输入指纹，修改计划需新任务，不承诺旧Atom跨计划复用。组装按Section生成导航和标题，按Section/任务/block放入程序定位标记；generation-v2采用清单记录Section与实际Atom的关系。清单中的evidence_ids是该任务允许使用的原文输入集合，实际引用以正文block的evidence_ids为准。
-
-旧无version计划仍按v1执行，旧适配器和profile保持原语义；v1/v2适配器分别拒绝另一版本响应。新模板使运行配置指纹改变，未完成旧任务会明确拒绝续跑，不静默升级；已完成历史回执仍可读取。v2候选必须携带section-first-render-v1，不使用旧候选的尾序兼容。
-
-该轮使用替身模型、隔离 PostgreSQL 和真实材料做离线检查。后续真实模型结果及适用边界见[技术选型记录](../docs/TECHNICAL-SELECTION.md)。
-
-### 图文笔记与阶段恢复（Round 02 C/D）
-
-完整PDF仍是默认入口。MinerU的固定视图提供文字、图块和页码；本地从不可变原PDF渲染整页后，豆包逐图返回interpreted、reference_only或failed。已解释的内容带“视觉模型解释”标记，作为补充证据进入Section规划、写作和Review，不能冒充原文逐字文本。图像判定与后续自审都可能出错，真实质量和已知限制见evals；成功发布不等于所有图意都正确。
-
-图文流程为：固定来源/授权 → 逐页视觉证据 → 学习Section与写作任务 → Atom硬校验及必要的条件复核 → 按Section组装 → 审阅实际Markdown → 至多一次语义定点返修 → 同一G3-A保存服务。范围、计划和配置变化不静默续用旧结果；完成回执仍可历史重放。
-
-配置在进程环境加载。使用VISION_API_KEY/BASE_URL/MODEL及NOODLE_VISION_ALLOW_CLOUD=true启用已配置视觉服务；默认示例不授权。OWNER的POST /v1/note-generation在原三个字段外增加：
-
-| 可选字段 | 默认值与用途 |
-| --- | --- |
-| allow_visual_cloud | false；本次允许发送固定PDF页图，仍需本机视觉开关为true |
-| verification_pages | null；高级物理页核对列表，最多32页，用于补核OCR缺失；不是要求用户选章 |
-
-verification_pages加入生成材料的程序核对项，不改写G1图表清单。必须得到实质解读，不能用reference_only冒充核对成功。来源、页集和许可进入任务输入及幂等校验，改变同键页集会冲突。
-
-写作沿用ANSWER同一端点和模型，但用独立NOTE_GENERATION_INPUT_TOKEN_LIMIT、NOTE_GENERATION_MAX_OUTPUT_TOKENS、NOTE_GENERATION_TIMEOUT_SECONDS，默认262144/8000/120；RAG原预算不变。262144是当前参考计数准入值，不是提供方精确token或上下文规格，仍需按所配模型调整，超限报错而不截断整PDF。视觉有8MiB与2000像素长边等独立限制，图片预留也是参考估计。
-
-新依赖pypdfium2与Pillow随后端锁文件安装，用于本地跨平台渲染。生产取图不依赖本机Poppler，不为每图重复下载MinerU ZIP。复用现有ProviderHTTPClient的连接池、一次瞬时重试与每次发送前许可复核，不叠加SDK默认重试。
-
-**恢复数据。** job.input.material_hash保持基础指纹。视觉成功页存入progress.visual_pages，图片快照读回验证真实字节和SHA；固定材料与这些记录重建effective_material_hash。计划、Atom、候选采用同一有效材料。冻结后缺记录或哈希不符会停止，不重新识别后替换旧含义。无图旧任务保留原材料形状。
-
-计划草稿、最多一轮漏项分配补丁、原Atom草稿、主覆盖修补、逐项缺证判定、Review和发布键均在既有JSONB进度里留账，没有新增表或迁移。成功Atom仍在note_atom_results，不回灌原件索引。缺证复核只选“已有支持/非必要或范围外/必要未解”，不编辑正文；必要未解拒绝。主覆盖修补与全稿语义修补的旧稿、回包、预算各自保留，无法解码的已知坏响应不重复购买，超时等未知结果仍如实留账。
-
-
-### Section默认写作与检查点
-
-Section适配器现在默认先把同一阅读小节的Task合并，内部小标题和block位置保留，主/共享证据去重。只有实际请求输入或必要输出结构超预算才沿原任务边界拆，并把预算原因、旧新block映射与最终plan一并持久化；原文长度不能直接预测笔记输出长度。实际输出截断/坏结构仍明确失败。
-
-接口请求字段没有新增。内部GenerationModel可显式writing_granularity="task"复现实验基线；默认"section"进入独立配置指纹，不混用旧检查点。复用现有成功Atom表，默认一Section对应一个结果，预算拆分后按真实分组恢复。无新迁移、调度器或保存通路。
-
-早期长课件对照中，按 Section 写作的第 6 节因遗漏主要证据被阻断。该轮未完成整份验收，见[评测边界](../evals/README.md#g3-b-section默认写作同证据真实对照2026-12-07)。
-
+用 `NOODLE_VISION_CONCURRENCY` 控制内置视觉并发，范围 1–4，默认 2。成功页单独保存检查点。已发送但未持久化的调用可能重发，费用未知时保留未知状态。
 
 ### 笔记生成当前策略
 
-新任务默认使用 `NOODLE_GENERATION_DELIVERY_POLICY=graceful-closeout-v1`。按阅读小节（Section）并行起草后，只做一次建议性内容审阅，必要时最多对一个有明确位置的任务修订一次。修订失败保留初稿。程序校验身份、结构和来源 ID，内容覆盖和模型审阅结论单独记录。
+新任务默认使用 `NOODLE_GENERATION_DELIVERY_POLICY=graceful-closeout-v1`。整体流程见 [generation.py](src/noodlekb/generation.py)。
 
-没有可用初稿的小节，用其固定原文和页码作有界摘录并标待补，后续小节继续；保留所有规划标题。原稿有遗漏/gaps或审阅仍有未解决项，Markdown及manifest明确标注部分覆盖/待核验，不假装完整。COMPLETED只表示已保存。PDF损坏、无合法可读解析、权限或来源版本失效仍明确报错，不编造。
+1. 固定来源、预览和模型配置。[规划](src/noodlekb/generation_atomic_parallel.py)先读同版 PDF 书签及标题，再由[写作模型适配器](src/noodlekb/generation_model.py)组织章、节和对应证据。主题候选随规划提取。若本地目录已足够，流程可复用审阅阶段提出候选。主题归属按正式笔记版本保存。
+2. [并行写作](src/noodlekb/generation_atomic_parallel.py)保留已通过校验的正文块，按原计划位置组装。对可恢复的局部格式或引用失败，可利用同版原文摘录并标明待补。检查任务详情中的正文状态。
+3. [审阅与返修](src/noodlekb/generation_quality.py)按正文定位问题，一轮可分组核对多处疑点。返修建议需通过位置和证据校验，建议未采纳时保留可用初稿。审核结果和缺口单独记录。
+4. 校验正文、配图、来源、权限及落盘条件，复用[笔记保存](#来源笔记保存g3-a)。没有可用正文、缺乏合法可读来源、授权失效或发布冲突仍可能阻断。`COMPLETED` 与正式笔记 ID、修订 ID 一起确认保存。正文覆盖、关键公式和配图含义仍需核对。
+
+断线后优先按原任务号查询。续跑复核固定输入、模型配置和已保存的检查点。候选冻结后不能更换内容沿用原发布键。写入后丢失回执时按原操作核对归属，避免重复发布。历史任务按其原有策略核验，配置变更可能要求另建任务。
 
 下面是本人 Bearer 接口的最小请求示例，来源 PDF 需要先完成解析。经浏览器提交时还要遵循[工作台预览和受理规则](#从工作台对话提交单篇-pdf)。
 
@@ -582,19 +562,17 @@ Section适配器现在默认先把同一阅读小节的Task合并，内部小标
 
 提交 `POST /v1/note-generation` 后，用 `job_id` 查询 `GET /v1/note-generation/{job_id}`。正式保存后，按 `result.note_id` 调用 `GET /v1/notes/{note_id}` 读取 Markdown。使用外部视觉服务还需本次 `allow_visual_cloud=true` 和本机视觉配置许可。同一请求重用原 `idempotency_key`，不会新增任务或笔记修订。主动再次生成请使用新键和未占用的路径。
 
-审阅策略版本为 `single-review-best-effort-v1`。旧严格审阅版本保留用于历史兼容，旧任务和检查点不会自动升级。
-
-
-### Phase D 视觉并发与 MCP 批量领取
-
-内置视觉用 NOODLE_VISION_CONCURRENCY=1–4 控制，默认 2。完成页单独入检查点，失败或中断只重跑未持久化的页；发出但未持久化的调用可能重复计费。
-
-本地 MCP 有权客户端可以用 NoodleKB_HostVisionClaimBatch（max_pages=2–4）领取同一 H1 任务的下一批固定 PNG。第 0 个响应块是 JSON，其中 pages 的 content_index 指向对应图片。仍用 NoodleKB_HostVisionSubmit 逐页提交各自的 lease_id、input_sha256 和 submit_key；按任意顺序提交，重发采用原回执。用相同 claim_key 和 max_pages 重连只返回尚未提交的图页；租约过期可重新领取未完成页。旧单页接口保留；同一任务不同时占用两种领取方式。单批实际图片原始字节不超过 12 MiB，可能少于请求页数。服务端批量领图不会替宿主并行推理。
-
-
 ### MCP host note candidate protocol
 
-`NoodleKB_HostCandidateStart` 使用 `host-note-candidate-v2`，可以省略版本或显式指定。V1 候选任务和对应的旧本人候选、确认接口已退役。请使用新请求键启动新候选，勿续跑 V1 测试任务。H1 视觉证据工具不变。正式发布需单独授权并调用 `NoodleKB_HostCandidatePrepare` 和 `NoodleKB_HostCandidatePublish`。
+外部宿主使用自己的模型写作。[工具注册与协议](src/noodlekb/mcp_server.py)按[客户端配置](#配置mcp客户端)启用，执行时再检查客户端和具体来源。
+
+1. 用 `NoodleKB_Search` 取得 PDF 的固定 `source_ref`，通过 `NoodleKB_HostVisionStart` 准备证据。按需领取固定图页并用 `NoodleKB_HostVisionSubmit` 逐页提交。
+2. `NoodleKB_HostCandidateStart` 使用 `host-note-candidate-v2`，支持课件与论文。宿主循环调用 `NoodleKB_HostCandidateClaim` 和 `NoodleKB_HostCandidateSubmit`，直到 `candidate_ready`。无发布授权时停在候选稿。
+3. `NoodleKB_HostCandidatePrepare` 指定 `notes/mcp/<client_id>/` 下未占用的目标。若 `review_required` 为真，本人先到工作台「外部任务」核对配图。宿主再按同一任务和路径获取最新摘要。仅 `save_state="ready"` 时可调用 `NoodleKB_HostCandidatePublish` 并核对正式保存回执。
+
+`NoodleKB_HostVisionClaim` 领取单页，`NoodleKB_HostVisionClaimBatch` 一批可请求 2–4 页，原始图片合计最多 12 MiB，可能少于请求页数。返回的第一个内容块是 JSON，`pages[].content_index` 指向图片。单页与批量领取不能同时占用同一任务。使用原 `claim_key` 和 `max_pages` 重连只返回尚未提交的页，租约过期可重新领取。逐页提交时沿用 `lease_id`、`input_sha256` 和 `submit_key`，重发取得原回执。
+
+## 工作台接口
 
 ### 工作台资料准备
 
@@ -614,19 +592,22 @@ Section适配器现在默认先把同一阅读小节的Task合并，内部小标
 
 本人登录后同源调用一次 `PUT /v1/workbench/session/models`，提交 `{"cloud":true}` 或 `{"cloud":false}`。未选或仅本地时，服务端拒绝浏览器外发。选择在本次登录的对话、首页检索、改写和 PDF 生成中共用。更改须退出重登。退出不取消已受理的任务。只读用户不能授权，Bearer 调用和 MCP 配置独立。下表是请求字段，浏览器根据登录选择和档位填入。
 
-`POST /v1/workbench/chat/turns` 的常规原文问答直接调用与 MCP 相同的 [G2 证据服务](src/noodlekb/rag_search.py)。右栏先解析为当前获权的文件、修订和视图，随检索条件下推。每次外发前复核轮次与选区，返回后只把筛选通过的固定位置和摘录用于回答。MCP 继续按客户端配置和请求起点快照授权。首页发现与兼容 HTTP 搜索保留原接口语义。
+`POST /v1/workbench/chat/turns` 的常规原文问答直接调用与 MCP 相同的 [G2 证据服务](src/noodlekb/rag_search.py)。右栏先解析为当前获权的文件、修订和视图，随检索条件下推。每次外发前复核轮次与选区，返回后只把筛选通过的固定位置和摘录用于回答。MCP 继续按客户端配置和请求起点快照授权。工作台搜索框默认本地关键词，授权后可手选 Fast 或 Enhanced。自动选档只在对话中使用。
 
 | 取证方式 | 请求与外发范围 |
 | --- | --- |
 | 未授权云检索 | 省略 `preset` 且 `allow_query_cloud=false`。本地词法取证。生成回答仍需独立许可 |
 | Fast | 本人设置 `allow_query_cloud=true`，可省略 `preset` 或传 `fast`。仅原问发给向量服务，严格阈值后在 Top5 内去重 |
+| 工作台自动选择 | 浏览器启用模型后默认传 `preset="auto"`，由模型在可用的 Fast 和 Enhanced 间选择。必须有查询许可。无重排许可或无决策模型时仅允许 Fast。只有正常的 Fast 空结果才允许模型选择结束、澄清或切到 Enhanced 一次。固定档、服务异常和越权不触发切换。G2 和 MCP 仍只有两档 |
 | Enhanced | 本人显式传 `preset="enhanced"` 并允许 `allow_query_cloud`、`allow_rerank_cloud` 和 `allow_generation_cloud`。规划原问，编码子问，对候选正文重排，结合标题、相对路径等判断证据。服务端还要分别配置并允许向量、规划、重排、生成 |
 
-显式选择云档位但缺少授权或向量索引时会报错，服务失败不会自动换档。涉及历史的改写只走本地词法。精确读页、找笔记和单节改写不借用问答的云检索许可。右栏的 `result.retrieval.status` 表示检索结果，`complete` 表示有切片的资料是否都有向量索引，最终回答状态单独判断。Fast 有命中仍可能只答出一半。Enhanced 仅部分支持或索引覆盖不全时，有据回答最多标为部分支持。
+显式选择云档位但缺少授权或向量索引时会报错，服务失败不会自动换档。自动模式的历史追问可在 Enhanced 中回读同一选区的固定引用。精确读页、找笔记和单节改写不借用问答的云检索许可。右栏的 `result.retrieval.status` 表示检索结果，`complete` 表示有切片的资料是否都有向量索引，最终回答状态单独判断。Fast 有命中仍可能只答出一半。Enhanced 仅部分支持或索引覆盖不全时，有据回答最多标为部分支持。
 
 ### 工作台统一对话与计划回执
 
-所有文字消息使用 `POST /v1/workbench/chat/turns`。显式指令先交给[服务端路由](src/noodlekb/workbench_agent_plan.py)判断。含糊的计划追问可在已授权时让模型选择查状态、概述、检索或澄清。模型不能提供执行许可、文件路径或计划号。[主流程](src/noodlekb/workbench_agent.py)每轮最多三步，分别用于规划或取回原计划、筛选固定来源、调用下游工作流，短任务可提前结束。文件夹按钮与恢复操作仍可单独调用[原件整理接口](#原件整理)。
+对话首页和阅读右栏统一使用 `POST /v1/workbench/chat/turns`。[服务端](src/noodlekb/workbench_agent_plan.py)从原始指令核对范围、禁止项和写入条件。启用云决策时，[模型循环](src/noodlekb/workbench_agent_loop.py)每轮最多派发五次业务动作，模型按工具结果决定继续、调整、结束或澄清。重复动作受限，确认、拒绝和执行失败会停止派发。未启用模型决策时，[规则流程](src/noodlekb/workbench_agent.py)最多三步。模型不能提供执行许可、文件路径或计划号。文件夹按钮与恢复操作仍可单独调用[原件整理接口](#原件整理)。
+
+[对话上下文](src/noodlekb/workbench_agent_context.py)只取同一用户、线程和精确资料版本范围内最近 32 条有效问答。模型最多看到 3 条近期问答和 3 条旧摘录。输入紧张时先删旧摘录。自动模式可在 Enhanced 追问中选择一条历史引用，程序核对当前权限、版本并回读原页或 Markdown 原文行。历史回答只用于理解指代，检索服务收到的是本轮原问。可在 `result.trace.context` 查看历史使用计数，在 `decisions` 和 `control` 查看派发和结束原因。接续修改使用正式任务和保存回执，独立于界面显示的 50 轮窗口。
 
 - 浏览器传 `current_folder` 表示文件树位置，`following_source` 标识阅读器隐式绑定。显式选择的资料按文件、修订、解析视图三元组核对。文字指定的份数和当前选择不一致时不会移动。
 - `expected_plan_id` 是可见计划的并发检查值。Web 无计划时明确传 null，后续使用本线程最后一份可见计划号。服务端从用户自己的线程找回计划，两个标签页指向不同计划时拒绝沿用。旧调用方可以省略该字段。
@@ -642,7 +623,7 @@ Section适配器现在默认先把同一阅读小节的Task合并，内部小标
 
 ### 在同一对话接着修改笔记
 
-使用同一 `thread_id` 和新的 `client_turn_id`，本人授权模型后发送“第二节改短”。`selected_sources` 可为空或仅含对应的同版来源。显式 `edit_target` 优先。没有显式目标时只看本对话最近 50 轮的生成完成回执和已确认保存回执，按笔记身份合并。多个候选、目录、全库或多选均需澄清。草稿和待确认提案不能作为新版本。确认后可说“继续精简这一节”。这里只识别直接的单节修改指令。
+使用同一 `thread_id` 和新的 `client_turn_id`，本人授权模型后发送“第二节改短”。`selected_sources` 可为空或仅含对应的同版来源。显式 `edit_target` 优先。没有显式目标时只看本对话最近 50 轮的生成完成回执和已确认保存回执，按笔记身份合并。多个候选、目录、全库或多选均需澄清。草稿和待确认提案不能作为新版本。确认后可说“继续精简这一节”。也可在请求生成时安排保存后准备单节修改预览，最终写入仍须确认。
 
 序号按正文二级标题计数，跳过“快速导航”和“原文处理说明”。带子节、图或复杂块的目标仍受单节编辑限制。生成清单唯一定位到该节且覆盖一至两页时可先逐页回读。上一次确认的同节证据只在指向唯一物理页时用于预读。显式指定页码时交给原有编辑工具选择。每次都要取得本轮证据，不能凭历史正文保存。新版或来源已变需重新选择。
 
