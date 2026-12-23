@@ -20,8 +20,24 @@ TRACKING = re.compile(r"原文块|审阅|初稿|复核|待补|视觉核对|OCR|�
 TRAILING_ENTITY = re.compile(r"(?:\s|&(?:#x20|#32|nbsp);)+$", re.I)
 
 
+def has_reader_body(markdown):
+    """Labels, image markers and source links alone cannot replace teaching text."""
+    from .generation_figure_delivery import clean_image_markup
+
+    for raw in clean_image_markup(markdown).splitlines():
+        line = ID_GROUP.sub("", SOURCE.sub("", raw)).strip()
+        if not line or line.startswith(("#", "<!--", "![")):
+            continue
+        if line.strip(" >*。.：:") in {"待补", "待补充", "暂无内容", "略", "TODO", "TBD"}:
+            continue
+        if re.search(r"\w", line):
+            return True
+    return False
+
+
 def export_reading(markdown: str, pdf_link: str, *, clean_status=False, review_sections=(),
-                   omit_notices=False) -> tuple[str, str]:
+                   omit_notices=False, show_factual_warning=False, preserve_blocks=False,
+                   clean_reading_labels=False) -> tuple[str, str]:
     groups: dict[str, dict[int, str]] = {}
     current = "导读"
     result: list[str] = []
@@ -32,7 +48,8 @@ def export_reading(markdown: str, pdf_link: str, *, clean_status=False, review_s
     fence = None
     math = False
     warned = set()
-    for i, line in enumerate(markdown.splitlines()):
+    raw_lines = markdown.splitlines()
+    for i, line in enumerate(raw_lines):
         if i == 0 and clean_status and line.startswith("# "):
             line = line.removesuffix("（部分覆盖）")
         marker = FENCE.match(line)
@@ -72,6 +89,16 @@ def export_reading(markdown: str, pdf_link: str, *, clean_status=False, review_s
             continue
         if MARKER.match(line):
             gap = False
+            # Only a planned subheading followed by its block marker can own a
+            # repeated title. Keep the signed evidence and legacy exports intact.
+            if (clean_reading_labels and i >= 2 and i + 1 < len(raw_lines)
+                    and raw_lines[i-2].startswith("### ") and not raw_lines[i-1].strip()):
+                from .generation_render import repeats_reader_title
+                if repeats_reader_title(raw_lines[i+1], raw_lines[i-2][4:]):
+                    following = next((raw_lines[j] for j in range(i+2, len(raw_lines))
+                                      if raw_lines[j].strip()), "")
+                    if has_reader_body(following):
+                        raw_lines[i+1] = ""
             continue
         if re.match(r"^###\s+待补\s*$", line):
             if clean_status and not omit_notices:
@@ -86,9 +113,9 @@ def export_reading(markdown: str, pdf_link: str, *, clean_status=False, review_s
                              "本笔记按完整课件的学习问题组织；"))
             or re.match(r"^>\s*(?:审阅待解决|待补)[：:]", line)):
             continue
-        if line.lstrip().startswith(">") and TRACKING.search(line):
+        if not preserve_blocks and line.lstrip().startswith(">") and TRACKING.search(line):
             continue
-        if line.startswith("    ") and TRACKING.search(line):
+        if not preserve_blocks and line.startswith("    ") and TRACKING.search(line):
             continue
         if re.fullmatch(r"\s*(?:&(?:#x20|#32|nbsp);\s*)+", line, flags=re.I):
             continue
@@ -97,7 +124,7 @@ def export_reading(markdown: str, pdf_link: str, *, clean_status=False, review_s
         if clean.endswith(("#x20;", "#32;", "&nbsp;")):
             clean = TRAILING_ENTITY.sub("", clean)
         result.append(clean)
-        if match and current in review_sections and current not in warned and not omit_notices:
+        if match and current in review_sections and current not in warned and (show_factual_warning or not omit_notices):
             result.extend(["", "> 本节有关键表述尚待核对。", ""])
             warned.add(current)
     if omit_notices:
@@ -170,7 +197,10 @@ def apply_reader_policy(rendered, inputs):
     clean = policy in {READER_POLICY, CLEAN_READER_POLICY}
     omit = policy == CLEAN_READER_POLICY
     markdown, _ = export_reading(raw, "", clean_status=clean,
-        review_sections=review_sections if (clean and not omit) else (), omit_notices=omit)
+        review_sections=review_sections if clean else (), omit_notices=omit,
+        show_factual_warning=bool(inputs.get("retain_readable_sections")),
+        preserve_blocks=bool(inputs.get("preserve_planned_blocks")),
+        clean_reading_labels=inputs.get("clean_reading_labels") is True)
     if clean and not generated_suffix:
         # Do not remove a literal suffix that belonged to the actual note title.
         first, _, _ = raw.partition("\n")

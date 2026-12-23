@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from noodlekb.workbench_chat_edit import section_parts, replacement_text
+from noodlekb.workbench_chat_edit import section_parts, replacement_text, _prose_slots, _rewrite
 from noodlekb.errors import KnowledgeError
 from test_note_api import note_body, create_note
 from test_read_access import OWNER, create_client
@@ -138,6 +138,39 @@ def test_prose_does_not_create_a_new_section():
     for value in ("## New section", "line\n---", "<img>", "![alt](x)", "text\rnew", "line\n~~~"):
         with pytest.raises(KnowledgeError):
             replacement_text(value, "\n")
+
+
+def test_nested_edit_preserves_section_boundaries_and_keeps_math_in_place():
+    original = "# A\r\n## B\r\n\r\n### X\r\n\r\nLong $x$ here.\r\n\r\n### Y\r\nLong $y$ there.\r\n## C\r\nEnd.\r\n"
+    left, before, right, _ = section_parts(original, 2)
+    after = _rewrite(before, ["$x$.", "$y$."], "\r\n", "缩短成两句话", True)
+    assert left + after + right == original.replace("Long $x$ here.", "$x$.").replace("Long $y$ there.", "$y$.")
+    for bad in ("flat", ["$x$."], ["$x$.", " "], ["$y$.", "$x$."], ["$x$.", "### Z\n$y$."]):
+        with pytest.raises(KnowledgeError):
+            _rewrite(before, bad, "\r\n", "", False)
+
+
+def test_parent_edit_does_not_replace_a_figure():
+    with pytest.raises(KnowledgeError) as err:
+        section_parts("## Parent\n### Data\n![x](x.png)\n### Result\nIntact.", 1)
+    assert err.value.code == "CHAT_EDIT_SECTION"
+
+
+@pytest.mark.parametrize("table", ["| x | y |\n|---|---|\n| 1 | 2 |", "a | b\n---|---\n1 | 2"])
+def test_only_plain_prose_is_editable_around_a_table(table):
+    body = "### Data\n" + table + "\n### Result\n- A long explanation."
+    assert _rewrite(body, ["Short."], "\n", "", False) == body.replace("A long explanation.", "Short.")
+    with pytest.raises(KnowledgeError):
+        _rewrite(body, "Flatten everything.", "\n", "", False)
+
+
+def test_derivation_keeps_inline_and_display_math_without_asking_model_to_copy():
+    text = "Intro.\r\n\r\n$$\r\nx < y\r\n$$\r\n\r\nGiven $x$ and $y$.\r\n- Conclude."
+    assert [text[a:b] for a, b, _ in _prose_slots(text)] == ["Intro.", "Conclude."]
+    out = _rewrite(text, ["I.", "C."], "\r\n", "保留公式", True)
+    assert out == text.replace("Intro.", "I.").replace("Conclude.", "C.")
+    with pytest.raises(KnowledgeError):
+        _rewrite(text, ["I.", "Added $z$."], "\r\n", "保留公式", True)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")

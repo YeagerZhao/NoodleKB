@@ -4,8 +4,10 @@ from hashlib import sha256
 from .errors import KnowledgeError
 from .generation_contracts import atom_input_hash, canonical_hash, checked_atom, checked_review, rejected
 from .generation_delivery import checked_delivery_atom
+from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
 from .generation_planning import SECTION_PLAN_VERSION, compiled_atoms
 from .generation_render import render_advisory_notice, render_note
+from .generation_topics import TOPIC_POLICY, split_topics
 
 QUALITY_VERSION = "candidate-review-v1"
 BEST_EFFORT_QUALITY_VERSION = "single-review-best-effort-v1"
@@ -266,6 +268,17 @@ def _record_advisory_review(generator, job_id, receipt):
     return receipt
 
 
+def _reviewed_bodies(bodies, receipt):
+    # Only local per-section receipts can account for an unchecked section.
+    # A model omitting keys in an ordinary review must still fail validation.
+    sections = receipt.get("sections")
+    if sections is None:
+        return bodies
+    if [r["atom_key"] for r in sections] != [b["atom_key"] for b in bodies]:
+        rejected(INVALID_REPAIR, "章节审核记录与初稿不匹配。")
+    return [b for b, r in zip(bodies, sections) if not r.get("error_code")]
+
+
 def _advisory_review(generator, job, attempt, material, plan, atoms, rendered):
     job_id = job["job_id"]
     fingerprint = _advisory_review_hash(material, plan, atoms, rendered)
@@ -285,6 +298,7 @@ def _advisory_review(generator, job, attempt, material, plan, atoms, rendered):
     _record_advisory_review(generator, job_id, initial | {"status": "prepared"})
     delivery = rendered["manifest"].get("delivery")
     review_material = material if delivery is None else material | {"delivery": delivery}
+    review_material = review_material | {"review_concurrency": job["input"].get("atomic_concurrency", 1)}
     bodies = [_body(atom) for atom in atoms]
     try:
         payload = generator._call(job_id, attempt, "review", generator.model.review_candidate,
@@ -296,7 +310,22 @@ def _advisory_review(generator, job, attempt, material, plan, atoms, rendered):
     try:
         if material.get("workflow_plan"):
             from .generation_workflow_v4 import checked_first_review
-            payload = checked_first_review(payload, bodies)
+            metadata = getattr(generator.model, "last_call", None) or {}
+            if metadata.get("operation") == "review_candidate" and metadata.get("sections"):
+                initial["sections"] = metadata["sections"]
+                bodies = _reviewed_bodies(bodies, initial)
+                if not bodies:
+                    rejected("GENERATION_INVALID_REVIEW", "未取得有效章节审核。")
+            if material.get("topic_policy") == TOPIC_POLICY:
+                payload, topics = split_topics(payload)
+                if topics is not None:
+                    initial["topic_proposals"] = topics
+            unlocated = [] if job["input"].get("delivery_policy") == CLOSEOUT_DELIVERY_POLICY else None
+            try:
+                payload = checked_first_review(payload, bodies, unlocated_issues=unlocated)
+            finally:
+                if unlocated:
+                    initial["unlocated_issues"] = unlocated
         else:
             _check_candidate_report(payload, bodies, material)
     except KnowledgeError as error:
@@ -311,7 +340,7 @@ def _checked_advisory_report(receipt, material, plan, atoms, rendered):
     if receipt.get("status") == "received":
         if material.get("workflow_plan"):
             from .generation_workflow_v4 import checked_first_review
-            return checked_first_review(receipt.get("report"), [_body(atom) for atom in atoms])
+            return checked_first_review(receipt.get("report"), _reviewed_bodies([_body(a) for a in atoms], receipt))
         report, _ = _check_candidate_report(receipt.get("report"), [_body(atom) for atom in atoms], material)
         return report
     code = receipt.get("error_code")
@@ -457,8 +486,9 @@ def _v4_adopt(generator, job, attempt, material, plan, atoms, review, failures):
     originals = [_body(a) for a in atoms]
     report = review.get("report")
     if report is not None:
-        report = checked_first_review(report, originals)
-    targets = repair_targets(plan, originals, report)
+        report = checked_first_review(report, _reviewed_bodies(originals, review))
+    reviewed = (report["checked_atom_keys"] if report and review.get("sections") else ())
+    targets = repair_targets(plan, originals, report, reviewed=reviewed)
     if not targets:
         return atoms
     job_id = job["job_id"]
@@ -495,6 +525,7 @@ def _v4_adopt(generator, job, attempt, material, plan, atoms, review, failures):
             else:
                 allowed = {(r["atom_key"],r["block_key"]) for r in group}
                 patches.extend(item for item in batch.patches if isinstance(item,dict)
+                               and isinstance(item.get("atom_key"), str) and isinstance(item.get("block_key"), str)
                                and (item.get("atom_key"),item.get("block_key")) in allowed)
                 calls.append({"stage":stage,"state":"received"})
         scope = restrict_patch_evidence(targets, requests)

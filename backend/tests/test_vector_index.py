@@ -101,10 +101,10 @@ class MemoryService:
     def _snapshot_bytes(self, revision):
         return "".join(self.lines[revision.revision_id]).encode()
 
-    def read_revision(self, file_id, revision_id, view_id, line_start, line_end, actor):
+    def read_revision(self, file_id, revision_id, view_id, actor):
         self._require_running()
         assert self.files[file_id].file_id == file_id and self.views[view_id].revision_id == revision_id
-        return {"text": "".join(self.lines[revision_id][line_start - 1:line_end])}
+        return {"text": "".join(self.lines[revision_id])}
 
     @contextmanager
     def job_transaction(self):
@@ -326,6 +326,39 @@ def test_corrupt_fragment_is_an_error_with_zero_calls(setup):
     service.chunks["file-chunk-00"].text = "corrupted projection"
     result = vector_index.index_embeddings(service, allow_cloud=True)
     assert result["errors"] == [{"file_id": "file", "code": "INDEX_EVIDENCE_MISMATCH"}] and calls == []
+
+
+def test_pinned_pdf_reopened_once_per_check_and_every_page_revalidated(setup):
+    service, file, calls, after_send, _ = setup
+    file.kind = "PDF"
+    blocks, reads = [], []
+    for number, chunk in enumerate(service.chunks.values()):
+        page = number // 6 + 1
+        chunk.locator = {"page": page, "block_id": chunk.chunk_id}
+        blocks.append({"page": page, "block_id": chunk.chunk_id, "text": chunk.text})
+
+    def read(file_id, revision_id, view_id, actor):
+        reads.append((file_id, revision_id, view_id))
+        return {"page_count": 2, "blocks": blocks}
+
+    service.read_revision = read
+    # A block still exists in the same document, but no longer on its pinned page.
+    after_send.append(lambda: blocks[0].update(page=2))
+    result = vector_index.index_embeddings(service, allow_cloud=True)
+    assert result["errors"] == [{"file_id": "file", "code": "INDEX_EVIDENCE_MISMATCH"}]
+    assert len(calls) == 1 and not service.embeddings
+    assert reads == [("file", "file-revision", "file-view")] * 3
+
+
+def test_markdown_anchor_preserves_crlf_and_rejects_out_of_bounds(setup):
+    service, _, calls, _, _ = setup
+    service.lines["file-revision"][0] = service.chunks["file-chunk-00"].text = "First.\r\n"
+    result = vector_index.index_embeddings(service, allow_cloud=True)
+    assert result["indexed_count"] == 1
+    calls.clear()
+    service.chunks["file-chunk-10"].locator["line_end"] = 12
+    result = vector_index.index_embeddings(service, allow_cloud=True)
+    assert result["errors"] == [{"file_id": "file", "code": "INDEX_EVIDENCE_MISMATCH"}] and not calls
 
 
 def test_flush_failure_rolls_back_all_vectors_and_pointer(setup):

@@ -19,6 +19,20 @@ TTL_SECONDS = 8 * 60 * 60
 MAX_SESSIONS = 128
 LAUNCH_SECONDS = 60
 COOKIE_ROUTES = frozenset({
+    ("GET", "/v1/workbench/chat/threads"),
+    ("GET", "/v1/workbench/projects"),
+    ("POST", "/v1/workbench/projects"),
+    ("GET", "/v1/workbench/projects/{project_id}/runs"),
+    ("POST", "/v1/workbench/projects/{project_id}/runs"),
+    ("GET", "/v1/workbench/projects/{project_id}/runs/{run_id}"),
+    ("GET", "/v1/workbench/projects/{project_id}/files"),
+    ("POST", "/v1/workbench/projects/{project_id}/files"),
+    ("GET", "/v1/workbench/projects/{project_id}/graph"),
+    ("POST", "/v1/workbench/projects/{project_id}/notes/{note_id}/topics"),
+    ("GET", "/v1/workbench/host-activity"),
+    ("GET", "/v1/note-generation/host/{job_id}/figures"),
+    ("GET", "/v1/note-generation/host/{job_id}/figures/{figure_id}"),
+    ("POST", "/v1/note-generation/host/{job_id}/figures/review"),
     ("GET", "/v1/files"),
     ("GET", "/v1/workbench/capabilities"),
     ("POST", "/v1/workbench/sync"),

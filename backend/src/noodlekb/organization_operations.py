@@ -296,6 +296,14 @@ def get_operations(service, actor, keys):
 
 def _verify_impact(service, session, item):
     from .organization_plan import current_rule_digest
+    if actor_id := item.get("mcp_client"):
+        # Every delegated write has an immutable, live, version-specific reader.
+        from .access import Actor, require_read
+        client = session.get(ReadClient, actor_id)
+        if (not client or not client.enabled or item.get("share_client_id") is not None
+                or client.revocation_version != item["revocation_version"]):
+            _fail("PERMISSIONS_CHANGED", "客户端授权已变化，请重新预览。")
+        require_read(session, Actor(client_id=actor_id), item["file_id"], item["revision_id"], item["view_id"])
     if current_rule_digest(service) != item["rule_digest"]:
         _fail("RULE_CHANGED", "整理规则已变化，请重新预览。")
     result = _impact(session, item["file_id"], item["revision_id"], item.get("view_id"), item.get("share_client_id"))

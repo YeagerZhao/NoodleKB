@@ -17,6 +17,28 @@ class ClientProfile:
 
 DEFAULT_PROFILE = ClientProfile()
 
+def parse_file_projects(raw):
+    """A read grant alone never delegates file operations."""
+    if isinstance(raw, str):
+        def unique(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError("duplicate key")
+            return dict(pairs)
+        try:
+            raw = json.loads(raw, object_pairs_hook=unique)
+        except ValueError:
+            raise ValueError("NOODLE_MCP_FILE_PROJECTS must be valid JSON with unique keys") from None
+    if not isinstance(raw, Mapping):
+        raise ValueError("NOODLE_MCP_FILE_PROJECTS must be an object")
+    projects = {}
+    for client, ids in raw.items():
+        if (not isinstance(client, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", client)
+                or not isinstance(ids, (list, frozenset)) or not ids
+                or any(not isinstance(x, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", x) for x in ids)):
+            raise ValueError("Expected a client and a list of explicit MCP project IDs")
+        projects[client] = frozenset(ids)
+    return MappingProxyType(projects)
+
 def parse_profiles(raw):
     if raw is None:
         raw = {}

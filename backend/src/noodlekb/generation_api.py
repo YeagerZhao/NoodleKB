@@ -11,6 +11,7 @@ from .errors import KnowledgeError
 from .workbench_session import COOKIE, require_model_permission
 from .workbench_chat_store import ChatStore, CHAT_GENERATION_PREFIX
 from .generation_document_plan import service_document_output_preview
+from .generation_diagnostics import outcome_projection
 from .generation_book_runner import BOOK_PARENT, book_progress, submit_book
 from .generation_material import read_pdf_material
 from .generation_timing import public_elapsed_seconds, public_timing
@@ -98,7 +99,7 @@ class ReconcileFigures(BaseModel):
     inventory_complete: StrictBool = False
 
 
-def response(job, status=200, *, jobs=None):
+def public_job(job, *, jobs=None):
     # Private Atom text and prompts are not a task-list response.
     visible = {k: job[k] for k in ("job_id", "state", "result", "error_code")}
     current = job
@@ -116,10 +117,12 @@ def response(job, status=200, *, jobs=None):
         visible["elapsed_seconds"] = elapsed
     if timing := public_timing(current, at):
         visible["timing"] = timing
-    if "diagnostics" in job and "book" not in visible:
-        visible["diagnostics"] = job["diagnostics"]
+    if "book" not in visible and ("diagnostics" in job or current["progress"].get("atomic_parallel")):
+        visible["diagnostics"] = job.get("diagnostics") or outcome_projection(job)
     if atomic := current["progress"].get("atomic_parallel"):
         visible["atomic_progress"] = {k: atomic[k] for k in ("workers", "total", "completed")}
+        if "diagnostics" in visible:
+            visible["atomic_progress"]["completed"] = visible["diagnostics"]["written"]
     visible["source"] = {k: job["input"][k] for k in ("file_id", "revision_id", "view_id")}
     from .generation_figure_delivery import POLICY
     if job["input"].get("illustration_policy") == POLICY:
@@ -135,7 +138,15 @@ def response(job, status=200, *, jobs=None):
             visible.update(generation_state="incomplete",save_state="not_requested")
     if job["state"] == "FAILED" and job["progress"].get("candidate"):
         visible.update(generation_state="complete", save_state="failed")
-    return JSONResponse(visible, status_code=status, headers={"Cache-Control": "no-store"})
+    if visible.get("diagnostics", {}).get("body") == "partial":
+        visible["generation_state"] = "incomplete"
+        if job["state"] == "COMPLETED":
+            visible["save_state"] = "saved"
+    return visible
+
+
+def response(job, status=200, *, jobs=None):
+    return JSONResponse(public_job(job, jobs=jobs), status_code=status, headers={"Cache-Control": "no-store"})
 
 
 def install_generation_routes(app, require_actor, require_owner):

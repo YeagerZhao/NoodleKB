@@ -12,8 +12,9 @@ from .access import OWNER
 from .embeddings import EmbeddingError
 from .errors import KnowledgeError
 from .indexing import normalize_prefix, prefix_filter
+from .markdown import markdown_lines
 from .models import ChunkEmbedding, FileRevision, KnowledgeChunk, ParsedView, SourceFile
-from .retrieval import _fragment_matches, _read_args
+from .retrieval import _fragment_matches
 
 
 def _configured(service, client, config):
@@ -55,11 +56,32 @@ def _load(service, session, file_id, prefix, client, config):
 
 
 def _verify(service, state):
+    """Reopen the pinned source once per check, then verify every local page/line anchor."""
+    if not state["chunks"]:
+        return
+    source = service.read_revision(file_id=state["file_id"], revision_id=state["revision_id"],
+                                   view_id=state["view_id"], actor=OWNER)
+    pages = {}
+    if "blocks" in source:
+        for block in source["blocks"]:
+            pages.setdefault(block["page"], []).append(block)
+    else:
+        lines = markdown_lines(source["text"], keepends=True)
     for chunk in state["chunks"]:
         try:
-            args = _read_args(state["file_id"], state["revision_id"], state["view_id"], chunk["locator"])
-            document = service.read_revision(**args, actor=OWNER)
-            matches = _fragment_matches(document, chunk["locator"], chunk["text"])
+            locator = chunk["locator"]
+            if "blocks" in source:
+                page = locator["page"]
+                if type(page) is not int or not 1 <= page <= source["page_count"]:
+                    raise ValueError
+                document = {"blocks": pages[page]}
+            else:
+                start, end = locator["line_start"], locator["line_end"]
+                if ("page" in locator or type(start) is not int or type(end) is not int
+                        or not 1 <= start <= end <= len(lines)):
+                    raise ValueError
+                document = {"text": "".join(lines[start - 1:end])}
+            matches = _fragment_matches(document, locator, chunk["text"])
         except (KeyError, TypeError, ValueError):
             matches = False
         if not matches:

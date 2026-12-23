@@ -137,15 +137,20 @@ def _display_rows(figures):
         asset = figure.get("asset")
         if not asset:
             continue
-        identity = (figure["page"], asset["sha256"], asset["ext"])
-        existing = pages.get(identity) if figure.get("origin") == "original_page" else None
+        origin = figure.get("origin")
+        # Only explicitly paired panels share a cropped display. Older deliveries
+        # with equal pixels or coincident rectangles keep their frozen layout.
+        paired = origin == "original_region" and figure.get("paired_panel") and figure.get("box")
+        share = origin == "original_page" or paired
+        identity = (figure["page"], asset["sha256"], asset["ext"], tuple(paired) if paired else None)
+        existing = pages.get(identity) if share else None
         if existing is not None:
             existing["figure_ids"].append(figure["id"])
         else:
             entry = {"figure_ids": [figure["id"]], "asset_sha256": asset["sha256"],
                      "anchor_sha256": figure.get("anchor_sha256")}
             rows.append(entry)
-            if figure.get("origin") == "original_page":
+            if share:
                 pages[identity] = entry
     return rows
 

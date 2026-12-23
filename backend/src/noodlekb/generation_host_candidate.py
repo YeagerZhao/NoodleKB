@@ -15,6 +15,7 @@ from .generation_workflow_v4 import (REVIEW_RULES, LECTURE_FIGURE_POLICY, LECTUR
                                      comparison_review_rules, first_review_input, patch_request, repair_targets,
                                      restrict_patch_evidence, writing_scope)
 from .generation_contracts import Review, rejected
+from .generation_topics import TOPIC_POLICY, TOPIC_RULES, split_topics, topic_schema
 
 
 H2_VERSION_V4 = "host-note-candidate-v2"
@@ -46,6 +47,9 @@ def next_candidate_step(material, progress):
         if scoped and material.get("lecture_figure_policy") == LECTURE_FIGURE_POLICY:
             rules = LECTURE_FIGURE_RULES
         kind, contract = "plan", GoalSectionLecturePlan
+        if material.get("topic_policy") == TOPIC_POLICY:
+            schema = topic_schema(contract.model_json_schema())
+            rules = (rules or "") + TOPIC_RULES
     else:
         plan=checked_plan(progress["plan"],material)
         if plan.get("version") != SECTION_PLAN_VERSION:
@@ -106,6 +110,10 @@ def adopt_candidate_step(material, progress, expected_hash, response):
         rejected("HOST_INVALID_STAGE","宿主结果与当前冻结输入不匹配。")
     phase=step["kind"]
     if phase=="plan":
+        if material.get("topic_policy") == TOPIC_POLICY:
+            response, topics = split_topics(response)
+            if topics is not None:
+                progress = progress | {"topic_proposals": topics}
         response = _parse(GoalSectionLecturePlan, response).model_dump()
         plan=checked_plan(response,material)
         if material.get("scoped_output_contract") == "scoped-output-v1":

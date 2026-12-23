@@ -14,10 +14,14 @@ from .access import Actor
 from .answers import AnswerError
 from .errors import KnowledgeError
 from .workbench_agent import MAX_ACTIONS, Runtime
+from .workbench_agent_tasks import bind_task, edit_status, generation_status, inspection_request, local_only, task_request
+from .workbench_agent_loop import enabled
+from .workbench_agent_plan import batch_condition
 from .workbench_chat_edit import MAX_TOOLS, Target, check_current_source, decide_proposal
 from .workbench_chat_followup import bind_edit, edit_request
-from .workbench_chat_evidence import MAX_SOURCES, snapshot_scope
+from .workbench_chat_evidence import MAX_SOURCES, SOURCE_KEYS, snapshot_scope
 from .workbench_discovery import Scope
+from .project_chat import ProjectTurn, allowed_project_action, batch_scope, project_scope, project_threads
 from .workbench_chat_graph import AnswerClientModel, Contract
 from .workbench_organization import get_plan
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded
@@ -31,21 +35,24 @@ class Source(Contract):
 
 
 class Submit(Contract):
+    project_id: str | None = Field(default=None, min_length=36, max_length=36)
     thread_id: str | None = Field(default=None, min_length=36, max_length=36)
     client_turn_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     text: str = Field(min_length=1, max_length=512)
     selected_sources: list[Source] = Field(max_length=MAX_SOURCES)
     allow_generation_cloud: bool = False
     allow_query_cloud: bool = False
-    preset: Literal["fast", "enhanced"] | None = None
+    preset: Literal["auto", "fast", "enhanced"] | None = None
     allow_rerank_cloud: bool = False
     browse_scope: Scope | None = None
     edit_target: Target | None = None
     current_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     following_source: bool = False
     expected_plan_id: str | None = Field(default=None, min_length=36, max_length=36)
+    resume_turn_id: str | None = Field(default=None, min_length=36, max_length=36)
+    continuation_turn_id: str | None = Field(default=None, min_length=36, max_length=36)
 
-    @field_validator("thread_id", "expected_plan_id")
+    @field_validator("thread_id", "expected_plan_id", "resume_turn_id", "continuation_turn_id")
     @classmethod
     def thread_uuid(cls, value):
         return str(UUID(value)) if value is not None else None
@@ -61,7 +68,7 @@ class Submit(Contract):
 
 class EditDecision(Contract):
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    decision: Literal["confirm", "reject"]
+    decision: Literal["confirm", "reject", "recover"]
 
 
 def _usage(value):
@@ -75,16 +82,39 @@ def _usage(value):
     return "unknown"
 
 
+def _read_task(store, generation, notes, actor, binding, scope):
+    origin = binding["from_turn_id"]
+    if binding["action"] == "cancel":
+        return dict(kind="continuation", state="cancelled", origin_turn_id=origin,
+                    message="已取消后续修改。原来的生成任务和已保存的笔记不受影响。")
+    source = dict(zip(SOURCE_KEYS, scope[0]))
+    if binding["kind"] == "generation":
+        info = generation_status(generation, actor, origin, source)
+    else:
+        turn = store.read(actor, origin)
+        if turn["status"] != "edit_preview":
+            raise KnowledgeError("CHAT_SCOPE_REVOKED", "无法核对这次修改。", 403)
+        info = edit_status(notes, actor, turn["result"]["proposal"])
+    return dict(kind=binding["kind"], origin_turn_id=origin, source=source, **info)
+
+
 def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False,
                  notes=None, edit_target=None, authorized_preset=None, *, folder=None, following=False,
-                 allow_cloud=False, session_guard=None, expected_plan=None):
+                 allow_cloud=False, session_guard=None, expected_plan=None, generation=None, project=None, project_turn=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
     start = monotonic()
     stages, calls = [], []
-    task = (handle.get("result") or {}).get("task")
+    binding = (handle.get("result") or {}).get("task") or {}
+    action = binding.get("action")
+    task = binding if not action and binding else None
     tools = []
+    decisions = []
+    if binding.get("conditional"):
+        decision = dict(action="find_items", selected_by="runtime", result="empty" if action == "prepare" else "found")
+        decisions.append(decision)
+        tools.append(decision)
     sends = 0
     runtime = None
 
@@ -96,9 +126,13 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         if session_guard:
             session_guard()
         store.guard(actor, turn_id, execution_id)
-        if task and edit_target:
-            check_current_source(service, actor, scope)
-            if notes.read_note(edit_target.note_id, actor=actor)["revision_id"] != edit_target.revision_id:
+        if runtime and runtime.context and runtime.context.scanned:
+            # The right to read a historical version does not grant use as current memory.
+            check_current_source(service, actor, runtime.context.scope)
+        target = runtime.edit_target if runtime else edit_target
+        if target and (task or (runtime and runtime.task)):
+            check_current_source(service, actor, runtime.scope if runtime else scope)
+            if notes.read_note(target.note_id, actor=actor)["revision_id"] != target.revision_id:
                 raise KnowledgeError("NOTE_VERSION_CONFLICT", "笔记已更新，请重新打开。", 409)
 
     def count_send():
@@ -121,12 +155,39 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         if task and not task.get("reason"):
             edit_target = Target(note_id=task["note_id"], revision_id=task["revision_id"])
             guard()
-        with tracing_context(enabled=False):
-            runtime = Runtime(service, actor, store, handle, execution_id, scope, model, stage, guard, observe,
-                              notes=notes, edit_target=edit_target, task=task, tools=tools, followup=followup,
-                              browse=browse_scope, preset=authorized_preset, folder=folder,
-                              following=following, allow_cloud=allow_cloud, expected_plan=expected_plan)
-            outcome = runtime.invoke(question)
+        if project_turn and not enabled(model, actor, allow_cloud):
+            from types import SimpleNamespace
+            if project_turn.intent == "batch":
+                outcome = project_turn.message("请启用模型并选择资料，或在项目文件列表中手动选择。")["outcome"]
+            else:
+                outcome = project_turn.invoke(SimpleNamespace(service=service, actor=actor, thread_id=handle["thread_id"],
+                    guard=guard, turn_id=turn_id, allow_cloud=False))["outcome"]
+            decisions.append(dict(action=project_turn.tool, selected_by="runtime", result=outcome["status"]))
+            tools.extend(decisions)
+        elif action == "cancel" or (action == "task_status" and not enabled(model, actor, allow_cloud)):
+            entry = dict(action="get_task_status" if action == "task_status" else "cancel_continuation",
+                         selected_by="runtime", result="failed")
+            tools.append(entry)
+            decisions.append(entry)
+            detail = _read_task(store, generation, notes, actor, binding, scope)
+            entry["result"] = detail["state"]
+            entry["seconds"] = round(monotonic() - start, 4)
+            outcome = {"status": "task_status", "task_status": detail}
+        else:
+            with tracing_context(enabled=False):
+                runtime = Runtime(service, actor, store, handle, execution_id, scope, model, stage, guard, observe,
+                                  notes=notes, edit_target=edit_target, task=task, tools=tools, followup=followup,
+                                  browse=browse_scope, preset=authorized_preset, folder=folder,
+                                  following=following, allow_cloud=allow_cloud, expected_plan=expected_plan)
+                runtime.project = project
+                runtime.project_turn = project_turn
+                if action == "task_status":
+                    runtime.read_receipt = lambda: _read_task(store, generation, notes, actor, binding, scope)
+                outcome = runtime.invoke(question if action else binding.get("instruction", question),
+                                         prepare_generation=action == "prepare")
+                if runtime.task:
+                    task, edit_target = runtime.task, runtime.edit_target
+                    guard()
         status = outcome["status"]
     except ExecutionEnded:
         return
@@ -145,13 +206,27 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         status = "failed"
         outcome = {"status": status, "reason": "CHAT_EXECUTION_FAILED"}
     end = monotonic()
+    if status == "generation_ready" and action == "prepare" and binding.get("number"):
+        outcome["continuation"] = dict(state="waiting", origin_turn_id=turn_id, number=binding["number"],
+                                       instruction=binding["instruction"], auto=binding["auto"])
+    elif status != "forbidden" and (binding.get("resume") or (action == "cancel" and status == "task_status")):
+        state = "cancelled" if action == "cancel" else "preview" if status == "edit_preview" else "blocked"
+        outcome["continuation"] = dict(state=state, origin_turn_id=binding["from_turn_id"],
+                                       number=binding["number"], auto=False)
     if task:
         outcome["task"] = task
-    outcome["trace"] = {"tools": tools, "tool_limit": MAX_TOOLS if task or edit_target else MAX_ACTIONS,
-                        "outer_steps": runtime.steps if runtime else 0, "outer_limit": MAX_ACTIONS,
+    limit = runtime.limit if runtime else MAX_ACTIONS
+    outcome["trace"] = {"tools": tools, "tool_limit": MAX_TOOLS if task or edit_target else limit,
+                        "outer_steps": (runtime.steps if runtime else 0) + len(decisions), "outer_limit": limit,
+                        "control": runtime.control if runtime else [],
+                        "decisions": decisions + getattr(runtime, "decisions", []),
                         "edit_limit": MAX_TOOLS if edit_target else None,
                         "scope": "chat", "model_steps": len(calls), "model_sends": sends,
                         "stop": outcome.get("reason", status)}
+    if runtime and runtime.context and status != "forbidden":
+        context = runtime.context
+        outcome["trace"]["context"] = dict(scanned=context.scanned, recent=len(context.recent),
+                                           excerpts=len(context.older), anchors=len(context.anchors))
     if runtime and runtime.organization and status != "forbidden":
         outcome["organization"] = runtime.organization
         if runtime.org_trace:
@@ -178,6 +253,10 @@ def install_workbench_chat(app, require_actor, model):
         return ChatStore(app.state.service.engine)
 
     def present(actor, turn, cache=None):
+        run = (turn.get("result") or {}).get("project_run")
+        if actor.is_owner and run:
+            from .projects import get_run
+            turn["result"]["project_run"] = get_run(app.state.service, run["project_id"], run["id"])
         # Resolve a live plan on GET only. Persist a reference, never a stale executable copy.
         info = (turn.get("result") or {}).get("organization")
         if actor.is_owner and info and info.get("plan_id") and turn["status"] != ACTIVE:
@@ -191,14 +270,41 @@ def install_workbench_chat(app, require_actor, model):
                 info["message"] = "暂时无法核对该计划，请检查原操作回执。"
         return turn
 
+    @router.get("/threads")
+    def thread_list(actor: Annotated[Actor, Depends(require_actor)], project_id: str | None = None):
+        return JSONResponse({"threads": project_threads(app.state.service, actor, project_id)},
+                            headers={"Cache-Control": "no-store"})
+
     @router.post("/turns", status_code=202)
     def submit(request: Request, body: Submit, background: BackgroundTasks, actor: Annotated[Actor, Depends(require_actor)]):
+        # A turn can narrow the session's grant. Apply it before binding a
+        # conditional edit, choosing a provider or snapshotting search options.
+        offline = local_only(body.text)
+        if offline:
+            body = body.model_copy(update=dict(allow_query_cloud=False, allow_generation_cloud=False,
+                                               allow_rerank_cloud=False, preset=None))
         if body.allow_query_cloud or body.allow_generation_cloud or body.allow_rerank_cloud:
             require_model_permission(request)
         scope = tuple(sorted({(s.file_id, s.revision_id, s.view_id) for s in body.selected_sources}))
         store = db()
         service = app.state.service
-        selected_model = model
+        project = project_scope(service, actor, body, scope) if body.project_id else None
+        project_turn = None
+        if project:
+            body.current_folder = body.current_folder or project["prefix"]
+            if not body.edit_target and not body.resume_turn_id and not body.continuation_turn_id:
+                intent = allowed_project_action(body.text, len(scope))
+                if intent in {"prepare", "resume", "preview"} and (
+                    body.current_folder.casefold() != project["prefix"].casefold() or
+                    (body.browse_scope and body.browse_scope.folder and
+                     body.browse_scope.folder.casefold() != project["prefix"].casefold())
+                ):
+                    raise KnowledgeError("PROJECT_SCOPE", "请回到项目根目录后再操作整个项目。", 409)
+                if intent:
+                    project_turn = ProjectTurn(app, project, intent, body.text)
+            if not scope and (body.browse_scope is None or body.browse_scope.kind == "all"):
+                body.browse_scope = Scope(kind="folder", folder=project["prefix"])
+        selected_model = None if offline else model
         if selected_model is None and actor.is_owner and body.allow_generation_cloud:
             if service.allow_generation_cloud and service.answer_client is not None:
                 selected_model = AnswerClientModel(service.answer_client)
@@ -212,9 +318,15 @@ def install_workbench_chat(app, require_actor, model):
             allow_query_cloud and body.allow_rerank_cloud and body.allow_generation_cloud
         ):
             raise KnowledgeError("ENHANCED_NOT_AUTHORIZED", "增强检索需要本人授权问题规划、向量、正文重排和证据判断。", 403)
-        if body.preset == "fast" and not allow_query_cloud:
+        if body.preset in {"auto", "fast"} and not allow_query_cloud:
             raise KnowledgeError("EMBEDDING_NOT_AUTHORIZED", "快速检索需要本人授权本次查询向量外发。", 403)
         authorized_preset = (body.preset or "fast") if allow_query_cloud else None
+        # Auto is a per-turn delegation, never a third G2 preset or a grant.
+        # A fast-only client cannot opt into reranking by sending "auto".
+        if authorized_preset == "auto" and not (
+            body.allow_rerank_cloud and enabled(selected_model, actor, body.allow_generation_cloud)
+        ):
+            authorized_preset = "fast"
         selector = None
         if body.browse_scope is not None:
             if scope or body.browse_scope.kind == "source" or (
@@ -225,13 +337,34 @@ def install_workbench_chat(app, require_actor, model):
             selector = body.browse_scope.checked_actor(actor)
         browse_key = None if selector is None else {"browse": body.browse_scope.kind,
                                                     "folder": selector.folder_retrieval}
-        number = edit_request(body.text) if body.edit_target is None and body.thread_id else None
+        request_task = task_request(body.text)
+        if enabled(selected_model, actor, body.allow_generation_cloud) and not body.edit_target:
+            request_task = None if batch_condition(body.text) else inspection_request(body.text, request_task)
+        if project_turn:
+            request_task = None
+        origin = body.resume_turn_id or body.continuation_turn_id
+        if origin:
+            if (not body.thread_id or len(scope) != 1 or body.edit_target or not request_task
+                    or request_task.action not in ("resume", "cancel")
+                    or (body.resume_turn_id and (body.continuation_turn_id or body.text != "继续"
+                        or body.client_turn_id != "resume-" + origin))):
+                raise KnowledgeError("CHAT_TASK_CONFLICT", "接续请求未绑定原始任务。", 409)
+        if request_task and body.edit_target is not None:
+            raise KnowledgeError("CHAT_TASK_CONFLICT", "请先退出指定笔记的编辑，再切换任务。", 409)
+        number = edit_request(body.text) if not project_turn and not request_task and body.edit_target is None and body.thread_id else None
 
         def followup(session, thread_id, selected):
+            if request_task:
+                return bind_task(session, actor, thread_id, selected, request_task, permitted=body.allow_generation_cloud,
+                                 browse=selector is not None, origin_id=origin, automatic=bool(body.resume_turn_id))
             return bind_edit(session, actor, thread_id, selected, number, browse=selector is not None,
                              permitted=body.allow_generation_cloud)
 
         context_key = {}
+        if body.preset == "auto" and authorized_preset != "auto":
+            context_key["auto"] = "fast_only"
+        if origin:
+            context_key["resume" if body.resume_turn_id else "continuation"] = origin
         if "expected_plan_id" in body.model_fields_set:
             context_key["expected_plan"] = str(body.expected_plan_id) if body.expected_plan_id else ""
         if body.current_folder:
@@ -242,9 +375,12 @@ def install_workbench_chat(app, require_actor, model):
             context_key["following"] = True
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
             body.allow_generation_cloud, browse_scope=browse_key, authorized_preset=authorized_preset,
-            context_key=context_key,
-            resolve_scope=None if selector is None or number is not None else lambda: snapshot_scope(service, actor, selector),
-            resolve_task=followup if number is not None else None,
+            context_key=context_key, project_id=body.project_id,
+            resolve_scope=None if (selector is None or number is not None or request_task or
+                                   project_turn and project_turn.intent != "batch")
+                          else lambda: (batch_scope(service, selector) if project_turn else
+                                        snapshot_scope(service, actor, selector)),
+            resolve_task=followup if number is not None or request_task else None,
             edit_target=body.edit_target.model_dump() if body.edit_target else None)
         if execution_id is not None:
             def session_guard():
@@ -259,7 +395,8 @@ def install_workbench_chat(app, require_actor, model):
                                 body.text, selected_model, body.thread_id is not None, selector is not None,
                                 app.state.notes, body.edit_target, authorized_preset, folder=body.current_folder,
                                 following=body.following_source, allow_cloud=body.allow_generation_cloud,
-                                session_guard=session_guard, expected_plan=context_key.get("expected_plan"))
+                                session_guard=session_guard, expected_plan=context_key.get("expected_plan"),
+                                generation=app.state.generation, project=project, project_turn=project_turn)
         return JSONResponse(present(actor, handle), status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("/turns/{turn_id}/edit-decision")

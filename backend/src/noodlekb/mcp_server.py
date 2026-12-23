@@ -19,7 +19,8 @@ from .errors import KnowledgeError
 from .generation_vision_material import VisualPage
 
 
-def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candidate=False, enable_host_publish=False) -> tuple[FastMCP, ASGIApp]:
+def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candidate=False,
+                   enable_host_publish=False, enable_manage_files=False) -> tuple[FastMCP, ASGIApp]:
 
     async def call_service(ctx: Context, method, **kwargs):
         request = ctx.request_context.request
@@ -152,7 +153,13 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         return await call_service(ctx, lambda *, actor: host.submit(app,actor,job_id,lease_id,input_sha256,submit_key,result))
 
     async def candidate_prepare(ctx: Context, job_id: str, relative_path: str) -> dict:
-        """Prepare reviewed figure delivery outside the candidate submit transaction."""
+        """Prepare the candidate for publication in your authorized notes/mcp/<client_id>/ directory.
+
+        If review_required is true, report the job_id and figure_count and stop.
+        The owner must review these figures in the Web workbench. After approval,
+        repeat Prepare with the same job_id and path. Only save_state='ready'
+        allows Publish. A blocked or ready draft is not a saved note.
+        """
         from . import generation_host_managed as host
         return await call_service(ctx, lambda *, actor: host.prepare(app,actor,job_id,relative_path))
 
@@ -165,6 +172,10 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
     # rather than silently treating an old/cloud-enabled call as a local search.
     tools = []
     descriptions = [("NoodleKB_Search", search, ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))]
+    if enable_manage_files:
+        from .mcp_files import file_tool
+        descriptions.append(("NoodleKB_ManageFiles", file_tool(app, call_service),
+                             ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)))
     if enable_host_vision:
         stateful = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
         descriptions.extend([("NoodleKB_HostVisionStart", host_start, stateful),

@@ -75,6 +75,10 @@ def checked_delivery_atom(payload, atom_plan, material):
     if not isinstance(payload, dict):
         rejected("GENERATION_INVALID_OUTPUT", "Section 草稿必须是原结构化对象。")
     body = _parse(SectionAtom, payload).model_dump()
+    if material.get("preserve_planned_blocks"):
+        from .generation_reading_export import has_reader_body
+        if any(not has_reader_body(b["markdown"]) for b in body["blocks"]):
+            rejected("GENERATION_INVALID_OUTPUT", "正文只包含标题或配图标记。")
     probe = body | {"gaps": []}
     try:
         checked_atom(probe, atom_plan, material)

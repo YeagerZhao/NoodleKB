@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import create_engine
 
 from .workbench_chat_api import install_workbench_chat
+from .projects import install_projects, stop_project_runs
 from .workbench_reading import install_workbench_reading
 from .workbench_discovery import install_workbench_discovery
 from .workbench_preparation import install_preparation
@@ -31,6 +32,7 @@ from .settings import Settings
 from .qa_api import install_qa_routes
 from .note_api import install_note_routes
 from .navigation import install_navigation
+from .concept_api import install_concepts
 from .note_catalog import install_catalog
 from .notes import NoteService
 from .generation import GenerationService
@@ -111,6 +113,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
             settings.answer_api_key, settings.answer_base_url, model=settings.answer_model,
             provider_id=settings.answer_provider_id, input_token_limit=settings.answer_input_token_limit,
             max_output_tokens=settings.answer_max_output_tokens, timeout_seconds=settings.answer_timeout_seconds,
+            review_max_output_tokens=settings.answer_reasoning_max_output_tokens,
         )) if settings.answer_api_key else None
         from .reranking import RerankClient, RerankConfig
         rerank = RerankClient(RerankConfig(settings.rerank_api_key, settings.rerank_endpoint,
@@ -135,6 +138,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
         app.state.mcp_host_vision_clients = settings.mcp_host_vision_clients
         app.state.mcp_host_candidate_clients = settings.mcp_host_candidate_clients
         app.state.mcp_host_publish_clients = settings.mcp_host_publish_clients
+        app.state.mcp_file_projects = settings.mcp_file_projects
         service.mcp_host_publish_policy = lambda: app.state.mcp_host_publish_clients
         service.mcp_host_approval_policy = lambda: (app.state.mcp_host_vision_clients,app.state.mcp_host_candidate_clients)
         app.state.access = AccessService(service, settings.owner_key)
@@ -146,6 +150,8 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
             model=settings.answer_model, provider_id=settings.answer_provider_id,
             input_token_limit=settings.note_generation_input_token_limit,
             max_output_tokens=settings.note_generation_max_output_tokens,
+            draft_max_output_tokens=settings.note_generation_draft_max_output_tokens,
+            review_max_output_tokens=settings.note_generation_review_max_output_tokens,
             timeout_seconds=settings.note_generation_timeout_seconds)) if settings.answer_api_key else None
         vision = VisionClient(VisionConfig(settings.vision_api_key, settings.vision_base_url, settings.vision_model,
             provider_id=settings.vision_provider_id, input_token_limit=settings.vision_input_token_limit, max_output_tokens=settings.vision_max_output_tokens,
@@ -170,6 +176,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
                 yield
         finally:
             try:
+                await asyncio.to_thread(stop_project_runs, app)
                 if note_worker is not None:
                     # Let the bounded current call finish before closing its DB/pool.
                     while not await asyncio.to_thread(note_worker.stop, 1):
@@ -334,16 +341,23 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
     app.include_router(private)
     install_note_routes(app, require_actor, require_owner)
     install_navigation(app, require_actor, require_owner)
+    install_concepts(app, require_owner)
     install_catalog(app, require_owner)
     install_generation_routes(app, require_actor, require_owner)
     install_workbench_sessions(app, sessions)
     app.state.browser_sessions = sessions
+    from .project_files import install_project_files
+    install_project_files(app, require_owner)
+    install_projects(app, require_owner)
     install_preparation(app, require_owner)
     install_organization(app, require_owner)
     install_workbench_reading(app, require_actor)
     install_workbench_discovery(app, require_actor)
     install_workbench_chat(app, require_actor, workbench_chat_model)
-    mcp, mcp_app = create_mcp_app(app, enable_host_vision=bool(settings.mcp_host_vision_clients),
+    from .host_activity import install_host_activity
+    install_host_activity(app, require_owner)
+    mcp, mcp_app = create_mcp_app(app, enable_manage_files=bool(settings.mcp_file_projects),
+                                 enable_host_vision=bool(settings.mcp_host_vision_clients),
                                  enable_host_candidate=bool(settings.mcp_host_candidate_clients),
                                  enable_host_publish=bool(settings.mcp_host_publish_clients))
     app.mount("/mcp", mcp_app)

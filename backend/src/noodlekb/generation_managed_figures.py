@@ -98,10 +98,13 @@ def _is_redundant_lecture_table(visual, atoms, material) -> bool:
     return False
 
 
-def _figure_alt(visual, *, closeout=False):
-    if closeout:
+def _figure_alt(visual, inputs, *, unverified=False):
+    if unverified:
+        return f"原图供核对（PDF 第 {visual['page']} 页，图意未核实）"
+    if inputs.get("delivery_policy") == CLOSEOUT_DELIVERY_POLICY:
         caption = " ".join((visual.get("caption") or "").split()).strip()
-        if caption and not re.fullmatch(r"p\d+-v\d+", caption, re.I):
+        damaged = inputs.get("clean_reading_labels") and "\ufffd" in caption
+        if caption and not damaged and not re.fullmatch(r"p\d+-v\d+", caption, re.I):
             return caption[:120]
     return f"原文图示（PDF 第 {visual['page']} 页）"
 
@@ -151,16 +154,47 @@ def _explicit_block_binding(visual_id, visual, atoms, paragraphs):
     parts = [p.strip() for p in clean_image_markup(_atomic_body(block["markdown"])).split("\n\n")]
     choices = [(i,p) for i,p in enumerate(parts) if p and not p.startswith(("#","<!--"))
                and paragraphs.count(p) == 1]
-    caption = re.match(r"(?:Figure|Table|图|表)\s*\d+", (visual.get("caption") or "").strip(), re.I)
+    title = (visual.get("caption") or "").strip()
+    caption = re.search(r"(Figure|Table|图|表)\s*(\d+)", title, re.I)
     if caption and len(choices) > 1:
-        pattern = re.compile(re.escape(caption.group(0))+r"(?!\d)", re.I)
-        choices = [(i,p) for i,p in choices if pattern.search(p)]
-    if len(choices) != 1:
+        label = r"(?:Table|表)" if caption[1].lower() in ("table", "表") else r"(?:Figure|Fig\.?|图)"
+        pattern = re.compile(label + r"\s*" + caption[2] + r"(?!\d)", re.I)
+        named = [(i, p) for i, p in choices if pattern.search(p)]
+        panel = re.match(r"[\(（]([a-z])[\)）]", title, re.I)
+        if named and panel:
+            sub = re.compile(pattern.pattern + r"\s*[\(（]" + panel[1] + r"[\)）]", re.I)
+            named = [(i, p) for i, p in named if sub.search(p)] or named
+        choices = named or choices
+    if not choices:
         return None
-    i, paragraph = choices[0]
+    # A single block explicitly cites this figure. Use its last paragraph
+    # when there is no uniquely named caption, never a different block.
+    i, paragraph = choices[-1]
     return {"anchor_sha256":sha256(paragraph.encode("utf-8")).hexdigest(),
             "binding":{"atom_key":atom,"block_key":block["block_key"],"paragraph_index":i,
                        "basis":"explicit_visual_citation"}}
+
+
+def _source_page_binding(visual, material, atoms, paragraphs):
+    """Use only the block that actually cites this page. Never guess across examples."""
+    from .generation_render import _atomic_body
+
+    units = {u["unit_id"] for u in material["units"] if u["page"] == visual["page"]
+             and u["kind"] not in {"page_number", "header", "footer", "metadata"}}
+    matches = [(a["atom_key"], b) for a in atoms for b in a["blocks"]
+               if units.intersection(b["evidence_ids"])]
+    if len(matches) != 1:
+        return None
+    atom, block = matches[0]
+    parts = clean_image_markup(_atomic_body(block["markdown"])).split("\n\n")
+    for i, part in reversed(list(enumerate(parts))):
+        p = part.strip()
+        if p and not p.startswith(("#", "<!--", ">", "$$")) and paragraphs.count(p) == 1:
+            return {"anchor_sha256": sha256(p.encode("utf-8")).hexdigest(),
+                    "anchor_index": paragraphs.index(p),
+                    "binding": {"atom_key": atom, "block_key": block["block_key"],
+                                "paragraph_index": i, "basis": "unique_source_page"}}
+    return None
 
 
 def _review_plan(rendered, inputs, plan, atoms, material, raw):
@@ -204,6 +238,15 @@ def _review_plan(rendered, inputs, plan, atoms, material, raw):
             ordinal += 1
     closeout = inputs.get("delivery_policy") == CLOSEOUT_DELIVERY_POLICY
     is_lecture = inputs.get("document_kind") == "lecture"
+    # An explicit placement marker can survive a failed reading. Match only
+    # that panel, never downgrade another panel on a partially readable page.
+    unverified = set()
+    if closeout and inputs.get("clean_reading_labels"):
+        for record in material.get("visual_evidence", ()):
+            page = record["page"]
+            unverified.update((page, vid) for vid in record.get("degraded_page", {}).get("visual_ids", ()))
+            unverified.update((page, item["visual_id"]) for item in record.get("payload", {}).get("items", ())
+                              if item["status"] == "failed")
     result, omitted, coverage_limits, deduped_tables = [], [], [], []
     for vid, (token, mode, visual, address) in picks.items():
         if is_lecture and closeout and _is_redundant_lecture_table(visual, atoms, material):
@@ -218,9 +261,18 @@ def _review_plan(rendered, inputs, plan, atoms, material, raw):
                 if len(matches)!=1:
                     continue
             result.append({"id":vid, "page":visual["page"], "required":vid in required,
-                    "anchor_sha256":digest, **binding, "alt":_figure_alt(visual, closeout=closeout),
+                    "anchor_sha256":digest, **binding,
+                    "alt":_figure_alt(visual, inputs, unverified=(visual["page"], vid) in unverified),
                     **({"visual_id":vid} if mode == "single" else {})})
-    catalog = {visual["visual_id"]:visual for visual in material.get("visuals", [])}
+    references = {v["visual_id"]: v for v in material.get("reference_visuals", ())}
+    catalog = references | {v["visual_id"]: v for v in material.get("visuals", ())}
+    required.update(references)
+    from .generation_workflow_v4 import SHARED_FIGURE_POLICY
+    if inputs.get("figure_binding_policy") == SHARED_FIGURE_POLICY and inputs.get("document_kind") == "paper":
+        # A writer can cite a second panel that the outline did not anticipate.
+        # Place a uniquely cited plot alongside its paragraph, never every table.
+        cited = [uid for atom in atoms for block in atom["blocks"] for uid in block["evidence_ids"]]
+        required.update(k for k, v in catalog.items() if v["type"] in {"image", "chart"} and cited.count(k) == 1)
     deduped_ids = {row["id"] for row in deduped_tables}
     for vid in sorted(required-{row["id"] for row in result}-deduped_ids):
         visual = catalog.get(vid)
@@ -229,11 +281,16 @@ def _review_plan(rendered, inputs, plan, atoms, material, raw):
             continue
         if inputs.get("grouped_figure_displays") and visual:
             binding = _explicit_block_binding(vid, visual, atoms, body_paragraphs)
-            if binding is None and closeout:
+            if binding is None and closeout and vid in references and inputs.get("preserve_planned_blocks"):
+                binding = _source_page_binding(visual, material, atoms, body_paragraphs)
+            # A section can contain several unrelated worked examples. Its last
+            # paragraph is not evidence for a missing illustration marker.
+            if binding is None and closeout and not inputs.get("retain_readable_sections"):
                 binding = _section_tail_binding(vid, plan, atoms, body_paragraphs)
             if binding is not None:
+                alt = _figure_alt(visual, inputs, unverified=vid in references or (visual["page"], vid) in unverified)
                 result.append({"id":vid, "page":visual["page"], "required":True,
-                               "visual_id":vid, "alt":_figure_alt(visual, closeout=closeout), **binding})
+                               "visual_id":vid, "alt":alt, **binding})
                 continue
         if closeout:
             omitted.append({"id": vid, "page": visual["page"] if visual else None, "reason": "FIGURE_PLACEMENT_OMITTED"})
@@ -264,16 +321,22 @@ def prepare_managed_note(service, parser, rendered, inputs, plan, atoms, materia
     text, items, blockers, inventory, omitted, coverage_limits, deduped_tables = _review_plan(
         rendered, inputs, plan, atoms, material, raw)
     if inputs.get("figure_crop_policy") == "fixed-page-region-v1":
-        catalog = {v["visual_id"]: v for v in material.get("visuals", [])}
+        catalog = {v["visual_id"]: v for v in (*material.get("reference_visuals", ()), *material.get("visuals", ()))}
+        if inputs.get("document_kind") == "lecture" and inputs.get("grouped_figure_displays"):
+            _group_lecture_figures(items, catalog, material.get("visual_evidence", ()))
         for item in items:
             visual = catalog.get(item.get("visual_id"))
             if visual and visual["page"] == item["page"]:
+                if inputs.get("document_kind") == "lecture" and _diagram_above_tables(visual, catalog.values()):
+                    # Use the existing full-page path. A successful archive lookup
+                    # would still cut off the diagram's destinations.
+                    item.pop("visual_id")
+                    continue
                 box = _local_figure_box(visual, catalog.values())
                 if box is not None:
                     item["fallback_box"] = box
     def load_crop(row):
-        if parser is None:
-            return None
+        # save_image checks the fixed view's local crop before needing a live parser.
         return save_image(service, parser, material["file_id"], material["view_id"], row["visual_id"])[0]
     closeout = inputs.get("delivery_policy") == CLOSEOUT_DELIVERY_POLICY
     prepared = prepare_delivery(service, raw, source, target, job_id, text, items, mineru_crop=load_crop,
@@ -289,18 +352,106 @@ def prepare_managed_note(service, parser, rendered, inputs, plan, atoms, materia
     return out
 
 
+def _known_box(row):
+    b = row.get("bbox_candidate")
+    if (row.get("type") != "page_verification" and isinstance(b, list) and len(b) == 4
+            and all(type(v) in (int, float) for v in b)
+            and 0 <= b[0] < b[2] <= 1000 and 0 <= b[1] < b[3] <= 1000
+            and max(b) > 1):
+        return b
+    return None
+
+
+def _same_block(a, b):
+    left, right = a.get("binding") or {}, b.get("binding") or {}
+    return all(left.get(k) and left[k] == right.get(k) for k in ("atom_key", "block_key"))
+
+
+def _group_lecture_figures(items, catalog, evidence):
+    """Preserve evidence IDs and paragraph bindings while sharing a printed figure."""
+    selected = {i["visual_id"]: i for i in items if i.get("visual_id")}
+    for record in evidence:
+        # A single slide can be split into panels, labels and a legend. With one
+        # shared reading location, show the original slide once. Independent
+        # anchors still need their own crops. Never invent a panel citation.
+        observed = (record.get("payload") or {}).get("items", ())
+        ids = record.get("source_locations") or [v["visual_id"] for v in observed]
+        if len(ids) > 1:
+            picks = [selected[k] for k in ids if k in selected]
+            # Small fragments separated by labels need their common context.
+            # The delivery layer displays identical original pages once while
+            # retaining every binding and the corresponding source addresses.
+            boxes = [_known_box(catalog.get(k, {})) for k in ids]
+            fragments = all(b and (b[2]-b[0]) * (b[3]-b[1]) < 40000 for b in boxes)
+            if (picks and all(catalog.get(k, {}).get("type") in ("image", "chart")
+                              and catalog[k]["page"] == record["page"] for k in ids)
+                    and (fragments or all(_same_block(picks[0], x) and x.get("anchor_sha256")
+                            and x["anchor_sha256"] == picks[0].get("anchor_sha256") for x in picks))):
+                for item in picks:
+                    item.pop("visual_id")
+                continue
+        panels = (record.get("source_description") or {}).get("panels", ())
+        if len(panels) != 2:
+            continue
+        # A single selection may still refer to one half of the same captioned
+        # comparison. Expand its crop, never invent a second citation.
+        ids = [p["visual_id"] for p in panels]
+        picked = [selected[key] for key in ids if key in selected]
+        if (not picked or ids[0] == ids[1]
+                or any(catalog.get(k, {}).get("page") != record["page"] for k in ids)
+                or any(i["page"] != record["page"] for i in picked)):
+            continue
+        if len(picked) == 2 and (not _same_block(*picked)
+                or any(type(i.get("anchor_index")) is not int for i in picked)
+                or abs(picked[0]["anchor_index"] - picked[1]["anchor_index"]) > 1):
+            continue
+        left, right = (_known_box(catalog[k]) for k in ids)
+        if not left or not right:
+            continue
+        # Retain labels at the outer edges of a source-described left/right pair.
+        box = [max(0, min(left[j], right[j]) - 10) / 1000 for j in (0, 1)]
+        box += [min(1000, max(left[j], right[j]) + 10) / 1000 for j in (2, 3)]
+        for item in picked:
+            item.pop("visual_id")
+            item.update(box=box, paired_panel=True)
+
+    for vid, item in selected.items():
+        visual = catalog[vid]
+        if not item.get("visual_id") or not _diagram_above_tables(visual, catalog.values()):
+            continue
+        # The full slide will already display adjacent tables cited in this block.
+        x0, y0, x1, y1 = _known_box(visual)
+        for tid, table in selected.items():
+            if (catalog[tid]["type"] != "table" or table["page"] != item["page"]
+                    or not _same_block(item, table)):
+                continue
+            box = _known_box(catalog[tid])
+            if (box and max(x0, box[0]) - min(x1, box[2]) <= 10
+                    and max(y0, box[1]) - min(y1, box[3]) <= 10):
+                table.pop("visual_id", None)
+
+
+def _diagram_above_tables(visual, page_visuals):
+    """Keep the slide when a diagram ends at multiple side-by-side tables."""
+    box = _known_box(visual)
+    if not box or visual.get("type") not in {"image", "chart"}:
+        return False
+    left, _, right, bottom = box
+    spans = []
+    for other in page_visuals:
+        if other["page"] != visual["page"] or other.get("type") != "table":
+            continue
+        table = _known_box(other)
+        # Allow 1% of page height for whitespace or bounding-box rounding.
+        if table and abs(table[1] - bottom) <= 10 and max(left, table[0]) < min(right, table[2]):
+            spans.append((table[0], table[2]))
+    # Two disjoint spans rule out duplicate/nested detections of one table.
+    return len(spans) >= 2 and min(r for _, r in spans) <= max(l for l, _ in spans)
+
+
 def _local_figure_box(visual, page_visuals):
     """MinerU's normalized candidate locates a reviewable crop on the pinned page."""
-    def known_box(row):
-        b = row.get("bbox_candidate")
-        if (row.get("type") != "page_verification" and isinstance(b, list) and len(b) == 4
-                and all(type(v) in (int, float) for v in b)
-                and 0 <= b[0] < b[2] <= 1000 and 0 <= b[1] < b[3] <= 1000
-                and max(b) > 1):
-            return b
-        return None
-
-    b = known_box(visual)
+    b = _known_box(visual)
     if b is None:
         return None
     x0, y0, x1, y1 = b
@@ -310,7 +461,7 @@ def _local_figure_box(visual, page_visuals):
     for other in page_visuals:
         if other["page"] != visual["page"]:
             continue
-        ob = known_box(other)
+        ob = _known_box(other)
         if ob is None:
             continue
         l,t,r,bottom_edge = ob
@@ -402,7 +553,6 @@ def reconcile_inventory(service, parser, current, material, request):
     for key in required:
         wanted[key]["required"]=True
     def load_crop(row):
-        if parser is None: return None
         from .parsing.pdf_assets import save_image
         return save_image(service,parser,material["file_id"],material["view_id"],row["visual_id"])[0]
     new=prepare_delivery(service,raw,old["prepared"]["source"],old["target"],old["delivery_id"],old["text"],

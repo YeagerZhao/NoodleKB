@@ -3,9 +3,11 @@ import os
 
 import pytest
 
+from noodlekb.access import OWNER as OWNER_ACTOR
 from noodlekb.workbench_chat_followup import edit_request, source_pages
+from noodlekb.workbench_chat_store import ChatStore
 from test_generation_api import FakeGenerationModel, source_pdf
-from test_workbench_chat import body, client_for
+from test_workbench_chat import KEYS, body, client_for
 from test_workbench_chat_edit import resolve
 from test_workbench_chat_generation import GEN, ask, settings
 from test_workbench_session import SAME, login_with_models
@@ -56,7 +58,8 @@ class Model:
             return {"action": "propose_note_edit", "replacement": "oops", "evidence_ids": ["fake"]}, {}
         if self.mode == "repeat" or len(obs) == 1:
             return {"action": "read_source_page", "page": 2}, {}
-        return {"action": "propose_note_edit", "replacement": f"Short {len(self.calls)}.",
+        replacement = "一句。二句。三句。" if "三句话" in data["question"] else f"Short {len(self.calls)}."
+        return {"action": "propose_note_edit", "replacement": replacement,
                 "evidence_ids": [obs[-1]["evidence"][0]["id"]]}, {}
 
 
@@ -76,6 +79,43 @@ def generate(client, source, turn, path="notes/lecture.md"):
 
 def follow(turn, key="follow", text="把刚才那篇的第二节改短", docs=()):
     return body(key, docs, text, turn["thread_id"]) | {"allow_generation_cloud": True}
+
+
+@windows
+def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blockers(database, roots):
+    model = Model()
+    store = ChatStore(database)
+    with client_for(database, roots, model) as client:
+        source, first = start(client, roots)
+        job = generate(client, source, first)
+        thread = first["thread_id"]
+
+        def answer(doc, key):
+            refs = (tuple(doc[k] for k in KEYS),)
+            turn, lease = store.submit(OWNER_ACTOR, thread, key, "复习问题", refs)
+            assert store.advance(OWNER_ACTOR, turn["turn_id"], lease, "answered",
+                                 result={"paragraphs": [{"text": "复习回答"}]})
+
+        for i in range(51):
+            answer(source, f"qa-{i}")
+        assert first["turn_id"] not in {t["turn_id"] for t in store.history(OWNER_ACTOR, thread)}
+        other = roots[0] / "other.md"
+        other.write_text("# Other", encoding="utf8")
+        answer(client.app.state.service.sync_markdown(other.name), "switch")
+        assert ask(client, follow(first, "implicit"), SAME)["result"]["reason"] == "CHAT_CONTINUE_SCOPE"
+        assert not model.calls
+        preview = ask(client, follow(first, "explicit", docs=[source]), SAME)
+        assert preview["status"] == "edit_preview", preview
+        assert preview["result"]["task"]["revision_id"] == job["result"]["revision_id"]
+        for i in range(51):
+            answer(source, f"pending-{i}")
+        assert ask(client, follow(first, "waiting"), SAME)["result"]["reason"] == "CHAT_CONTINUE_PENDING"
+        assert resolve(client, preview, "reject").status_code == 200
+        second = ask(client, body("again", [source], "再生成一份笔记", thread), SAME)
+        assert ask(client, follow(first, "early"), SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
+        generate(client, source, second, "notes/second.md")
+        assert ask(client, follow(first, "two"), SAME)["result"]["reason"] == "CHAT_CONTINUE_AMBIGUOUS"
+        assert len(model.calls) == 2
 
 
 @windows

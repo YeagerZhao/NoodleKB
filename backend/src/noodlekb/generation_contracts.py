@@ -29,8 +29,10 @@ def atom_input_hash(material_hash, model_profile_hash, plan, atom_plan):
             'section-first-v2' if plan.get('version') == 'section-first-v2' else 'lecture-v1')})
 
 
-def rejected(code, message):
-    raise KnowledgeError(code, message, 422)
+def rejected(code, message, *, issue=None):
+    error = KnowledgeError(code, message, 422)
+    error.validation_issue = issue
+    raise error
 
 
 class Contract(BaseModel):
@@ -85,6 +87,22 @@ def _parse(contract, payload):
         rejected("GENERATION_INVALID_OUTPUT", "生成结果不符合冻结的结构契约。")
 
 
+def validation_issue(error):
+    """A short diagnostic for model outputs, without values or arbitrary keys."""
+    cause = error.__context__
+    if not isinstance(cause, ValidationError):
+        return getattr(error, "validation_issue", None) or error.code
+    fields = {"version", "atomics", "title", "question", "start_index", "shared_indices",
+              "start_anchor", "shared_anchors",
+              "sections", "focus", "goal", "goal_id", "must_cover", "required_figure_ids",
+              "atom_key", "blocks", "block_key", "markdown", "evidence_ids", "gaps",
+              "page", "items", "visual_id", "status", "description", "reason",
+              "passed", "checked_atom_keys", "issues", "rule_id", "severity", "location", "evidence", "suggestion"}
+    issue = cause.errors(include_input=False, include_context=False, include_url=False)[0]
+    path = ".".join(str(k) if type(k) is int or k in fields else "?" for k in issue["loc"])
+    return f"{path or 'root'} ({issue['type']})"
+
+
 def checked_model_text(value):
     """Only program-bound evidence may introduce the application's source protocol."""
     if "\0" in value or "noodlekb:" in value.casefold():
@@ -94,7 +112,7 @@ def checked_model_text(value):
 
 def _unique(values, code="GENERATION_INVALID_EVIDENCE"):
     if len(values) != len(set(values)):
-        rejected(code, "生成结果包含重复身份。")
+        rejected(code, "生成结果包含重复身份。", issue="duplicate_id")
 
 
 def checked_plan(payload, material):

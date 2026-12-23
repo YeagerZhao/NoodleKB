@@ -63,6 +63,17 @@ def render_note(plan, atoms, material, *, failures=None, advisory=False):
             "source_scope": material.get("source_scope") or {"page_start": 1, "page_end": material["page_count"]}}
 
 
+def mark_factual_uncertainty(rendered, issues):
+    """Preserve readable prose and flag only unresolved factual findings."""
+    keys = sorted({row["id"].split("/", 1)[0] for row in issues if row["reason"] == "factual_error"})
+    if not keys:
+        return rendered
+    manifest = rendered["manifest"]
+    delivery = manifest.get("delivery", {"status": PARTIAL_STATUS, "placeholders": []})
+    delivery = delivery | {"advisory": {"status": "unresolved", "atom_keys": keys}}
+    return rendered | {"manifest": manifest | {"delivery": delivery}}
+
+
 def render_advisory_notice(rendered, review, repair):
     """Mark unresolved blockers in the final copy without changing the reviewed draft."""
     report = review.get("report") or {}
@@ -83,6 +94,16 @@ def render_advisory_notice(rendered, review, repair):
     delivery = delivery | {"advisory": {"status": "repair_failed" if failed else "unresolved", "atom_keys": keys}}
     manifest = manifest | {"delivery": delivery, "markdown_sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest()}
     return rendered | {"markdown": markdown, "manifest": manifest}
+
+
+_TITLE_SPACING = re.compile(r"(?<=[\u4e00-\u9fff])[ \t]+(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])[ \t]+(?=[\u4e00-\u9fff])")
+
+
+def repeats_reader_title(line, title):
+    """Match a standalone bold title, allowing only spacing at Chinese/Latin boundaries."""
+    if not line.startswith("**") or not line.endswith("**") or re.search(r"[$`\\]", title):
+        return False
+    return _TITLE_SPACING.sub("", line[2:-2]) == _TITLE_SPACING.sub("", title)
 
 
 def _atomic_body(markdown):
@@ -115,6 +136,38 @@ def _atomic_body(markdown):
     return "\n".join(lines)
 
 
+_NON_LITERAL = {"visual_evidence", "source_figure_description", "visual_reference",
+                "page_number", "header", "footer", "metadata"}
+
+
+def fallback_block(task, block_key, material):
+    """Keep a literal, attributed excerpt, never a claim with repaired-by-guess citations."""
+    heading = material.get("atomic_reader_sections", {}).get(task["atom_key"], {}).get(block_key, {})
+    terms = set(re.findall(r"[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}",
+                           (heading.get("title", "") + " " + heading.get("focus", "")).lower()))
+    primary = set(task["primary_unit_ids"])
+    choices = [u for u in material["units"] if u["unit_id"] in primary and u["kind"] not in _NON_LITERAL
+               and re.search(r"\w", u["text"]) and not re.search(r"noodlekb:|noodlekb-block:|\x00", u["text"], re.I)]
+    if not choices:
+        # A visual-only section has no quotable source text. Keep the verified
+        # page pointer so one bad response cannot erase neighbouring prose.
+        for unit in material["units"]:
+            if unit["unit_id"] in primary and unit["kind"] in {
+                    "visual_reference", "visual_evidence", "source_figure_description"}:
+                return {"block_key": block_key, "evidence_ids": [unit["unit_id"]],
+                        "markdown": f"> 本节写作未完成，请核对 PDF 第 {unit['page']} 页原图。"}
+        return None
+    keys = task["block_keys"]
+    start = keys.index(block_key) * len(choices) // len(keys)
+    unit = max(choices[start:] + choices[:start],
+               key=lambda u: sum(term in u["text"][:1200].lower() for term in terms))
+    text = unit["text"].strip()
+    excerpt = text[:1200] + ("…" if len(text) > 1200 else "")
+    body = f"> 本节写作未完成，以下为本章 PDF 第 {unit['page']} 页的原文摘录。\n\n"
+    body += "\n".join("    " + line for line in excerpt.splitlines())
+    return {"block_key": block_key, "markdown": body, "evidence_ids": [unit["unit_id"]]}
+
+
 def _render_sections(plan, atoms, material, failures, advisory):
     """Read layout from sections, but adopt the actual immutable Atom bodies."""
     from .generation_planning import SectionAtom, SECTION_MANIFEST_VERSION, compiled_atoms
@@ -144,8 +197,13 @@ def _render_sections(plan, atoms, material, failures, advisory):
         for key in keys:
             if key in placeholders:
                 failure = placeholders[key]
-                lines.extend(["### 待补", "", "未能可靠完成：" +
-                              "、".join(plans[missing]["title"] for missing in failure["atom_keys"]) + "。", ""])
+                retain = material.get("retain_readable_sections")
+                if retain:
+                    pages = "、".join(map(str, failure["pages"]))
+                    lines.extend([f"> 本节写作未完成，以下保留可用原文片段。请参照 PDF 第 {pages} 页。", ""])
+                else:
+                    lines.extend(["### 待补", "", "未能可靠完成：" +
+                                  "、".join(plans[missing]["title"] for missing in failure["atom_keys"]) + "。", ""])
                 citations = []
                 for page in failure["pages"]:
                     ref = make_source_ref(material["file_id"], material["revision_id"], material["view_id"], {"page": page})
@@ -153,7 +211,17 @@ def _render_sections(plan, atoms, material, failures, advisory):
                         refs.append(ref)
                     citations.append(f"[待补原文 PDF 第 {page} 页]({ref})")
                 lines.extend([" ".join(citations), ""])
-                _append_primary_excerpts(lines, failure, plans, units)
+                if material.get("preserve_planned_blocks") and reader_sections is not None:
+                    for missing in failure["atom_keys"]:
+                        for name in plans[missing]["block_keys"]:
+                            heading = reader_sections[missing].get(name)
+                            if heading:
+                                lines.extend(["### " + heading["title"], ""])
+                            excerpt = fallback_block(plans[missing], name, material)
+                            lines.extend([excerpt["markdown"] if excerpt else
+                                          "> 无法提取可靠正文，请查阅上方标注的原文页。", ""])
+                else:
+                    _append_primary_excerpts(lines, failure, plans, units, literal_only=retain)
             if key in failed:
                 continue
             supplied, atom_plan = by_key[key], plans[key]
@@ -184,6 +252,10 @@ def _render_sections(plan, atoms, material, failures, advisory):
                 body = block["markdown"].strip()
                 if reader_sections is not None:
                     body = _atomic_body(body)
+                    if heading:
+                        first, _, rest = body.partition("\n")
+                        if first.strip() == "**" + heading["title"] + "**" and rest.strip():
+                            body = rest.lstrip("\n")
                 lines.extend([marker, body, "", " ".join(citations), ""])
             if advisory:
                 gap = delivery_gaps(atom, atom_plan)
@@ -210,13 +282,13 @@ def _render_sections(plan, atoms, material, failures, advisory):
     return {"markdown": markdown, "manifest": manifest, "refs": refs,
             "source_scope": material.get("source_scope") or {"page_start": 1, "page_end": material["page_count"]}}
 
-def _append_primary_excerpts(lines, failure, tasks, units):
+def _append_primary_excerpts(lines, failure, tasks, units, *, literal_only=False):
     primary = {unit_id for key in failure["atom_keys"] for unit_id in tasks[key]["primary_unit_ids"]}
     # Keep a useful, bounded slice of literal original text and link all
     # planned pages above. Indentation prevents source text from making links.
     remaining = 1200
     for unit_id, unit in units.items():
-        if unit_id not in primary:
+        if unit_id not in primary or (literal_only and unit["kind"] in _NON_LITERAL):
             continue
         content = unit["text"]
         excerpt = content[:remaining]

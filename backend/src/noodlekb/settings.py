@@ -55,11 +55,15 @@ class Settings:
     mcp_host_vision_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
     mcp_host_candidate_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
     mcp_host_publish_clients: frozenset[str] = field(default_factory=frozenset, repr=False)
+    mcp_file_projects: object = field(default_factory=dict, repr=False)
     fast_min_score: float | None = None
     enhanced_min_score: float | None = None
     vision_concurrency: int = 2
     vision_page_fragment_guidance: bool = True
     generation_delivery_policy: str | None = None
+    note_generation_review_max_output_tokens: int | None = None
+    note_generation_draft_max_output_tokens: int | None = None
+    answer_reasoning_max_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.vision_concurrency) is not int or not 1 <= self.vision_concurrency <= 4:
@@ -69,7 +73,8 @@ class Settings:
         from .evidence_selection import parse_threshold
         object.__setattr__(self, "fast_min_score", parse_threshold(self.fast_min_score, "NOODLE_FAST_MIN_SCORE"))
         object.__setattr__(self, "enhanced_min_score", parse_threshold(self.enhanced_min_score, "NOODLE_ENHANCED_MIN_SCORE"))
-        from .mcp_policy import parse_profiles
+        from .mcp_policy import parse_profiles, parse_file_projects
+        object.__setattr__(self, "mcp_file_projects", parse_file_projects(self.mcp_file_projects))
         object.__setattr__(self, "mcp_client_profiles", parse_profiles(self.mcp_client_profiles))
         import re
         if (not isinstance(self.mcp_host_vision_clients, frozenset)
@@ -108,9 +113,12 @@ class Settings:
             AnswerConfig(self.answer_api_key, self.answer_base_url, model=self.answer_model,
                          provider_id=self.answer_provider_id, input_token_limit=self.note_generation_input_token_limit,
                          max_output_tokens=self.note_generation_max_output_tokens,
+                         draft_max_output_tokens=self.note_generation_draft_max_output_tokens,
+                         review_max_output_tokens=self.note_generation_review_max_output_tokens,
                          timeout_seconds=self.note_generation_timeout_seconds)
             AnswerConfig(self.answer_api_key, self.answer_base_url, model=self.answer_model,
                          provider_id=self.answer_provider_id, input_token_limit=self.answer_input_token_limit,
+                         review_max_output_tokens=self.answer_reasoning_max_output_tokens,
                          max_output_tokens=self.answer_max_output_tokens, timeout_seconds=self.answer_timeout_seconds)
         if self.chunk_mode not in {"v2", "structured-token-v1"} or self.default_search_mode not in {"lexical", "vector", "hybrid"}:
             raise ValueError("Unknown retrieval configuration")
@@ -137,6 +145,13 @@ class Settings:
                 raise ValueError(f"需要设置 {name}。")
             return value
 
+        note_window = int(os.environ.get("NOTE_GENERATION_INPUT_TOKEN_LIMIT", "262144"))
+        note_output = int(os.environ.get("NOTE_GENERATION_MAX_OUTPUT_TOKENS", "8000"))
+        draft_output = os.environ.get("NOTE_GENERATION_DRAFT_MAX_OUTPUT_TOKENS")
+        review_output = os.environ.get("NOTE_GENERATION_REVIEW_MAX_OUTPUT_TOKENS")
+        # Thinking and the verdict share the same completion allowance.
+        review_limit = int(review_output) if review_output is not None else (
+            16000 if note_output < 16000 < note_window else None)
         # .env 是否加载由启动命令决定；本模块只读取进程环境。
         return cls(
             database_url=required("NOODLE_DATABASE_URL"),
@@ -160,10 +175,14 @@ class Settings:
             answer_provider_id=os.environ.get("ANSWER_PROVIDER_ID", "openai-compatible").strip(),
             answer_input_token_limit=int(os.environ.get("ANSWER_INPUT_TOKEN_LIMIT", "16000")),
             answer_max_output_tokens=int(os.environ.get("ANSWER_MAX_OUTPUT_TOKENS", "1200")),
+            answer_reasoning_max_output_tokens=(
+                int(value) if (value := os.environ.get("ANSWER_REASONING_MAX_OUTPUT_TOKENS")) else None),
             answer_timeout_seconds=float(os.environ.get("ANSWER_TIMEOUT_SECONDS", "45")),
             answer_allow_generation_cloud=os.environ.get("NOODLE_ANSWER_ALLOW_GENERATION_CLOUD", "false").casefold() == "true",
-            note_generation_input_token_limit=int(os.environ.get("NOTE_GENERATION_INPUT_TOKEN_LIMIT", "262144")),
-            note_generation_max_output_tokens=int(os.environ.get("NOTE_GENERATION_MAX_OUTPUT_TOKENS", "8000")),
+            note_generation_input_token_limit=note_window,
+            note_generation_max_output_tokens=note_output,
+            note_generation_draft_max_output_tokens=int(draft_output) if draft_output is not None else None,
+            note_generation_review_max_output_tokens=review_limit,
             note_generation_timeout_seconds=float(os.environ.get("NOTE_GENERATION_TIMEOUT_SECONDS", "120")),
             vision_api_key=os.environ.get("VISION_API_KEY", "").strip(),
             vision_base_url=os.environ.get("VISION_BASE_URL", "").strip(),
@@ -186,6 +205,7 @@ class Settings:
             translation_provider_id=os.environ.get("QUERY_TRANSLATION_PROVIDER_ID", "openai-compatible").strip(),
             translation_allow_cloud=os.environ.get("NOODLE_QUERY_TRANSLATION_ALLOW_CLOUD", "false").casefold() == "true",
             mcp_client_profiles=os.environ.get("NOODLE_MCP_CLIENT_PROFILES", "{}"),
+            mcp_file_projects=os.environ.get("NOODLE_MCP_FILE_PROJECTS", "{}"),
             mcp_host_vision_clients=frozenset(x.strip() for x in os.environ.get(
                 "NOODLE_MCP_HOST_VISION_CLIENTS", "").split(",") if x.strip()),
             mcp_host_candidate_clients=frozenset(x.strip() for x in os.environ.get(

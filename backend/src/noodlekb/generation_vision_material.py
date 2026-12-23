@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import Field
 
 from .generation_contracts import Contract, _parse, canonical_hash, checked_model_text, rejected
+from .parsing.pdf import VISUAL_TYPES
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _RECORD_FIELDS = {
@@ -126,6 +127,28 @@ def local_nonfigure_ids(base, page, record, proofs):
     return checked
 
 
+def _panel_descriptions(base, page, visuals):
+    """Use two explicit source captions only for a verified left/right pair."""
+    if len(visuals) != 2 or any(v["type"] != "image" for v in visuals):
+        return None
+    if any(not isinstance(v.get("bbox_candidate"), list) or len(v["bbox_candidate"]) != 4
+           or not all(type(x) in (int, float) for x in v["bbox_candidate"]) for v in visuals):
+        return None
+    left, right = sorted(visuals, key=lambda v: v["bbox_candidate"][0])
+    a, b = left["bbox_candidate"], right["bbox_candidate"]
+    if not (a[0] < a[2] <= b[0] < b[2] and max(a[1], b[1]) < min(a[3], b[3])):
+        return None
+    captions = [u for u in base["units"] if u["page"] == page and u["kind"] == "image"]
+    if len(captions) != 1:
+        return None
+    text = re.sub(r"\s*\[Source: https?://[^\]]+\]\s*$", "", captions[0]["text"], flags=re.I)
+    match = re.fullmatch(r"\s*Left:\s*([^\n]{32,500})\s*\nRight:\s*([^\n]{32,500})\s*", text, re.I)
+    if not match or any("\ufffd" in s or len(s.split()) < 7 for s in match.groups()):
+        return None
+    return {"panels": [{"visual_id": v["visual_id"], "unit_id": captions[0]["unit_id"], "text": s}
+                       for v, s in zip((left, right), match.groups())]}
+
+
 def source_described_pages(base):
     """Accept a source-supplied textual alternative, never infer one from a short caption."""
     groups = {}
@@ -133,6 +156,12 @@ def source_described_pages(base):
         groups.setdefault(visual["page"], []).append(visual)
     result = {}
     for page, visuals in groups.items():
+        if page in base.get("verification_pages", ()):
+            continue
+        panels = _panel_descriptions(base, page, visuals)
+        if panels:
+            result[str(page)] = panels
+            continue
         if len(visuals) != 1 or visuals[0]["type"] != "image":
             continue
         figure = visuals[0]
@@ -156,10 +185,35 @@ def source_described_pages(base):
 
 
 LOCAL_SCREENED_TABLE = "deterministic-table-text-v1"
+LOCAL_TITLE_ICON = "lecture-title-icon-v1"
 
 
-def local_screened_pages(base):
-    """Deterministic pre-planning screen: skip vision only on complete table-only pages."""
+def _title_icon(visuals, units):
+    """Only a lone, uncaptioned title-band thumbnail on a self-contained text slide.
+
+    This is a decision to use just the text, never a claim about what the image shows.
+    """
+    if len(visuals) != 1 or visuals[0].get("type") != "image" or visuals[0].get("caption"):
+        return False
+    box = visuals[0].get("bbox_candidate")
+    if not (isinstance(box, list) and len(box) == 4 and all(type(x) in (int, float) for x in box)):
+        return False
+    x, y, right, bottom = box
+    # Normalized 0–1000 coordinates. Keep diagrams, body images and ambiguous scales.
+    if not (0 <= x < right <= 1000 and 0 <= y < bottom <= 150
+            and 1 < right - x <= 100 and 1 < bottom - y <= 100):
+        return False
+    body = [u for u in units if u["kind"] not in ("page_number", "header", "footer")]
+    if not body or body[0]["kind"] != "heading" or any(u["kind"] not in ("heading", "text") for u in body):
+        return False
+    if sum(u["kind"] == "text" for u in body) < 2:
+        return False
+    return not any(re.search(r"\b(?:fig\.?|figure|chart|diagram|graph|equation)\b|[图圖]|\ufffd|[=$]", u["text"], re.I)
+                   for u in body)
+
+
+def local_screened_pages(base, *, title_icons=False):
+    """Use parsed evidence without interpreting any skipped pixels."""
     groups = {}
     for visual in base.get("visuals", []):
         groups.setdefault(visual["page"], []).append(visual)
@@ -168,38 +222,69 @@ def local_screened_pages(base):
     for page, visuals in groups.items():
         if page in verify or not visuals:
             continue
-        if any(v.get("type") != "table" for v in visuals):
-            continue
-        table_units = [u for u in base.get("units", [])
-                       if u["page"] == page and u.get("kind") == "table"
-                       and "<table" in u.get("text", "") and "</table>" in u.get("text", "")]
-        if len(table_units) < len(visuals):
+        units = [u for u in base.get("units", []) if u["page"] == page]
+        if title_icons and _title_icon(visuals, units):
+            policy = LOCAL_TITLE_ICON
+        elif all(v.get("type") == "table" for v in visuals):
+            policy = LOCAL_SCREENED_TABLE
+            units = [u for u in units if u.get("kind") == "table"
+                     and "<table" in u.get("text", "") and "</table>" in u.get("text", "")]
+            if len(units) < len(visuals):
+                continue
+        else:
             continue
         screened[str(page)] = {
-            "policy": LOCAL_SCREENED_TABLE,
+            "policy": policy,
             "page": page,
             "visual_ids": [v["visual_id"] for v in visuals],
-            "unit_ids": [u["unit_id"] for u in table_units],
+            "unit_ids": [u["unit_id"] for u in units],
             "inventory_sha256": canonical_hash(visuals),
-            "units_sha256": canonical_hash(table_units),
+            "units_sha256": canonical_hash(units),
         }
     return screened
 
 
-def page_has_usable_evidence(base, page, payload):
-    """True when a non-verification page still has usable prose or interpreted visuals."""
-    if page in set(base.get("verification_pages", ())):
+def page_can_continue(base, page, payload, *, preserve_references=False):
+    """An optional failed illustration can remain a locator, never an interpretation."""
+    if page in base.get("verification_pages", ()) or any(
+            v["page"] == page and v["type"] == "page_verification" for v in base["visuals"]):
         return False
     items = (payload or {}).get("items", ())
     if any(item.get("status") == "interpreted" for item in items):
         return True
-    return any(u["page"] == page and u.get("kind") in ("text", "table") and u.get("text", "").strip()
-               for u in base.get("units", ()))
+    if any(u["page"] == page and u.get("kind") in ("text", "table") and u.get("text", "").strip()
+           for u in base.get("units", ())):
+        return True
+    failed = {item["visual_id"] for item in items if item["status"] == "failed"}
+    return preserve_references and any(
+        v["page"] == page and v["type"] in VISUAL_TYPES and (payload is None or v["visual_id"] in failed)
+        for v in base["visuals"])
+
+
+def prose_pages(base):
+    """A short label or an exercise instruction alone cannot explain a diagram."""
+    lines = {}
+    for u in base["units"]:
+        if u["kind"] in {"text", "paragraph"} and u["text"].strip():
+            lines.setdefault(str(u["page"]), []).append(u["text"].strip())
+    return {page for page, text in lines.items() if len(text) > 1 or len(text[0]) >= 80}
+
+
+def illustration_pages(base):
+    """Pages whose argument is readable before looking at the original figures."""
+    groups = {}
+    for visual in base.get("visuals", ()):
+        groups.setdefault(str(visual["page"]), []).append(visual)
+    prose = prose_pages(base)
+    return {key: figures for key, figures in groups.items()
+            if key in prose and int(key) not in base.get("verification_pages", ())
+            and all(v["type"] in {"image", "chart"} and v.get("bbox_candidate") for v in figures)}
 
 
 def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, nonfigure_proofs=None,
                            source_descriptions=None, local_screened=None, degraded_pages=None,
-                           allow_partial_visual_failure=False):
+                           allow_partial_visual_failure=False, preserve_references=False, title_icons=False,
+                           illustrations=None):
     """Rebuild planner input from G1 material and content-checked page checkpoints.
 
     The caller verifies the actual bytes behind each image reference. G1 supplies
@@ -210,6 +295,7 @@ def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, no
     source_descriptions = source_descriptions or {}
     local_screened = local_screened or {}
     degraded_pages = degraded_pages or {}
+    illustrations = illustrations or {}
     visuals = base.get("visuals", [])
     if base.get("visual_inventory_known") is False or not isinstance(visuals, list):
         rejected("GENERATION_VISUAL_INVENTORY_UNKNOWN", "没有可用于完整生成的已检查图表清单。")
@@ -228,7 +314,7 @@ def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, no
             rejected("GENERATION_INVALID_VISUAL_EVIDENCE", "固定图表身份重复、与正文块冲突或超出原文页范围。")
         seen.add(visual_id)
         visuals_by_page.setdefault(page, []).append(visual)
-    covered = set(records) | set(local_proofs) | set(source_descriptions) | set(local_screened) | set(degraded_pages)
+    covered = set(records) | set(local_proofs) | set(source_descriptions) | set(local_screened) | set(degraded_pages) | set(illustrations)
     if (not isinstance(records, dict) or not isinstance(local_proofs, dict) or not isinstance(local_screened, dict)
             or not isinstance(degraded_pages, dict)
             or set(records) & set(local_proofs)
@@ -241,14 +327,16 @@ def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, no
     if not isinstance(nonfigure_proofs,dict) or any(not isinstance(p,dict) or str(p.get("page")) not in records
             for p in nonfigure_proofs.values()):
         _invalid_record()
-    expected_screened = local_screened_pages(base) if local_screened else {}
+    expected_screened = local_screened_pages(base, title_icons=title_icons) if local_screened else {}
     visual_evidence, visual_units, degraded_visuals = [], [], set()
+    formula_checks, text_checks = {}, {}
     for page, page_visuals in sorted(visuals_by_page.items()):
         if str(page) in source_descriptions:
             ref = source_descriptions[str(page)]
             visual_evidence.append({"page":page, "source_description":ref})
-            visual_units.append({"unit_id":ref["visual_id"], "page":page, "kind":"source_figure_description",
-                                 "text":"[原文替代文本] " + ref["text"]})
+            for item in ref.get("panels", [ref]):
+                visual_units.append({"unit_id":item["visual_id"], "page":page, "kind":"source_figure_description",
+                                     "text":"[原文替代文本] " + item["text"]})
             continue
         if str(page) in local_proofs:
             proof = local_proofs[str(page)]
@@ -262,21 +350,44 @@ def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, no
                 _invalid_record()
             visual_evidence.append({"page": page, "local_screened": deepcopy(entry)})
             continue
+        # A locator is never a model observation. Keep its position and ID
+        # stable even if a later placement check fails or finds a duplicate.
+        local = str(page) in illustrations
+        if local:
+            slots = {}
+            for v in page_visuals:
+                caption = (v.get("caption") or "").strip()
+                slots[v["visual_id"]] = {"unit_id": v["visual_id"], "page": page, "kind": "visual_reference",
+                                         "text": "[原图定位，不能据此推断图中事实] " + caption}
+            visual_units.extend(slots.values())
+            if str(page) not in records and str(page) not in degraded_pages:
+                visual_evidence.append({"page": page, "source_locations": [v["visual_id"] for v in page_visuals]})
+                continue
         if str(page) in degraded_pages:
             entry = degraded_pages[str(page)]
             if (not isinstance(entry, dict) or entry.get("page") != page
-                    or not page_has_usable_evidence(base, page, None)):
+                    or (preserve_references and entry.get("visual_ids") != [v["visual_id"] for v in page_visuals])
+                    or not page_can_continue(base, page, None, preserve_references=preserve_references)):
                 _invalid_record()
-            degraded_visuals.update(v["visual_id"] for v in page_visuals)
+            if not local:
+                degraded_visuals.update(v["visual_id"] for v in page_visuals)
             visual_evidence.append({"page": page, "degraded_page": deepcopy(entry)})
             continue
         record = records[str(page)]
         payload = _checked_record(base, page, page_visuals, record, profile_hash)
         exempt = local_nonfigure_ids(base,page,record,nonfigure_proofs)
         observations = {item["visual_id"]: item for item in payload["items"]}
-        usable = allow_partial_visual_failure and page_has_usable_evidence(base, page, payload)
+        usable = allow_partial_visual_failure and page_can_continue(
+            base, page, payload, preserve_references=preserve_references)
         for visual in page_visuals:
             item = observations[visual["visual_id"]]
+            if local:
+                if item["status"] == "interpreted":
+                    slots[visual["visual_id"]]["text"] += (
+                        " [视觉定位提示，仅用于选择图位] " + item["description"].strip()[:180])
+                elif item["status"] == "reference_only":
+                    slots[visual["visual_id"]]["text"] += " [重复或装饰，勿重复插图]"
+                continue
             if visual["visual_id"] in exempt:
                 continue
             if visual["type"] == "page_verification" and item["status"] != "interpreted":
@@ -287,16 +398,47 @@ def enrich_visual_material(base, records, profile_hash, *, local_proofs=None, no
                     continue
                 rejected("GENERATION_VISUAL_EVIDENCE_REQUIRED", f"原文第 {page} 页有无法核对的图表，不能完成笔记生成。")
             if item["status"] == "interpreted":
-                visual_units.append({"unit_id": item["visual_id"], "page": page, "kind": "visual_evidence",
-                    "text": "[视觉模型解释，需与原图核对] " + item["description"].strip()})
+                if visual["type"] == "formula_check":
+                    formula_checks[str(page)] = item["description"].strip()
+                elif visual["type"] == "text_check":
+                    text_checks[str(page)] = item["description"].strip()
+                else:
+                    visual_units.append({"unit_id": item["visual_id"], "page": page, "kind": "visual_evidence",
+                        "text": "[视觉模型解释，需与原图核对] " + item["description"].strip()})
         visual_evidence.append({"page": page, "profile_hash": profile_hash, "payload": payload,
             **{key: record[key] for key in ("input_sha256", "image_sha256", "payload_sha256")},
             **({"local_dispositions":[deepcopy(nonfigure_proofs[key]) for key in sorted(exempt)]} if exempt else {})})
 
     material = deepcopy(base)
     material["source_material_hash"] = material.pop("material_hash")
+    # Preserve the planner's original inventory and indices. This metadata is
+    # only used by the writer and scoped repairs, under the original unit ID.
+    if formula_checks:
+        material["formula_transcriptions"] = formula_checks
+    if text_checks:
+        material["text_transcriptions"] = text_checks
+    if "original_visuals" in material:
+        material["visuals"] = material.pop("original_visuals")
+    if preserve_references and degraded_visuals:
+        # Freeze only original G1 records. Never feed the failed response back as figure evidence.
+        references = [v for v in material["visuals"] if v["type"] in VISUAL_TYPES
+                      and v["visual_id"] in degraded_visuals and v["visual_id"] not in nonfigure_proofs]
+        if references:
+            material["reference_visuals"] = references
+            readable = {u["page"] for u in (*material["units"], *visual_units)
+                        if u["kind"] in {"text", "paragraph", "table", "equation", "code",
+                                         "visual_evidence", "source_figure_description"} and u["text"].strip()}
+            if not readable:
+                rejected("GENERATION_PAGE_GAP", "全篇仅剩未解读的图片，无法生成有依据的笔记。")
+            for ref in references:
+                page = ref["page"]
+                if page not in readable:
+                    visual_units.append({"unit_id": ref["visual_id"], "page": page, "kind": "visual_reference",
+                                         "text": f"[PDF 第 {page} 页原图仅供定位，未经解读，不能据此推断图意。]"})
+                    readable.add(page)
     material["units"] = sorted([*material["units"], *visual_units], key=lambda unit: unit["page"])
-    excluded = set(nonfigure_proofs) | degraded_visuals
+    excluded = set(nonfigure_proofs) | degraded_visuals | {
+        v["visual_id"] for v in base.get("visuals", []) if v["type"] in ("formula_check", "text_check")}
     if excluded:
         material["visuals"] = [v for v in material["visuals"] if v["visual_id"] not in excluded]
     scope = material.get("source_scope") or {"page_start":1,"page_end":material["page_count"]}

@@ -54,8 +54,8 @@ def test_multimodal_chat_request_and_actual_usage():
         request_data = json.loads(request.content)
         assert request_data["model"] == MODEL
         assert request_data["temperature"] == 0 and request_data["stream"] is False
-        assert request_data["max_tokens"] == 4000
-        assert request_data["response_format"] == {"type": "json_object"}
+        assert request_data["max_tokens"] == config.max_output_tokens
+        assert "response_format" not in request_data
         assert request_data["thinking"] == {"type": "disabled"}
         system, user = request_data["messages"]
         assert system["role"] == "system"
@@ -82,6 +82,118 @@ def test_multimodal_chat_request_and_actual_usage():
         assert client.profile_hash == replace(config, api_key="other-key").profile_hash
         assert client.profile_hash != replace(config, max_output_tokens=3999).profile_hash
         assert client.profile_hash != replace(config, base_url="https://second.example").profile_hash
+    finally:
+        client.close()
+
+
+def test_compact_visual_input_keeps_ids_and_boxes_and_output_requires_actual_evidence():
+    from noodlekb.errors import KnowledgeError
+    from noodlekb.generation_vision_material import checked_visual_page
+
+    regions = [{"visual_id": "v", "page": 2, "type": "image", "caption": "", "has_image": True,
+                "bbox_candidate": [20, 30, 800, 700]}]
+    replies = iter([{"description": "A points to B."}, {}])
+
+    def send(request):
+        msg = json.loads(request.content)["messages"][1]["content"][0]
+        assert json.loads(msg["text"])["visuals"] == [
+            {"visual_id": "v", "type": "image", "bbox_candidate": [20, 30, 800, 700]}]
+        item = {"visual_id": "v", "status": "interpreted", **next(replies)}
+        return httpx.Response(200, json=_reply(content=json.dumps({"page": 2, "items": [item]})))
+
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL), transport=httpx.MockTransport(send))
+    try:
+        def read():
+            return checked_visual_page(client.describe(2, regions, "A B", PNG, before_send=lambda: True), 2, regions)
+        assert read()["items"][0]["reason"] == ""
+        with pytest.raises(KnowledgeError):
+            read()
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("returned", [["v2", "v1"], ["v2"], ["v2", "v2"], ["v1", "v9"]])
+def test_page_labels_round_trip_by_identity_only(returned):
+    original = [{"visual_id": "p34-v364"}, {"visual_id": "p34-v367"}]
+
+    def send(request):
+        message = json.loads(request.content)["messages"][1]["content"][0]
+        assert json.loads(message["text"])["visuals"] == [{"visual_id": "v1"}, {"visual_id": "v2"}]
+        items = [{"visual_id": key, "status": "interpreted", "description": key} for key in returned]
+        return httpx.Response(200, json=_reply(content=json.dumps({"page": 34, "items": items})))
+
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL), transport=httpx.MockTransport(send))
+    try:
+        if returned == ["v2", "v1"]:
+            data = client.describe(34, original, "", PNG, before_send=lambda: True)
+            assert [(i["visual_id"], i["description"]) for i in data["items"]] == [
+                ("p34-v367", "v2"), ("p34-v364", "v1")]
+        else:
+            with pytest.raises(AnswerError, match="vision_invalid_response"):
+                client.describe(34, original, "", PNG, before_send=lambda: True)
+        assert original[0]["visual_id"] == "p34-v364"
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("page,status,description,reason,valid", [
+    ("2", "interpreted", "Panel A.", None, True),
+    ("2", "reference_only", None, "Repeated logo.", True),
+    ("3", "interpreted", "Panel A.", None, False),
+    (None, "interpreted", "Panel A.", None, False),
+    ("2", "interpreted", None, None, False),
+    ("2", "reference_only", None, None, False),
+])
+def test_wire_equivalence_never_guesses_location_or_observation(page, status, description, reason, valid):
+    from noodlekb.errors import KnowledgeError
+    from noodlekb.generation_vision_material import checked_visual_page
+    item = dict(visual_id="f1", status=status, description=description, reason=reason)
+    response = _reply(content=json.dumps({"page": page, "items": [item]}))
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL),
+                          transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response)))
+    try:
+        result = _describe(client)
+        visuals = [VISUALS[0] | {"page": 2}]
+        if valid:
+            checked = checked_visual_page(result, 2, visuals)
+            assert checked["items"][0] == item | {"reason": reason or "", "description": description or ""}
+        else:
+            with pytest.raises(KnowledgeError):
+                checked_visual_page(result, 2, visuals)
+    finally:
+        client.close()
+
+
+def test_deepseek_keeps_structured_output():
+    def send(request):
+        assert json.loads(request.content)["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json=_reply(usage=USAGE))
+
+    config = VisionConfig(KEY, "https://api.deepseek.com", "deepseek-flash", provider_id="deepseek")
+    client = VisionClient(config, transport=httpx.MockTransport(send))
+    try:
+        assert _describe(client) == DATA
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("cap,expected", [(6000, 6000), (4000, 4000), (900, 900)])
+def test_recovery_keeps_strict_json_and_budget(cap, expected):
+    replies = iter([_reply(content="{} " * 3), _reply(usage=USAGE)])
+
+    def send(request):
+        body = json.loads(request.content)
+        assert "response_format" not in body
+        assert body["max_tokens"] == expected
+        return httpx.Response(200, json=next(replies))
+
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL, max_output_tokens=cap),
+                          transport=httpx.MockTransport(send))
+    try:
+        args = (2, [dict(VISUALS[0], type="text_check")], "context", PNG)
+        with pytest.raises(AnswerError, match="vision_invalid_response"):
+            client.describe(*args, before_send=lambda: True, recovery=True)
+        assert client.describe(*args, before_send=lambda: True, recovery=True) == DATA
     finally:
         client.close()
 
@@ -115,7 +227,7 @@ def test_retry_rechecks_permit_and_budget_without_assuming_usage(retry_permitted
             assert error.value.failure.attempts == 1
             assert len(sends) == 1 and client.last_call is None
         assert len(permits) == 2
-        assert len(counts) == 4 and counts[:2] == counts[2:]
+        assert len(counts) == 6 and counts[:2] == counts[2:4] == counts[4:]
     finally:
         client.close()
 
@@ -195,6 +307,19 @@ def test_bad_response_never_fills_success_metadata(response_content):
         client.close()
 
 
+def test_json_escape_damage_is_not_interpreted_formula_evidence():
+    broken = DATA | {"items": [DATA["items"][0] | {"description": "\beta = \frac{a}{b}"}]}
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL), transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json=_reply(content=json.dumps(broken), usage=USAGE))))
+    try:
+        with pytest.raises(AnswerError) as error:
+            _describe(client)
+        assert error.value.response_issue == "content_json" and error.value.usage == USAGE
+        assert client.last_call is None
+    finally:
+        client.close()
+
+
 def test_missing_usage_and_bad_provider_body_do_not_disclose_credentials():
     results = iter([httpx.Response(200, json=_reply()), httpx.Response(401, text=KEY)])
     client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL),
@@ -208,6 +333,55 @@ def test_missing_usage_and_bad_provider_body_do_not_disclose_credentials():
         assert (failure.status, failure.category, failure.attempts) == (401, "authentication", 1)
         assert KEY not in str(error.value) and "private request" not in str(error.value)
         assert client.last_call is None
+    finally:
+        client.close()
+
+
+def test_field_response_preserves_out_of_order_ids_and_distinct_unreadable_regions():
+    from noodlekb.generation_vision_material import checked_visual_page
+    regions = [{"visual_id": key, "page": 2} for key in ("plot", "logo", "small")]
+    payload = {"page": 2, "items": [{"visual_id": "v2", "reference_only": "Repeated logo."},
+                                     {"visual_id": "v3", "failed": "Unreadable scale."},
+                                     {"visual_id": "v1", "description": "A increases."}]}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=_reply(content=json.dumps(payload))))
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL), transport=transport)
+    try:
+        result = client.describe(2, regions, "", PNG, before_send=lambda: True)
+        items = checked_visual_page(result, 2, regions)["items"]
+        assert {i["visual_id"]: i["status"] for i in items} == {
+            "plot": "interpreted", "logo": "reference_only", "small": "failed"}
+        assert items[1]["reason"] == "Unreadable scale." and items[1]["description"] == ""
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("fields", [{"description": "text", "failed": "no"},
+                                    {"description": "text", "other": "unbound"},
+                                    {"description": "text", "status": "guessed"},
+                                    {"description": "  "}, {"failed": ""}, {"reference_only": ""}])
+def test_ambiguous_or_empty_visual_fields_never_become_evidence(fields):
+    from noodlekb.errors import KnowledgeError
+    from noodlekb.generation_vision_material import checked_visual_page
+    payload = {"page": 2, "items": [{"visual_id": "f1", **fields}]}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=_reply(content=json.dumps(payload))))
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL), transport=transport)
+    try:
+        with pytest.raises(KnowledgeError):
+            checked_visual_page(_describe(client), 2, [dict(VISUALS[0], page=2)])
+    finally:
+        client.close()
+
+
+def test_resume_honors_exact_previous_vision_profile_without_mutating_new_requests():
+    from noodlekb.generation_visuals import vision_for_profile, visual_profile
+    frozen = "e553f135f977ff4e0179b7777a24fab896ef9e5ef1c1b0f08a5f5fcb60530d0b"
+    client = VisionClient(VisionConfig(KEY, BASE_URL, MODEL))
+    try:
+        old = vision_for_profile(client, frozen)
+        assert visual_profile(old) == frozen and old.config.legacy_items
+        assert visual_profile(client) != frozen and not client.config.legacy_items
+        client.config = replace(client.config, model="different")
+        assert visual_profile(vision_for_profile(client, frozen)) != frozen
     finally:
         client.close()
 

@@ -8,8 +8,9 @@ from .generation_contracts import canonical_hash
 from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
 from .generation_host_candidate import (H2_VERSION_V4, adopt_candidate_step,
                                         next_candidate_step)
-from .generation_host_probe import LEASE_SECONDS, _locked, _material, authorize
+from .generation_host_probe import LEASE_SECONDS, _locked, authorize
 from .generation_models import GenerationJob
+from .generation_topics import TOPIC_POLICY
 from .generation_page_image import RENDER_PROFILE
 from .generation_reading_export import CLEAN_READER_POLICY
 from .generation_vision_material import enrich_visual_material, visual_page_input_hash
@@ -64,6 +65,7 @@ def start(app, actor, evidence_job_id, request_key, protocol_version=H2_VERSION_
     digest = canonical_hash(inputs)
     inputs["comparison_policy"] = COMPARISON_POLICY
     inputs["scoped_output_contract"] = "scoped-output-v1"
+    inputs["topic_policy"] = TOPIC_POLICY
     inputs["delivery_policy"] = CLOSEOUT_DELIVERY_POLICY
     inputs["reader_policy"] = CLEAN_READER_POLICY
     if document_kind == "lecture" and material.get("visuals"):
@@ -84,6 +86,8 @@ def _bound_job(app,actor,session,job_id):
         material = material | {"comparison_policy": COMPARISON_POLICY}
     if row.input.get("scoped_output_contract") == "scoped-output-v1":
         material = material | {"scoped_output_contract": "scoped-output-v1"}
+    if row.input.get("topic_policy") == TOPIC_POLICY:
+        material = material | {"topic_policy": TOPIC_POLICY}
     if row.input.get("lecture_figure_policy") == LECTURE_FIGURE_POLICY:
         material = material | {"lecture_figure_policy": LECTURE_FIGURE_POLICY}
     return row,material

@@ -11,6 +11,7 @@ from .access import Actor
 from .errors import KnowledgeError
 from .workbench_session import require_model_permission
 from .generation_models import GenerationJob
+from .generation_diagnostics import outcome_projection
 from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
 from .indexing import normalize_prefix
@@ -72,19 +73,25 @@ def install_workbench_discovery(app, require_actor):
     router=APIRouter(prefix="/v1/workbench")
 
     @router.get("/generation-history")
-    def generation_history(actor: Annotated[Actor, Depends(require_actor)]):
+    def generation_history(actor: Annotated[Actor, Depends(require_actor)], project_id: str | None = None):
         from .generation_book_runner import BOOK_PARENT, book_progress
         if not actor.is_owner:
             raise KnowledgeError("OWNER_REQUIRED", "生成任务记录只对本人开放。", 403)
         service = app.state.service
         service._require_running()
         ids = ("file_id", "revision_id", "view_id")
+        filters = []
+        if project_id is not None:
+            from .project_scope import get_project
+            prefix = get_project(service, project_id)["prefix"]
+            filters = [SourceFile.withdrawn_at.is_(None),
+                       SourceFile.path_key.startswith(prefix.casefold() + "/", autoescape=True)]
         with Session(service.engine) as session:
             rows = session.execute(select(GenerationJob.job_id,GenerationJob.input,
                 GenerationJob.progress,GenerationJob.result,GenerationJob.state,GenerationJob.created_at,GenerationJob.updated_at,
                 SourceFile.relative_path.label("source_path")).select_from(GenerationJob)
                 .outerjoin(SourceFile,SourceFile.file_id==GenerationJob.input["file_id"].as_string())
-                .where(GenerationJob.input["parent_job_id"].as_string().is_(None),
+                .where(*filters, GenerationJob.input["parent_job_id"].as_string().is_(None),
                        GenerationJob.input["kind"].as_string().is_(None) |
                        GenerationJob.input["kind"].as_string().in_(("lecture-v1", BOOK_PARENT)))
                 .order_by(GenerationJob.updated_at.desc(),GenerationJob.job_id).limit(12)).mappings()
@@ -102,6 +109,8 @@ def install_workbench_discovery(app, require_actor):
                 if inputs.get("kind") == BOOK_PARENT:
                     progress = book_progress(row)
                     data[-1]["book"] = {k: progress[k] for k in ("total", "saved")}
+                elif row["state"] == "COMPLETED" and outcome_projection(row)["body"] == "partial":
+                    data[-1]["generation_state"] = "incomplete"
             return JSONResponse(data,headers=HEADERS)
 
     @router.post("/search")

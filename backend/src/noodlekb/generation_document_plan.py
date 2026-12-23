@@ -15,6 +15,9 @@ _PAPER = (
     re.compile(r"^(?:[1-9]\d*\.?\s+)?(?:references|bibliography|参考文献)\s*[:：]?$", re.I),
 )
 _LECTURE = re.compile(r"\b(?:lecture|slides|course notes|lectures)\b|课件|讲义|第\s*\d+\s*讲", re.I)
+_AGENDA = re.compile(r"^(?:outline|recap|learning objectives|课程大纲|本讲提纲|上节回顾)(?:\s*[:：].*)?$", re.I)
+_EXERCISE = re.compile(r"\b(?:problem sets?|exercises?|homework|assignments?|quiz|exam(?:ination)?|solutions)\b"
+                       r"|习题|作业|试题|答案|试卷", re.I)
 
 
 def _structure(material):
@@ -25,6 +28,32 @@ def _structure(material):
         if type(page) is int and 1 <= page <= pages and isinstance(title, str) and title.strip():
             headings.append((page, " ".join(title.split()), h.get("level")))
     return sorted(headings, key=lambda h: h[0])
+
+
+def _slide_structure(material, headings):
+    """Require an early teaching cue and repeated slide layout across physical pages."""
+    pages = material["page_count"]
+    if pages < 6 or not any(page <= 5 and _AGENDA.fullmatch(title) for page, title, _ in headings):
+        return False
+    if (_EXERCISE.search(material["title"])
+            or any(page <= 3 and _EXERCISE.search(title) for page, title, _ in headings)
+            or any(_CHAPTER.match(title) or _TOC_ENTRY.search(title) for _, title, _ in headings)):
+        return False
+    starts, numbered = {}, set()
+    for unit in material.get("units", ()):
+        page, kind = unit["page"], unit.get("kind")
+        if kind == "page_number":
+            if unit["text"].strip() == str(page):
+                numbered.add(page)
+        elif kind not in ("header", "footer", "page_footnote"):
+            starts.setdefault(page, unit)
+    cover = starts.get(1)
+    if cover and _EXERCISE.search(cover["text"]):
+        return False
+    # Deduplicate by physical page. Repeated headers and printed TOC page
+    # numbers cannot establish a sequence of separately titled slides.
+    titled = {p for p, u in starts.items() if u.get("kind") == "heading"}
+    return len(titled) * 5 >= pages * 4 and len(numbered) * 3 >= pages * 2
 
 
 def _chapters(headings, toc, page_count):
@@ -84,6 +113,10 @@ def document_output_preview(material, requested_kind="auto", *, bookmark_heading
     if _LECTURE.search(material["title"]) or any(_LECTURE.match(title) for title in titles):
         looks.append("lecture")
         signals.append("explicit_lecture_label")
+    elif (requested_kind == "auto" and not toc and chapter_error and not candidates
+          and (not any(literature) or all(literature)) and _slide_structure(material, headings)):
+        looks.append("lecture")
+        signals.append("teaching_agenda_and_numbered_slides")
     kind = requested_kind if requested_kind != "auto" else (looks[0] if len(looks) == 1 else None)
     outputs, pending = [], []
     reason = None if kind else ("conflicting_type_signals" if looks else "insufficient_type_signals")

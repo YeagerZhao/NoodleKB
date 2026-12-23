@@ -165,13 +165,25 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
         assert c.get(path+"/candidate",headers=OWNER).status_code == 404
         assert c.post(path+"/confirm",headers=OWNER,json={}).status_code == 404
         assert final["delivery_state"] == receipt["delivery_state"] == "text_ready"
+        def owner_entry():
+            response = c.get("/v1/workbench/host-activity", headers=OWNER)
+            assert response.status_code == 200
+            entries = {item["id"]: item for item in response.json()["items"]}
+            assert any(item["kind"] == "vision" for item in entries.values())
+            assert entries[job]["source"]["file_id"] == source["file_id"]
+            return entries[job]
+        assert owner_entry()["state"] == "candidate_ready"
         target="notes/mcp/host-h2/delivery.md"
         args={"job_id":job,"relative_path":target}
         if not publish_granted:
             assert candidate(c,h,"Prepare",args)["isError"]
         else:
             assert candidate(c,h,"Prepare",args|{"relative_path":"notes/unscoped.md"})["isError"]
-            assert contents(candidate(c,h,"Prepare",args))["save_state"] == "blocked"
+            awaiting = contents(candidate(c,h,"Prepare",args))
+            assert awaiting["save_state"] == "blocked" and awaiting["review_required"]
+            assert awaiting["figure_count"] == 1 and "delivery_sha256" not in awaiting
+            entry = owner_entry()
+            assert (entry["state"], entry["target"], entry["figures"]) == ("review", target, 1)
             assert not (root/target).exists()
             review=c.get(path+"/figures",headers=OWNER).json()
             assert len(review["figures"]) == 1
@@ -185,6 +197,8 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
             assert approved.status_code==200,approved.text
             ready=approved.json()
             assert ready["save_state"]=="ready"
+            assert "review_required" not in ready
+            assert owner_entry()["state"] == "ready"
             request=args|{"delivery_sha256":ready["delivery_sha256"]}
             assert candidate(c,h,"Publish",request|{"delivery_sha256":"0"*64})["isError"]
             assert candidate(c,h,"Publish",request|{"relative_path":"notes/mcp/host-h2/other.md"})["isError"]
@@ -195,6 +209,9 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
             saved=contents(candidate(c,h,"Publish",request))
             assert contents(candidate(c,h,"Publish",request))==saved
             assert saved["save_state"]=="saved"
+            entry = owner_entry()
+            assert entry["state"] == "saved"
+            assert entry["saved_ref"] == {key: saved[key] for key in ("note_id", "revision_id")}
             assert contents(candidate(c,h,"Prepare",args))["save_state"]=="saved"
             from noodlekb.note_models import NoteOperation
             from test_note_generation import count

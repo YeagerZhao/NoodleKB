@@ -90,7 +90,7 @@ def _move_matches(path, identity, revision):
     return len(data) == revision.byte_size and hashlib.sha256(data).hexdigest() == revision.content_sha256
 
 
-def reconcile_paths(service, candidates, complete):
+def reconcile_paths(service, candidates, complete, *, prefix=None):
     """Compare inventory before registering paths that may be move destinations."""
     observed = {path_key(path.as_posix()): path for path in candidates}
     moved, withdrawn = [], []
@@ -98,10 +98,16 @@ def reconcile_paths(service, candidates, complete):
         # The durable operation is authoritative until its owner recovers it.
         # Neither path can be claimed or withdrawn by ordinary reconciliation.
         reserved = pending_move_paths(session)
+        active = select(SourceFile).where(SourceFile.withdrawn_at.is_(None))
+        if prefix:
+            # A partial scan is authoritative only inside its own project.
+            boundary = path_key(prefix) + "/"
+            if any(not key.startswith(boundary) for key in observed):
+                raise KnowledgeError("PROJECT_SCOPE", "同步清单超出项目范围。", 409)
+            reserved = {key for key in reserved if key.startswith(boundary)}
+            active = active.where(SourceFile.path_key.startswith(boundary, autoescape=True))
         held = [observed.pop(key) for key in sorted(reserved & observed.keys())]
-        by_path = {file.path_key: file for file in session.scalars(
-            select(SourceFile).where(SourceFile.withdrawn_at.is_(None))
-        ) if file.path_key not in reserved}
+        by_path = {file.path_key: file for file in session.scalars(active) if file.path_key not in reserved}
         new = observed.keys() - by_path.keys()
         available = set(new)
         try:

@@ -18,6 +18,28 @@ def record(row):
     return result | {"created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 
+def _check_batch(session, key, inputs):
+    from .models import SourceFile
+    from .project_scope import projects, within
+    from .workbench_chat_store import turns, threads
+
+    parts = key.split(":")
+    project_id = None
+    if len(parts) == 3:
+        batch = session.execute(select(threads.c.project_id, turns.c.result["batch_sources"])
+                                .join(turns).where(turns.c.turn_id == parts[1])).first()
+        if batch and any(all(ref.get(k) == inputs[k] for k in ("file_id", "revision_id", "view_id"))
+                         for ref in (batch[1] or [])):
+            project_id = batch.project_id
+    elif len(parts) == 5 and parts[1] == "manual":
+        project_id = parts[2]
+    prefix = session.scalar(select(projects.c.prefix).where(projects.c.id == project_id))
+    file = session.get(SourceFile, inputs["file_id"], with_for_update=True)
+    if (not prefix or parts[-1] != inputs["file_id"] or not file or file.withdrawn_at
+            or file.observed_revision_id != inputs["revision_id"] or not within(file.relative_path, prefix)):
+        raise KnowledgeError("PROJECT_SCOPE", "批量生成的清单、项目或来源版本已变化，请重新选择。", 409)
+
+
 class GenerationJobs:
     def __init__(self, service):
         self.service = service
@@ -45,6 +67,15 @@ class GenerationJobs:
                 if row.request_digest != digest:
                     raise KnowledgeError("IDEMPOTENCY_CONFLICT", "同一幂等键不能用于其他生成输入。", 409)
                 return record(row)
+            if key.startswith("batch:"):
+                from .note_models import Note
+                _check_batch(session, key, inputs)
+                if (session.scalar(select(Note.note_id).where(Note.source_file_id == inputs["file_id"]).limit(1))
+                    or session.scalar(select(GenerationJob.job_id).where(
+                        GenerationJob.input["file_id"].astext == inputs["file_id"],
+                        GenerationJob.idempotency_key.startswith("batch:"),
+                        GenerationJob.state.in_(("QUEUED", "RUNNING"))).limit(1))):
+                    raise KnowledgeError("BATCH_NOTE_EXISTS", "该资料已有笔记或正在生成，请刷新后查看。", 409)
             job_id = str(uuid4())
             row = GenerationJob(job_id=job_id, idempotency_key=key, request_digest=digest,
                 state="QUEUED", input=inputs, progress={"material_hash": inputs["material_hash"],

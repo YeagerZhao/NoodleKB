@@ -95,6 +95,8 @@ def submit_book(generator, file_id, output_dir, key, preview_hash, outputs, excl
     inputs.update(kind=BOOK_PARENT, document_kind="book", model_profile_hash=model.profile_hash,
                   relative_path=sample, output_dir=folder, book_plan=plan)
     if generator._uses_unified_writing(model):
+        from .generation_topics import TOPIC_POLICY
+        inputs["topic_policy"] = TOPIC_POLICY
         if getattr(model.client, "supports_physical_send_budget", False):
             inputs["recovery_policy"] = RECOVERY_POLICY
             inputs["grouped_figure_displays"] = True
@@ -134,6 +136,8 @@ def _ensure_chapter(generator, parent_id, inputs, chapter, material, *, restart_
                  model_profile_hash=inputs["model_profile_hash"])
     if inputs.get("writing_dispatch") == UNIFIED_WRITING:
         child.update({k: inputs[k] for k in ("writing_policy", "writing_dispatch", "atomic_concurrency")})
+        if inputs.get("topic_policy"):
+            child["topic_policy"] = inputs["topic_policy"]
     if inputs.get("recovery_policy") == RECOVERY_POLICY:
         child["recovery_policy"] = RECOVERY_POLICY
         if inputs.get("grouped_figure_displays"):

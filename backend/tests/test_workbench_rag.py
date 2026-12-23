@@ -6,6 +6,82 @@ from test_workbench_chat import BASE, FakeModel, body, client_for, public
 from test_workbench_session import SAME, login_with_models
 
 
+def test_numeric_reasoning_only_on_supported_enhanced_comparisons():
+    import json
+    import httpx
+    from noodlekb.answers import AnswerClient, AnswerConfig
+    from noodlekb.workbench_chat_graph import AnswerClientModel
+
+    calls = []
+    def capture(request):
+        body = json.loads(request.content)
+        calls.append((body.get("thinking", {}).get("type"), body["max_tokens"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    def answer(question, evidence, mode, provider="deepseek", reasoning_limit=4096):
+        config = AnswerConfig("test", "https://example.invalid", provider_id=provider,
+                              model="deepseek-flash", review_max_output_tokens=reasoning_limit)
+        client = AnswerClient(config, transport=httpx.MockTransport(capture))
+        try:
+            AnswerClientModel(client).invoke("answer", dict(question=question, evidence=[{"quote": evidence}],
+                                                          retrieval_mode=mode), guard=lambda: None)
+        finally:
+            client.close()
+
+    answer("哪一款更贵？", "甲 12 元，乙 8 元", "enhanced")
+    answer("哪一款更贵？", "甲 12 元，乙 8 元", "fast")
+    answer("教材标题是什么？", "第 2 章", "enhanced")
+    answer("比较这两种材料", "纯棉和羊毛", "enhanced")
+    answer("计算总价", "甲 12 元，乙 8 元", "enhanced", provider="openai-compatible")
+    answer("计算总价", "甲 12 元，乙 8 元", "enhanced", reasoning_limit=None)
+    assert calls == [("enabled", 4096), ("disabled", 1200), ("disabled", 1200),
+                     ("disabled", 1200), (None, 1200), ("enabled", 1200)]
+
+
+def test_enhanced_answers_read_the_rest_of_one_hit_page_and_follow_up_in_scope(database, roots, monkeypatch):
+    from test_model_loop_pg import DecisionModel
+
+    model = DecisionModel(lambda data: {"action": "finish" if data["observations"] else "search_knowledge"})
+    searches = []
+
+    def search(service, actor, scope, query, preset, guard):
+        guard()
+        searches.append(query)
+        hits = []
+        if len(searches) == 1:
+            ref = dict(zip(("file_id", "revision_id", "view_id"), scope[0]))
+            hits = [dict(**ref, evidence_id="E1", quote="first evidence on page 2", locator={"page": 2})]
+        return dict(evidence=hits, budget_limited=False,
+                    retrieval=dict(mode=preset, status="matched" if hits else "no_results", complete=True))
+
+    monkeypatch.setattr("noodlekb.workbench_chat_graph.search_preset_in_scope", search)
+    with client_for(database, roots, model) as client:
+        service = client.app.state.service
+        login_with_models(client)
+        docs = []
+        for filename in ("book.pdf", "extra.pdf"):
+            (roots[0] / filename).write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+            docs.append(complete(service, FakeParser(), service.sync_pdf(filename, allow_cloud=True)["job_id"]))
+
+        def submit(key, q, thread=None, selected=docs[:1]):
+            data = body(key, selected, q, thread) | dict(allow_query_cloud=True, allow_rerank_cloud=True,
+                                                        allow_generation_cloud=True, preset="enhanced")
+            response = client.post(f"{BASE}/turns", headers=SAME, json=data)
+            assert response.status_code == 202
+            return public(client, response.json())
+
+        first = submit("first", "What is the evidence?")
+        assert first["status"] == "answered"
+        sent = model.reader.calls[-1][1]["evidence"]
+        assert [r["quote"] for r in sent] == ["Chapter 2", "first evidence on page 2"]
+        follow = submit("follow", "What about its title?", first["thread_id"])
+        assert follow["status"] == "answered"
+        assert {e["locator"]["page"] for e in follow["result"]["evidence"]} == {2}
+        assert searches == ["What is the evidence?", "What about its title?"]
+        assert submit("change", "What about its title?", first["thread_id"], docs)["status"] == "insufficient"
+        assert submit("new", "What about its title?")["status"] == "insufficient"
+
+
 def test_workbench_reuses_fast_with_query_only_consent(database, roots):
     model = FakeModel()
     with client_for(database, roots, model) as client:
@@ -140,3 +216,96 @@ def test_enhanced_uses_selected_units_only_and_checks_turn_before_egress(databas
         changed = public(client, submit(client_turn_id="stale").json())["result"]
         assert changed["reason"] == "WORKBENCH_SCOPE_CHANGED"
         assert len(provider.calls) == len(service.rerank_client.calls) == 1
+
+
+def test_auto_delegation_is_scoped_to_one_submission_and_rechecked(database, roots, monkeypatch):
+    from test_model_loop_pg import DecisionModel
+    from test_workbench_chat import library
+
+    def choose(data):
+        if data["observations"]:
+            return {"action": "finish"}
+        return {"action": "search_knowledge", "mode": "enhanced"}
+
+    model = DecisionModel(choose)
+    calls = []
+    def capture(service, actor, scope, query, preset, guard):
+        guard()
+        calls.append((query, preset))
+        return dict(evidence=[], budget_limited=False, retrieval=dict(mode=preset, status="no_results"))
+
+    monkeypatch.setattr("noodlekb.workbench_chat_graph.search_preset_in_scope", capture)
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        service = client.app.state.service
+        doc, _ = library(client, roots)
+        service.allow_query_cloud = service.allow_generation_cloud = True
+        service.allow_translation_cloud = service.allow_rerank_cloud = True
+        service.planning_client = service.rerank_client = service.answer_client = object()
+        data = body("choice", [doc], "对比两种做法") | dict(
+            preset="auto", allow_query_cloud=True, allow_generation_cloud=True, allow_rerank_cloud=True)
+        def submit(**changes):
+            return client.post(f"{BASE}/turns", headers=SAME, json=data | changes)
+
+        assert submit(allow_query_cloud=False).status_code == 403
+        assert public(client, submit().json())["result"]["retrieval"]["mode"] == "enhanced"
+        assert public(client, submit().json())["status"] == "insufficient"
+        for change in (dict(preset="fast"), dict(preset="enhanced"), dict(allow_rerank_cloud=False)):
+            assert submit(**change).status_code == 409
+        for key in ("no_grant", "provider_disabled"):
+            service.allow_rerank_cloud = key == "no_grant"
+            handle = submit(client_turn_id=key, allow_rerank_cloud=key != "no_grant").json()
+            assert public(client, handle)["result"]["reason"] == "CHAT_MODEL_CONTRACT"
+        assert calls == [(data["text"], "enhanced")]
+
+
+def test_exact_history_before_window_and_original_markdown_after_a_long_detour(database, roots, monkeypatch):
+    from noodlekb.access import OWNER
+    from noodlekb.workbench_chat_store import ChatStore
+    from test_model_loop_pg import DecisionModel
+    from test_workbench_chat import KEYS, library
+
+    def choose(data):
+        if data["observations"]:
+            return {"action": "finish"}
+        return dict(action="search_knowledge", mode="enhanced", anchor=1)
+
+    model = DecisionModel(choose)
+    def search(service, actor, scope, query, preset, guard):
+        guard()
+        assert query == "先前那个例子的具体数值呢？"
+        return dict(evidence=[], budget_limited=False,
+                    retrieval=dict(mode=preset, status="no_results", complete=True))
+    monkeypatch.setattr("noodlekb.workbench_chat_graph.search_preset_in_scope", search)
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        service = client.app.state.service
+        a, b = library(client, roots)
+        service.allow_generation_cloud = service.allow_translation_cloud = service.allow_rerank_cloud = True
+        service.planning_client = service.rerank_client = service.answer_client = object()
+        store = ChatStore(database)
+        thread = None
+        for i in range(11):
+            doc = a if not i else b
+            source = {k: doc[k] for k in KEYS}
+            turn, token = store.submit(OWNER, thread, f"past{i}", "初始问题" if not i else "无关资料",
+                                       (tuple(source.values()),))
+            thread = turn["thread_id"]
+            result = dict(paragraphs=[dict(text="有误的旧结论")],
+                          evidence=[dict(source, locator=dict(line_start=3, line_end=3), quote="旧引文")])
+            assert store.advance(OWNER, turn["turn_id"], token, "answered", result=result)
+        data = body("recall", [a], "先前那个例子的具体数值呢？", thread) | dict(
+            preset="auto", allow_query_cloud=True, allow_generation_cloud=True, allow_rerank_cloud=True)
+        handle = client.post(f"{BASE}/turns", headers=SAME, json=data).json()
+        result = public(client, handle)["result"]
+        assert result["status"] == "answered", result
+        assert result["trace"]["context"]["scanned"] == 1
+        assert "无关资料" not in str(model.steps) and "旧引文" not in str(model.steps)
+        assert result["evidence"][0]["quote"].strip() == "Orchid alpha 41.0."
+        assert result["evidence"][0]["locator"] == {"line_start": 3, "line_end": 3}
+        before = len(model.steps)
+        (roots[0] / "a.md").write_text("# 更新", encoding="utf8")
+        service.sync_markdown("a.md")
+        stale = client.post(f"{BASE}/turns", headers=SAME, json=data | {"client_turn_id": "stale"}).json()
+        assert public(client, stale)["result"]["reason"] == "WORKBENCH_SCOPE_CHANGED"
+        assert len(model.steps) == before

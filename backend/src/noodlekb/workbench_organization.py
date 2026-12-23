@@ -178,7 +178,7 @@ def _assigned(service, plan_id, body):
         item = next((x for x in plan["items"] if x["file_id"] == str(body.file_id)), None)
         if not item or item["status"] == "keep" or _key(plan, item) in receipts:
             _fail("ASSIGN", "请重新预览可归位的原件。")
-        dynamic = bool(plan.get("autonomous"))
+        dynamic = bool(plan.get("autonomous") or plan.get("project_prefix"))
         proposed = item.get("to_path") == body.destination + "/" + item["from_path"].split("/")[-1]
         if dynamic and not proposed and body.destination not in plan.get("destinations", []):
             _fail("ASSIGN", "请从本次目录清单或该项建议中选择。")
@@ -190,6 +190,8 @@ def _assigned(service, plan_id, body):
         candidate.update(rule_id=None, reason=reason, code="assigned")
         _impact(service, candidate, item.get("share_client_id"))
         child = dict(items=[candidate], manual=True, prefix=plan["prefix"], rule_digest=plan["rule_digest"])
+        if plan.get("project_prefix"):
+            child["project_prefix"] = plan["project_prefix"]
         if plan.get("skill_version"):
             child["skill_version"] = plan["skill_version"]
         if not item.get("share_client_id"):
@@ -238,6 +240,10 @@ def _execute(service, plan, file_ids, confirm_share=False, *, guard=None):
     for item in items:
         if guard:
             guard()
+        from .project_scope import project_for_prefix
+        if (project_for_prefix(service, item["from_path"]) != plan.get("project_prefix")
+                or project_for_prefix(service, item["to_path"]) != plan.get("project_prefix")):
+            _fail("SCOPE", "来源或目标的项目范围已变，请在项目内重新预览。")
         moves.execute_move(service, OWNER, {**item, "rule_digest": plan["rule_digest"]},
                            idempotency_key=_key(plan, item), confirm_share=confirm_share)
     return _public(service, plan)
@@ -256,7 +262,7 @@ def _answer(action, message, plan=None):
 
 
 def run_command(service, actor, body: Command, *, allow_cloud: bool, guard, model=None,
-                selected=None, positions=None, implicit_cloud=True):
+                selected=None, positions=None, implicit_cloud=True, expected_count=None, resolved_action=None):
     """Run an owner command from chat or the dedicated endpoint, using the same plan and locks."""
     require_organizer(actor)
     guard()
@@ -275,7 +281,11 @@ def run_command(service, actor, body: Command, *, allow_cloud: bool, guard, mode
     if (re.search(r"[/\\]|[a-z]:|\wsources|sources\w|00_inbox[-_\w]", text, re.I | re.ASCII)
             or sum(map(bool, (inbox, sources, current_folder))) > 1):
         return _answer("clarify", "请在文件树中打开一个目标文件夹，再说“预览整理当前目录”。")
-    action = intent(text, has_plan=bool(body.plan_id))
+    # Only the server-side chat parser can pass this keyword. HTTP Command forbids extra fields.
+    action = resolved_action if resolved_action is not None else intent(text, has_plan=bool(body.plan_id))
+    if action not in {"organize", "preview", "intelligent", "assign", "execute", "continue",
+                      "reject", "clarify", "unhandled"}:
+        _fail("SCOPE", "无法确认本次整理操作。")
     plan_id = str(body.plan_id)
     if selected is not None:
         if action not in ("preview", "intelligent", "organize") or not 1 <= len(selected) <= 200:
@@ -338,6 +348,10 @@ def run_command(service, actor, body: Command, *, allow_cloud: bool, guard, mode
             return _answer("clarify", "请先在资料库选择收件箱或原件目录。")
         prefix = body.prefix or "00_inbox"
         if inbox:
+            if body.prefix and body.prefix.startswith("sources/"):
+                from .project_scope import project_for_prefix
+                if project_for_prefix(service, body.prefix):
+                    return _answer("clarify", "当前已限定项目，不能改用全库收件箱。")
             prefix = "00_inbox"
         elif sources:
             if prefix.startswith("sources/"):
@@ -357,6 +371,9 @@ def run_command(service, actor, body: Command, *, allow_cloud: bool, guard, mode
         visible = _public(service, current) if _interrupted(current) else current
         # Ordinals refer to the immutable original order, never to a filtered list of ready items.
         items = visible["items"]
+        if expected_count is not None and len(items) != expected_count:
+            return _answer("preview", f"指令指定 {expected_count} 份，计划中实际有 {len(items)} 份，未移动。请核对范围。",
+                           _public(service, current))
         if positions is not None:
             if (any(type(n) is not int or not 1 <= n <= len(items) for n in positions)
                     or len(set(positions)) != len(positions)):

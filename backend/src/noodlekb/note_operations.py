@@ -169,7 +169,10 @@ class NoteOperations:
                       "revision_id": revision.revision_id, "version": revision.version,
                       "relative_path": note.relative_path, "state": "COMPLETED"}
             row.state, row.result, row.error_code, row.updated_at = "COMPLETED", result, None, now()
-            return result
+        # Topics are optional, and must never roll back a published revision.
+        from .concept_store import published
+        published(self.service, payload, result, operation["base_revision_id"], markdown)
+        return result
 
     def _cancel_locked(self, operation_id):
         operation = self.load(operation_id)

@@ -31,6 +31,27 @@ def test_published_and_visual_stop_distinguished():
     assert failed["reasons"] == [{"kind": "visual_failed", "pages": [2]}]
 
 
+def test_saved_excerpts_do_not_count_as_completed_writing_or_break_the_receipt():
+    from noodlekb.generation_api import public_job
+    from noodlekb.generation_figure_delivery import POLICY
+
+    progress = {"atomic_parallel": {"completed": 7, "total": 7, "workers": 3},
+                "atomic_outline": {"atomics": [{"atomic_key": "a", "title": "搜索策略"}]},
+                "atomic_write_receipts": {"a": [{"error_code": "GENERATION_INVALID_OUTPUT"},
+                                                  {"fallback_block_keys": ["mechanism", "comparison"]}]}}
+    job = {"job_id": "job", "state": "COMPLETED", "error_code": None,
+           "input": {"file_id": "file", "revision_id": "rev", "view_id": "view", "illustration_policy": POLICY},
+           "progress": progress, "result": {"note_id": "note", "revision_id": "published"}}
+    for raw in (job, job | {"diagnostics": outcome_projection(job)}):
+        visible = public_job(raw)
+        assert visible["result"] == job["result"]
+        assert (visible["generation_state"], visible["save_state"]) == ("incomplete", "saved")
+        assert visible["diagnostics"]["body"] == "partial"
+        assert visible["diagnostics"]["written"] == visible["atomic_progress"]["completed"] == 6
+        assert "搜索策略" in visible["diagnostics"]["feedback"][0]
+    assert progress["atomic_parallel"]["completed"] == 7
+
+
 def test_waiting_for_figure_review_has_no_inferred_body_error():
     job = {"state": "FAILED", "error_code": "FIGURE_REVIEW_REQUIRED", "result": {"save_state": "blocked"},
            "progress": {"managed_preparation": {"prepared": {}}, "atomic_parallel": {"completed": 8, "total": 8},
@@ -38,6 +59,81 @@ def test_waiting_for_figure_review_has_no_inferred_body_error():
     got = outcome_projection(job)
     assert got["body"] == "complete"
     assert got["reasons"] == [{"kind": "figure_review_pending"}]
+
+
+def test_saved_note_still_flags_review_locations_even_after_patch_acceptance():
+    issue = {"atom_key": "a", "rule_id": "needs_source", "severity": "warning",
+             "evidence": "私密原文", "suggestion": "内部审阅原话"}
+    report = {"issues": [issue | {"location": "formula", "severity": "blocker"},
+                         issue | {"location": "formula"}, issue | {"location": "plot"},
+                         issue | {"location": "table"}, issue | {"location": "aside", "rule_id": "style"}]}
+    accepted = {"atom_key": "a", "status": "adopted", "original_sha256": "a" * 64}
+    progress = {
+        "plan": {"sections": [{"title": "注意力的计算", "tasks": [{"atom_key": "a"}]}]},
+        "atomic_parallel": {"completed": 1, "total": 1},
+        "advisory_review": {"status": "received", "report": report},
+        "v4_repair": {"status": "complete", "ledger": [
+            accepted | {"block_key": "formula", "result_sha256": "b" * 64},
+            accepted | {"block_key": "plot", "result_sha256": "a" * 64},
+            {"atom_key": "a", "block_key": "table", "status": "rejected"}]},
+    }
+    got = outcome_projection({"state": "COMPLETED", "progress": progress})
+    assert (got["save"], got["body"], got["reasons"]) == ("saved", "complete", [])
+    feedback = "".join(got["feedback"])
+    assert "3 处" in feedback and "1 条严重意见" in feedback and "注意力的计算" in feedback
+    assert "1 处原样采纳" in feedback and "1 处已调整但未复核" in feedback and "1 处未修订" in feedback
+    assert "对照原文" in feedback and "私密原文" not in feedback and "内部审阅原话" not in feedback
+
+
+def test_old_review_without_block_hashes_cannot_claim_change_or_hide_source_check():
+    issue = {"atom_key": "atomic-03", "location": "body", "rule_id": "needs_source", "severity": "warning"}
+    progress = {
+        "advisory_review": {"status": "received", "report": {"issues": [issue]}},
+        "v4_repair": {"status": "complete", "ledger": [
+            {"atom_key": "atomic-03", "block_key": "body", "status": "adopted"}]},
+    }
+    feedback = "".join(outcome_projection({"progress": progress})["feedback"])
+    assert "对照原文" in feedback and "改动情况不明" in feedback
+    assert "原样采纳" not in feedback and "已调整" not in feedback
+
+
+def test_saved_note_surfaces_failed_review_without_exposing_the_rejected_report():
+    review = {"status": "failed", "error_code": "GENERATION_INVALID_REVIEW",
+              "raw_report": {"issues": [{"evidence": "private example"}]}}
+    got = outcome_projection({"state": "COMPLETED", "progress": {"advisory_review": review}})
+    assert got["save"] == "saved" and "private" not in repr(got)
+    assert any("未取得有效的正文审核结果" in line for line in got["feedback"])
+
+
+def test_group_failure_and_unchanged_fact_remain_visible_after_other_patches_succeed():
+    issue = {"atom_key": "a", "severity": "warning", "rule_id": "needs_source"}
+    report = {"issues": [issue | {"location": "claim", "rule_id": "factual_error"},
+                         issue | {"location": "table"}, issue | {"location": "example"}]}
+    progress = {
+        "atomic_parallel": {"completed": 1, "total": 1},
+        "advisory_review": {"status": "received", "report": report},
+        "v4_repair": {"status": "complete", "model_groups": [
+            {"state": "received"}, {"state": "failed", "code": "GENERATION_INVALID_OUTPUT"}],
+            "ledger": [
+                {"atom_key": "a", "block_key": "claim", "status": "rejected", "reason": "no_change"},
+                {"atom_key": "a", "block_key": "table", "status": "rejected", "reason": "missing"},
+                {"atom_key": "a", "block_key": "example", "status": "adopted",
+                 "original_sha256": "a" * 64, "result_sha256": "b" * 64}]},
+    }
+    got = outcome_projection({"state": "COMPLETED", "progress": progress})
+    assert (got["body"], got["save"], got["repair"]) == ("complete", "saved", "complete")
+    assert got["reasons"] == [{"kind": "repair_failed", "code": "GENERATION_INVALID_OUTPUT"}]
+    feedback = "".join(got["feedback"])
+    assert "返修未全部完成" in feedback and "事实疑点" in feedback
+    assert "1 处返修未产生改动" in feedback and "1 处未收到修订" in feedback and "1 处已调整但未复核" in feedback
+
+
+def test_paper_caption_and_image_counts_are_not_a_coverage_fraction():
+    limit = {"reason": "PAPER_FIGURE_COVERAGE_UNVERIFIED", "detected_count": 8, "placed_count": 5}
+    got = outcome_projection({"progress": {"managed_preparation": {"coverage_limits": [limit]}}})
+    feedback = "".join(got["feedback"])
+    assert "8 个编号图表候选" in feedback and "5 份配图" in feedback
+    assert "不一一对应" in feedback and "其余" not in feedback and "缺少" not in feedback
 
 
 def test_send_budget_survives_resume_and_bounds_both_retry_layers():

@@ -17,5 +17,5 @@ def require_current_generation(service, frozen_input, *, frozen_candidate=False)
         visual = getattr(service, "generation_visual_profile", None)
         if frozen_input.get("allow_visual_cloud") is not True or not callable(visual):
             raise KnowledgeError("GENERATION_VISUAL_CLOUD_NOT_ALLOWED", "此任务没有可用的视觉外发授权。", 403)
-        if visual() != frozen_input["visual_profile_hash"]:
+        if visual(frozen_input["visual_profile_hash"]) != frozen_input["visual_profile_hash"]:
             raise KnowledgeError("GENERATION_PROFILE_CHANGED", "视觉配置已变化，请建立新任务。", 409)

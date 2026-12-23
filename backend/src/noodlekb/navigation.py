@@ -1,6 +1,7 @@
-"""Lightweight, local navigation from published shared Markdown only."""
+"""Local navigation from published notes, with separate shared and project views."""
 from collections import defaultdict
 from hashlib import sha256
+import logging
 from pathlib import PurePosixPath
 import re
 from typing import Annotated
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, exists, select
 import yaml
 
+from . import note_topics
 from .access import Actor, OWNER
 from .errors import KnowledgeError
 from .generation_reading_export import FENCE
@@ -70,7 +72,7 @@ def _links(markdown):
                     yield target
 
 
-def _heads(session):
+def _heads(session, *, file_ids=None):
     """Only source-bound published heads with a verified, unbroken binding."""
     statement = select(Note, NoteRevision).join(
         NoteRevision, and_(Note.current_revision_id == NoteRevision.revision_id,
@@ -80,26 +82,76 @@ def _heads(session):
                            FileRevision.revision_id == NoteRevision.source_revision_id),
     ).join(ParsedView, and_(ParsedView.view_id == NoteRevision.source_view_id,
                            ParsedView.revision_id == FileRevision.revision_id)).where(
-        SourceFile.visibility == "SHARED", SourceFile.withdrawn_at.is_(None),
-        SourceFile.observation_error.is_(None), ParsedView.status == "PARSED",
+        (SourceFile.visibility == "SHARED" if file_ids is None else SourceFile.file_id.in_(file_ids)),
+        SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None), ParsedView.status == "PARSED",
         ~exists().where(NoteOperation.path_key == Note.path_key,
                         NoteOperation.state.in_(ACTIVE_OPERATION_STATES)).correlate(Note),
     ).order_by(Note.relative_path)
     return {"note:" + note.note_id: (note, revision) for note, revision in session.execute(statement)}
 
 
-def _project(service, session, sources, heads, rebuild):
+def _generated_bindings(session, heads):
+    # An edit replaces the manifest, but not the note's history. Never transfer
+    # the attribution to a different source revision or parsed view.
+    if not heads:
+        return {}
+    rows = session.execute(select(
+        NoteRevision.note_id, NoteRevision.source_revision_id, NoteRevision.source_view_id,
+        FileRevision.content_sha256,
+    ).join(FileRevision, FileRevision.revision_id == NoteRevision.source_revision_id).where(
+        NoteRevision.note_id.in_([note.note_id for note, _ in heads.values()]),
+        NoteRevision.body_origin == "INTERNAL_GENERATED",
+        NoteRevision.assembly_manifest.is_not(None),
+    ))
+    return {(note_id, revision_id, view_id): digest for note_id, revision_id, view_id, digest in rows}
+
+
+def _project(service, session, sources, heads, rebuild, *, private=False, project_id=None):
     # Cache only immutable note extractions. Re-resolve links against today's
     # shared targets when any head, path or membership changes.
-    previous = {key: data for key, data in session.execute(select(nodes.c.node_id, nodes.c.data))}
+    previous = {} if private else dict(session.execute(select(nodes.c.node_id, nodes.c.data)).all())
+    generated = _generated_bindings(session, heads) if private else {}
+    assigned = {}
+    planned = set()
+    incomplete = set()
+    if generated and project_id:
+        from .concept_store import incomplete_revisions, sets, supported_items
+        from .generation_models import GenerationJob
+        revision_ids = [rev.revision_id for _, rev in heads.values()]
+        incomplete = incomplete_revisions(session, revision_ids)
+        planned = set(session.scalars(select(NoteOperation.result["revision_id"].astext)
+            .join(GenerationJob, NoteOperation.payload["generation_job_id"].astext == GenerationJob.job_id)
+            .where(NoteOperation.note_id.in_([note.note_id for note, _ in heads.values()]),
+                   NoteOperation.state == "COMPLETED", GenerationJob.input["topic_policy"].astext.is_not(None))))
+        assigned = {row.revision_id: row for row in session.execute(select(sets).where(
+            sets.c.project_id == project_id,
+            sets.c.revision_id.in_(revision_ids))).mappings()}
     records = {"source:" + key: {"revision_id": file.observed_revision_id} for key, file in sources.items()}
     names = defaultdict(set)
     for key, (note, revision) in heads.items():
         data = previous.get(key, {})
         if rebuild or data.get("revision_id") != revision.revision_id:
             text = service._snapshot_bytes(revision).decode("utf-8")
-            data = {"revision_id": revision.revision_id, "topics": list(parse_topics(text)),
+            data = {"revision_id": revision.revision_id, "topics": [] if private else list(parse_topics(text)),
                     "links": sorted(set(_links(text)))}
+            digest = generated.get((note.note_id, revision.source_revision_id, revision.source_view_id))
+            if (digest and revision.revision_id not in incomplete
+                    and revision.source_revision_id == sources[note.source_file_id].observed_revision_id):
+                try:
+                    row = assigned.get(revision.revision_id)
+                    data["can_extract_topics"] = row is None or row.method == "edited"
+                    # Only legacy notes without a record use the old local hints.
+                    # An explicit empty extraction must remain empty.
+                    if row:
+                        data["concepts"] = {item["id"]: item["name"] for item in supported_items(row["items"])}
+                        data["concept_time"] = row["created_at"]
+                    elif revision.revision_id not in planned:
+                        data["concepts"] = dict(note_topics.extract_topics(
+                            revision.title, text, revision.assembly_manifest))
+                    data["source_digest"] = digest
+                except Exception as error:
+                    # Optional enrichment must not break navigation or reveal private text.
+                    logging.getLogger(__name__).warning("Note topics unavailable (%s)", type(error).__name__)
         records[key] = data | {"path": note.relative_path}
         path = PurePosixPath(note.relative_path)
         for alias in (revision.title, path.name, path.stem, str(path), str(path.with_suffix(""))):
@@ -126,6 +178,8 @@ def _project(service, session, sources, heads, rebuild):
         for target, count in resolved.items():
             relations.append(dict(origin=key, target=target, relation="link", data={"count": count}))
 
+    if private:
+        return records, relations
     session.execute(nodes.delete())  # Cascades to edges in the same transaction.
     if records:
         session.execute(nodes.insert(), [dict(node_id=key, kind=key.split(":")[0], data=data)
@@ -151,7 +205,31 @@ def _evidence(file, revision_id, view_id):
             "relative_path": file.relative_path, "kind": file.kind}
 
 
-def _visible(service, session, actor, sources, heads):
+def _add_project_topics(records, heads, visible, output):
+    # Count distinct visible source content, retaining all chapter notes as members.
+    members = defaultdict(list)
+    labels = {}
+    # Use the earliest still-visible spelling. File renames cannot pick a new label.
+    for key in sorted(heads, key=lambda k: (str(records[k].get("concept_time", "")), k)):
+        note, revision = heads[key]
+        source = visible.get("source:" + note.source_file_id, {}).get("evidence")
+        if (key not in visible or not source or source["revision_id"] != revision.source_revision_id
+                or source["view_id"] != revision.source_view_id):
+            continue
+        if records[key].get("can_extract_topics"):
+            visible[key]["can_extract_topics"] = True
+        for slug, title in records[key].get("concepts", {}).items():
+            labels.setdefault(slug, title)
+            members[slug].append((key, records[key]["source_digest"]))
+    for slug, rows in sorted(members.items()):
+        if len({digest for _, digest in rows}) < 2:
+            continue
+        target = "concept:" + slug
+        visible[target] = dict(kind="topic", title=labels[slug])
+        output.extend(dict(origin=key, target=target, relation="topic") for key, _ in rows)
+
+
+def _visible(service, session, actor, sources, heads, *, projection=None):
     # Source nodes require access to today's view. A note can still be read
     # with its own historical grant after the source changes.
     grants = set()
@@ -161,6 +239,8 @@ def _visible(service, session, actor, sources, heads):
     visible = {}
     for file in sources.values():
         view = _current_view(service, session, file)
+        if projection and not view:
+            visible["source:" + file.file_id] = dict(kind="source", title=file.relative_path, pending=True)
         if view and (actor.is_owner or (file.file_id, file.observed_revision_id, view) in grants):
             visible["source:" + file.file_id] = dict(kind="source", title=file.relative_path,
                 evidence=_evidence(file, file.observed_revision_id, view))
@@ -173,11 +253,18 @@ def _visible(service, session, actor, sources, heads):
                         source_stale=revision.source_revision_id != file.observed_revision_id)
         visible[key] = dict(kind="note", title=revision.title, evidence=evidence, unresolved=0)
 
-    for key, links in session.execute(select(nodes.c.node_id, nodes.c.data["links"]).where(nodes.c.kind == "note")):
+    if projection:
+        records, relations = projection
+        link_rows = ((k, records[k]["links"]) for k in heads)
+        edge_rows = ((r["origin"], r["target"], r["relation"], r["data"]) for r in relations)
+    else:
+        link_rows = session.execute(select(nodes.c.node_id, nodes.c.data["links"]).where(nodes.c.kind == "note"))
+        edge_rows = session.execute(select(edges).order_by(edges.c.origin, edges.c.target))
+    for key, links in link_rows:
         if key in visible:
             visible[key]["unresolved"] = len(links)
     output = []
-    for origin, target, relation, data in session.execute(select(edges).order_by(edges.c.origin, edges.c.target)):
+    for origin, target, relation, data in edge_rows:
         if origin not in visible:
             continue
         if relation == "topic":
@@ -191,6 +278,8 @@ def _visible(service, session, actor, sources, heads):
         if relation == "source":
             edge.update(data)
         output.append(edge)
+    if projection:
+        _add_project_topics(records, heads, visible, output)
     return {"nodes": [dict(id=key, **value) for key, value in visible.items()], "edges": output}
 
 
@@ -203,6 +292,22 @@ class Visibility(BaseModel):
 
 def install_navigation(app, require_actor, require_owner):
     routes = APIRouter(prefix="/v1/workbench/navigation")
+
+    @app.get("/v1/workbench/projects/{project_id}/graph", dependencies=[Depends(require_owner)])
+    def project_graph(project_id: str):
+        from .project_scope import get_project
+        from .file_lifecycle import path_key
+
+        service = app.state.service
+        prefix = path_key(get_project(service, project_id)["prefix"])
+        with service.job_transaction() as session:
+            sources = {f.file_id: f for f in session.scalars(select(SourceFile).where(
+                SourceFile.path_key.startswith(prefix + "/", autoescape=True),
+                SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None),
+            ).order_by(SourceFile.path_key))}
+            heads = _heads(session, file_ids=list(sources))
+            projection = _project(service, session, sources, heads, True, private=True, project_id=project_id)
+            return JSONResponse(_visible(service, session, OWNER, sources, heads, projection=projection), headers=HEADERS)
 
     def graph(actor, *, manage=False, rebuild=False, change=None):
         if manage and not actor.is_owner:

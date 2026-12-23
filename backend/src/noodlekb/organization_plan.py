@@ -190,7 +190,7 @@ def check_destination(service, item, folder, *, suggested=False, dynamic=False, 
     return _decision(item, "ready", "matched", item["reason"], target)
 
 
-def _classify(service, item, rules, managed):
+def _classify(service, item, rules, managed, project_prefix=None):
     path = item["from_path"]
     name = Path(path).name
     if not item["revision_id"] or not item["fs_identity"] or item["observation_error"]:
@@ -215,8 +215,12 @@ def _classify(service, item, rules, managed):
     if len({r.destination for r in matches}) > 1:
         return _decision(item, "clarify", "rule_conflict", "命中多条规则且目标不同，请指定归属。")
     rule = matches[0]
+    folder = rule.destination
+    if project_prefix:
+        folder = project_prefix + "/" + folder.split("/")[-1]
     return check_destination(service, {**item, "rule_id": rule.id,
-                             "reason": f"文件名匹配“{rule.name_prefix}”前缀，保留原名和权限。"}, rule.destination)
+                             "reason": f"文件名匹配“{rule.name_prefix}”前缀，保留原名和权限。"}, folder,
+                             dynamic=bool(project_prefix), create_folder=bool(project_prefix))
 
 
 def _snapshot(service, rows):
@@ -249,6 +253,8 @@ def _snapshot(service, rows):
 
 
 def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None, autonomous=False):
+    from .project_scope import project_for_prefix, list_projects, within
+
     require_organizer(actor)
     prefix = _prefix(service, prefix)
     rules, skill, digest = organization_policy(service, rules)
@@ -256,9 +262,16 @@ def build_plan(service, actor, *, prefix="00_inbox", file_ids=None, rules=None, 
     if skill:
         metadata["skill_version"] = skill.version
     rows = _candidates(service, actor, prefix, file_ids)
+    project_prefix = project_for_prefix(service, prefix) if prefix.startswith("sources/") else None
+    if project_prefix:
+        metadata["project_prefix"] = project_prefix
+    elif prefix.casefold().startswith("sources"):
+        roots = [p["prefix"] for p in list_projects(service)]
+        if any(within(row["relative_path"], root) for row in rows for root in roots):
+            raise KnowledgeError("ORGANIZATION_SCOPE", "此目录包含独立项目，请先选择具体项目。", 409)
     snapshot = _snapshot(service, rows)
     managed = managed_note_inventory(service)
-    items = [_classify(service, row, None if autonomous else rules, managed) for row in snapshot]
+    items = [_classify(service, row, None if autonomous else rules, managed, project_prefix) for row in snapshot]
     if autonomous:
         return {"prefix": prefix, **metadata, "items": items, "autonomous": True}
     by_target = {}

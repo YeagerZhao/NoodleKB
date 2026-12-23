@@ -23,6 +23,8 @@ from test_section_generation import SectionModel
 
 
 class VisualParser(FakeParser):
+    visual_pages = 2
+
     def download(self, url, page_count, policy):
         self._call("download", policy)
         rows = []
@@ -32,7 +34,7 @@ class VisualParser(FakeParser):
                 {"type": "text", "text_level": 1, "text": f"Section {page}", "page_idx": index},
                 {"type": "text", "text": f"Source text on page {page}", "page_idx": index},
             ])
-            if page <= 2:
+            if page <= self.visual_pages:
                 rows.append({"type": "image", "image_caption": f"Figure on physical page {page}", "page_idx": index})
         return normalize_blocks(rows, page_count)
 
@@ -93,6 +95,32 @@ def visual_generation(pdf_service):
     text, vision = SectionModel(), FakeVision()
     generator = GenerationService(service, text, vision_client=vision, allow_vision_cloud=True)
     return service, source, text, vision, generator
+
+
+def test_sparse_layout_uses_pixels_once_without_losing_original_or_resending_real_tables(visual_generation):
+    from noodlekb.generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
+    from noodlekb.generation_material import writing_unit
+    from noodlekb.generation_visuals import prepare_visual_material
+
+    _, source, _, vision, generator = visual_generation
+    job_id = submit(generator, source)["job_id"]
+    job = generator.jobs.change(job_id, state="RUNNING", progress={"attempt_id": "grid"})
+    job["input"].update(delivery_policy=CLOSEOUT_DELIVERY_POLICY, preserve_planned_blocks=True)
+    base = generator._material(job)
+    html = '<table><tr><td colspan="8">Root A</td>' + '<td></td>' * 180 + '</tr></table>'
+    grid = {"unit_id": "grid", "kind": "table", "page": 1, "text": html}
+    ordinary = dict(grid, page=2, unit_id="real", text="<table><tr><td>B</td></tr></table>")
+    base["units"].extend([grid, ordinary])
+    for vis in base["visuals"]:
+        vis["type"] = "table"
+    result = prepare_visual_material(generator, job, "grid", base)
+    job["progress"] = generator.jobs.get(job_id)["progress"]
+    replay = prepare_visual_material(generator, job, "grid", base)
+    assert vision.calls == [1] and result == replay
+    assert grid["text"] == html and writing_unit(grid, base | {"preserve_planned_blocks": True}) == grid
+    projected = writing_unit(grid, result | {"preserve_planned_blocks": True})
+    assert "Root A" in projected["text"] and "<td>" not in projected["text"]
+    assert writing_unit(ordinary, result) == ordinary
 
 
 def test_page_checkpoint_survives_restart_and_publishes_fixed_source(visual_generation, monkeypatch):
@@ -291,6 +319,72 @@ def test_owner_http_requires_explicit_boolean_visual_permission(database, roots)
         assert queued.status_code == 202, queued.text
         done = generator.run(queued.json()["job_id"])
         assert done["state"] == "COMPLETED" and vision.calls == [1, 2], done
+
+
+@pytest.mark.parametrize("failure", [None, "provider", "render"])
+def test_visual_slots_refill_without_waiting_for_slow_page(pdf_service, monkeypatch, failure):
+    from threading import Event, get_ident
+    from noodlekb import generation_visuals
+
+    service, _, _ = pdf_service
+    parser = VisualParser()
+    parser.visual_pages = 4
+    source = complete(service, parser, service.sync_pdf("book.pdf", allow_cloud=True)["job_id"])
+    rendered, coordinator = [], get_ident()
+    slow, release = Event(), Event()
+    render = generation_visuals.render_page_png
+
+    def track_render(data, page):
+        assert get_ident() == coordinator
+        rendered.append(page)
+        if failure == "render" and page == 3:
+            release.set()
+            raise KnowledgeError("TEST_RENDER_ERROR", "failed page", 422)
+        return render(data, page)
+
+    monkeypatch.setattr(generation_visuals, "render_page_png", track_render)
+
+    class Vision(FakeVision):
+        parallel_safe = True
+
+        def describe(self, page, *args, **kwargs):
+            payload = super().describe(page, *args, **kwargs)
+            if page == 1:
+                slow.set()
+                assert release.wait(10)
+            elif page == 2:
+                assert slow.wait(10)
+                assert rendered == [1, 2]
+                if failure == "provider":
+                    raise KnowledgeError("TEST_FORBIDDEN", "denied", 403)
+            elif page == 3:
+                release.set()
+            return payload
+
+    vision = Vision()
+    gen = GenerationService(service, SectionModel(), vision_client=vision, allow_vision_cloud=True,
+                            vision_concurrency=2)
+    job_id = submit(gen, source)["job_id"]
+    if failure == "provider":
+        change = gen.jobs.change
+
+        def checkpoint(*args, **kwargs):
+            saved = change(*args, **kwargs)
+            if "2" in saved["progress"].get("visual_failures", {}):
+                release.set()
+            return saved
+
+        monkeypatch.setattr(gen.jobs, "change", checkpoint)
+    result = gen.run(job_id)
+    if failure:
+        assert result["state"] == "FAILED"
+        assert result["error_code"] == ("TEST_RENDER_ERROR" if failure == "render" else "TEST_FORBIDDEN")
+        assert sorted(vision.calls) == [1, 2]
+        assert set(result["progress"]["visual_pages"]) == ({"1", "2"} if failure == "render" else {"1"})
+    else:
+        assert result["state"] == "COMPLETED"
+        assert sorted(vision.calls) == rendered == [1, 2, 3, 4]
+        assert set(result["progress"]["visual_pages"]) == {"1", "2", "3", "4"}
 
 
 def test_parallel_visual_keeps_success_on_other_page_and_resumes_only_failed_page(visual_generation):

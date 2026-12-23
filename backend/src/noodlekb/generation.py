@@ -10,22 +10,25 @@ from .access import OWNER, AccessService
 from .errors import KnowledgeError
 from .answers import AnswerError
 from .provider_http import public_error_message
-from .generation_visuals import prepare_visual_material, visual_profile
+from .generation_visuals import prepare_visual_material, visual_profile, vision_for_profile
 from .generation_quality import finalize_quality, BEST_EFFORT_QUALITY_VERSION
 from .generation_delivery import checked_delivery_atom
 from .generation_plan_stage import resolve_plan
-from .generation_contracts import atom_input_hash, canonical_hash, checked_atom, checked_plan, checked_review
+from .generation_contracts import canonical_hash
 from .generation_jobs import GenerationJobs
+from .generation_topics import TOPIC_POLICY, topic_progress
 from .generation_diagnostics import CLOSEOUT_DELIVERY_POLICY, RECOVERY_POLICY, outcome_projection, provider_diagnostic
-from .generation_workflow_v4 import COMPARISON_POLICY, FIGURE_BINDING_POLICY, LECTURE_FIGURE_POLICY
+from .generation_workflow_v4 import (COMPARISON_POLICY, FIGURE_BINDING_POLICY, LECTURE_FIGURE_POLICY,
+                                     SHARED_FIGURE_POLICY)
 from .generation_candidate import RENDER_POLICY, candidate_bytes
 from .generation_policy import require_current_generation
-from .generation_planning import SECTION_PLAN_VERSION, SECTION_RENDER_POLICY, compiled_atoms
-from .generation_material import read_pdf_material
+from .generation_planning import SECTION_PLAN_VERSION, SECTION_RENDER_POLICY
+from .generation_material import (damaged_formula_pages, damaged_text_pages, read_pdf_material,
+                                  with_formula_checks, with_native_text_hints, with_text_checks)
 from .generation_document_plan import document_output_preview, service_document_output_preview
 from .generation_book_plan import chapter_material
 from .generation_book_runner import BOOK_PARENT, blocked_chapters, run_book
-from .generation_render import render_note
+from .generation_render import mark_factual_uncertainty
 from .generation_illustrations import attach_illustrations, ILLUSTRATION_POLICY
 from .generation_figure_assets import POLICY as FIGURE_POLICY, SUPPORTED_POLICIES, freeze_assets
 from .generation_figure_delivery import POLICY as MANAGED_FIGURES, stage_managed_assets
@@ -50,7 +53,7 @@ def _collect_reported_gaps(plan, atoms):
     for atom in atoms:
         key = atom.get("atom_key", "")
         for raw in atom.get("gaps") or ():
-            if not isinstance(raw, str) or not raw.strip():
+            if not isinstance(raw, str) or not raw.strip() or raw.startswith("fallback_block:"):
                 continue
             clean = _INTERNAL_GAP_PREFIX.sub("", raw.strip()).strip()
             if clean:
@@ -109,12 +112,12 @@ class GenerationService:
         legacy.workflow_v4 = False
         return legacy.profile_hash
 
-    def _current_visual_profile(self):
+    def _current_visual_profile(self, expected=None):
         if self.vision_client is None:
             raise KnowledgeError("GENERATION_VISION_UNAVAILABLE", "未配置图像理解模型。", 503)
         if not self.allow_vision_cloud:
             raise KnowledgeError("GENERATION_VISUAL_CLOUD_NOT_ALLOWED", "未允许图像理解外发。", 403)
-        return visual_profile(self.vision_client)
+        return visual_profile(vision_for_profile(self.vision_client, expected))
 
     def submit_pdf(self, file_id, relative_path, idempotency_key, *, actor=OWNER, allow_visual_cloud=False,
                    verification_pages=None, document_kind=None, preview_hash=None, atomic_concurrency=None,
@@ -184,7 +187,25 @@ class GenerationService:
                 raise KnowledgeError("GENERATION_PREVIEW_UNRESOLVED", "文档类型或输出范围尚未确认，或不支持单篇生成。", 409)
             if selected_kind == "paper" and getattr(model, "plan_version", None) != SECTION_PLAN_VERSION:
                 raise KnowledgeError("GENERATION_MODEL_UNAVAILABLE", "论文生成需要 Section 模型配置。", 503)
+        # The preview still binds the original parse. Only a new, authorized request may
+        # add page checks. Resume and publication replay the frozen selection.
+        checks = {}
+        if self._uses_unified_writing(model) and delivery_policy == CLOSEOUT_DELIVERY_POLICY:
+            risks = damaged_formula_pages(material)
+            if risks:
+                checks["formula_risk_pages"] = risks
+                if (allow_visual_cloud and self.allow_vision_cloud and self.vision_client is not None
+                        and verification_pages is None):
+                    checks["formula_check_pages"] = risks[:32]
+                    material = with_formula_checks(material, checks["formula_check_pages"])
+            if (selected_kind == "lecture" and allow_visual_cloud and self.allow_vision_cloud
+                    and self.vision_client is not None and not verification_pages):
+                pages = damaged_text_pages(material)
+                if pages:
+                    checks["text_check_pages"] = pages[:16]
+                    material = with_text_checks(material, checks["text_check_pages"])
         inputs = {k: material[k] for k in ("file_id", "revision_id", "view_id", "material_hash", "title")}
+        inputs.update(checks)
         if selected_kind:
             inputs.update(document_kind=selected_kind, document_preview_hash=preview_hash)
         inputs.update(relative_path=relative_path, model_profile_hash=model.profile_hash)
@@ -201,6 +222,7 @@ class GenerationService:
                 raise KnowledgeError("GENERATION_PROFILE_INVALID", "Atomic 并发需要兼容的 Section 生成模型。", 422)
             inputs.update(writing_policy=ATOMIC_POLICY, atomic_concurrency=atomic_concurrency)
         if self._uses_unified_writing(model):
+            inputs["topic_policy"] = TOPIC_POLICY
             if getattr(model.client, "supports_physical_send_budget", False):
                 inputs["recovery_policy"] = RECOVERY_POLICY
                 inputs["grouped_figure_displays"] = True
@@ -222,6 +244,15 @@ class GenerationService:
             inputs["illustration_policy"] = MANAGED_FIGURES
         if delivery_policy == CLOSEOUT_DELIVERY_POLICY:
             inputs["delivery_policy"] = CLOSEOUT_DELIVERY_POLICY
+            inputs["clean_reading_labels"] = True
+            inputs["retain_readable_sections"] = True
+            if self._uses_unified_writing(model):
+                inputs["preserve_planned_blocks"] = True
+                if inputs.get("figure_binding_policy") and material.get("visuals"):
+                    inputs["figure_binding_policy"] = SHARED_FIGURE_POLICY
+                    if selected_kind in ("lecture", "paper"):
+                        inputs["plan_illustrations"] = True
+                        inputs["reuse_figure_readings"] = True
             inputs["reader_policy"] = CLEAN_READER_POLICY
             inputs["grouped_figure_displays"] = True
             if material.get("visuals"):
@@ -294,6 +325,8 @@ class GenerationService:
                                                                 or job["input"].get("chapter_scope")
                                                                 or job["input"].get("kind") == BOOK_PARENT),
                                      verification_pages=job["input"].get("verification_pages"))
+        material = with_formula_checks(material, job["input"].get("formula_check_pages"))
+        material = with_text_checks(material, job["input"].get("text_check_pages"))
         if job["input"].get("chapter_scope") is not None:
             material = chapter_material(material, job["input"]["chapter_scope"], chapter_title=job["input"]["title"])
         if any(material[k] != job["input"][k] for k in ("revision_id", "view_id", "material_hash")):
@@ -317,8 +350,26 @@ class GenerationService:
         self.jobs.change(job_id, progress={"active_call": call, "last_call": None})
         owner = getattr(function, "__self__", self.model)
         previous_metadata = getattr(owner, "last_call", None)
+
+        def permit():
+            nonlocal previous_metadata, call
+            self._permit(job_id, attempt_id)
+            # Archive every rejected proposal before the next billable attempt.
+            metadata = getattr(owner, "last_call", None)
+            if (stage == "atomic-outline" and metadata is not previous_metadata
+                    and isinstance(metadata, dict) and "planner_failure" in metadata):
+                failure = metadata["planner_failure"]
+                call.update(outcome="received_invalid", usage=metadata.get("usage", "unknown"),
+                            error_code=failure["code"], validation_failure=failure["issue"])
+                self.jobs.change(job_id, progress={"active_call": call, "last_call": metadata})
+                previous_metadata = metadata
+                call = dict(call_id=str(uuid4()), attempt_id=attempt_id, stage=stage,
+                            outcome="unknown", usage="unknown", recovery=True)
+                self.jobs.change(job_id, progress={"active_call": call, "last_call": None})
+            return True
+
         try:
-            result = function(*args, before_send=lambda: self._permit(job_id, attempt_id))
+            result = function(*args, before_send=permit)
         except AnswerError as error:
             call.update(outcome="failed", error_code="GENERATION_" + error.code.upper(), diagnostic=provider_diagnostic(error))
             self._permit(job_id, attempt_id)
@@ -334,6 +385,8 @@ class GenerationService:
                 call.update(outcome="failed" if metadata.get("provider_failure") else "received_invalid",
                             diagnostic=metadata.get("provider_failure"), usage=metadata.get("usage", "unknown"),
                             error_code=error.code)
+                if stage == "atomic-outline" and "planner_failure" in metadata:
+                    call["validation_failure"] = metadata["planner_failure"]["issue"]
                 self.jobs.change(job_id, progress={"active_call":call, "last_call":metadata})
             raise
         self._permit(job_id, attempt_id)
@@ -382,21 +435,42 @@ class GenerationService:
             return self._publish_candidate(job, attempt, material)
         if job["input"].get("recovery_policy") == RECOVERY_POLICY:
             material = material | {"comparison_policy": COMPARISON_POLICY}
-        if job["input"].get("figure_binding_policy") == FIGURE_BINDING_POLICY:
-            material = material | {"figure_binding_policy": FIGURE_BINDING_POLICY}
+        if job["input"].get("figure_binding_policy") in (FIGURE_BINDING_POLICY, SHARED_FIGURE_POLICY):
+            material = material | {"figure_binding_policy": job["input"]["figure_binding_policy"]}
         if job["input"].get("lecture_figure_policy") == LECTURE_FIGURE_POLICY:
             material = material | {"lecture_figure_policy": LECTURE_FIGURE_POLICY}
+            if job["input"].get("plan_illustrations"):
+                from .generation_vision_material import prose_pages
+                material["prose_pages"] = sorted(prose_pages(base))
         # Type-specific prompting is not a new PDF evidence identity.
         if job["input"].get("document_kind") == "paper":
             material = material | {"document_kind": "paper"}
+        retain = bool(job["input"].get("retain_readable_sections") and not job["input"].get("chapter_scope"))
+        if retain:
+            material = material | {"retain_readable_sections": True}
+            if job["input"].get("preserve_planned_blocks"):
+                material = material | {"preserve_planned_blocks": True}
         if job["input"].get("illustration_policy") in (*SUPPORTED_POLICIES, MANAGED_FIGURES):
             material = material | {"paragraph_figures": bool(material.get("visuals"))}
         self.jobs.change(job_id, timed_stage="plan")
         if job["input"].get("writing_policy") == ATOMIC_POLICY:
             plan, material = resolve_atomic_plan(self, job, attempt, material)
+            if job["input"].get("plan_illustrations") and not job["progress"].get("effective_material_hash"):
+                self.jobs.change(job_id, timed_stage="visual")
+                final = prepare_visual_material(self, self.jobs.get(job_id), attempt, base)
+                # Placement hints can change, but never the evidence addresses
+                # or their order after chapter boundaries have been compiled.
+                if [u["unit_id"] for u in final["units"]] != [u["unit_id"] for u in material["units"]]:
+                    raise KnowledgeError("GENERATION_INVALID_VISUAL_EVIDENCE", "配图核对改变了已规划的证据范围。", 409)
+                material = material | final
         else:
             plan = resolve_plan(self, job, attempt, material)
         self.jobs.change(job_id, timed_stage="writing")
+        if material.get("preserve_planned_blocks"):
+            material = with_native_text_hints(self.service, material)
+        if job["input"].get("reuse_figure_readings"):
+            from .generation_material import figure_readings
+            material = material | {"figure_readings": figure_readings(material)}
         atoms = run_atomic_writing(self, self.jobs.get(job_id), attempt, material, plan)
         if job["input"].get("chapter_scope") and not atoms:
             # Partial delivery can preserve valid sections alongside a gap.
@@ -412,7 +486,22 @@ class GenerationService:
             progress = self.jobs.change(job_id, progress={"reported_gaps": reported_gaps})["progress"]
         closeout = job["input"].get("delivery_policy") == CLOSEOUT_DELIVERY_POLICY
         unresolved_body = body_issues({"review": review.get("report") or {}, "repair": progress.get("v4_repair") or {}})
-        hard_body_block = (not atoms or any(item.get("reason") == "factual_error" for item in unresolved_body))
+        if retain:
+            rendered = mark_factual_uncertainty(rendered, unresolved_body)
+        failures = progress.get("section_failures") or []
+        # Never turn an authorization, transport or policy refusal into a
+        # successful partial publication. An internal draft error can keep
+        # its original source excerpt when other chapters are readable.
+        recoverable = {"GENERATION_INVALID_EVIDENCE", "GENERATION_INVALID_OUTPUT",
+                       "GENERATION_ATOM_MISMATCH", "GENERATION_INPUT_TOO_LONG",
+                       "GENERATION_ANSWER_INVALID_RESPONSE"}
+        refusals = {key for key, calls in (progress.get("atomic_write_receipts") or {}).items()
+                    if any(((call.get("provider") or {}).get("provider_failure") or {}).get("response_issue")
+                           == "refusal" for call in calls)}
+        partial = retain and all(row["error_code"] in recoverable and not refusals.intersection(row["atom_keys"])
+                                 for row in failures)
+        hard_body_block = (not atoms or (failures and not partial and not job["input"].get("chapter_scope"))
+                           or (not retain and any(item.get("reason") == "factual_error" for item in unresolved_body)))
         legacy_body_block = (not closeout and (progress.get("section_failures") or review.get("status") != "received"
                                                or not review.get("report") or unresolved_body))
         if (job["input"].get("recovery_policy") == RECOVERY_POLICY or closeout) and (
@@ -442,7 +531,7 @@ class GenerationService:
                 self._permit(job_id, attempt)
                 record = prepare_managed_note(self.service, self.pdf_parser, rendered, job["input"],
                                               plan, atoms, material, job_id=job_id, target=target)
-                known = [item for item in unresolved_body if (not closeout or item.get("reason") == "factual_error")]
+                known = [item for item in unresolved_body if not closeout]
                 if not closeout:
                     known += [{"id": key, "reason":"MISSING_DRAFT"} for row in progress.get("section_failures",[])
                               for key in row["atom_keys"]]
@@ -473,7 +562,9 @@ class GenerationService:
         data = rendered["markdown"].encode("utf-8")
         sha = hashlib.sha256(data).hexdigest()
         reference = self.service._save_snapshot(data, sha)
-        job = self.jobs.change(job_id, progress={"candidate": {"sha256": sha, "snapshot_ref": reference,
+        proposals = progress.get("topic_proposals", review.get("topic_proposals"))
+        topics = topic_progress(proposals, plan, atoms, rendered, progress.get("v4_repair"))
+        job = self.jobs.change(job_id, progress=topics | {"candidate": {"sha256": sha, "snapshot_ref": reference,
             "manifest": rendered["manifest"], "source_scope": rendered["source_scope"],
             "byte_size": len(data), "render_policy": (SECTION_RENDER_POLICY
                 if plan.get("version") == SECTION_PLAN_VERSION else RENDER_POLICY)}})
@@ -561,11 +652,13 @@ class GenerationService:
             generation_job_id=job_id, assembly_manifest=candidate["manifest"])
         return self._record_published(job_id, receipt)
 
-    def _recover_receipt(self, job):
+    def publication_operation(self, job, *, actor=OWNER):
+        """Read and verify a possible G3-A write without changing the job or resuming it."""
+        require_owner(actor)
         key = job["progress"].get("publication_key")
         if key:
             try:
-                operation = self.notes.find_operation(key)
+                operation = self.notes.find_operation(key, actor=actor)
             except KnowledgeError as error:
                 if error.code != "NOTE_OPERATION_NOT_FOUND":
                     raise
@@ -580,10 +673,19 @@ class GenerationService:
                         "source_file_id": inputs["file_id"], "source_revision_id": inputs["revision_id"],
                         "source_view_id": inputs["view_id"], "source_scope": candidate.get("source_scope")}
                     if not candidate or any(payload.get(k) != v for k, v in expected.items()):
-                        self.jobs.change(job["job_id"], state="FAILED", error_code="GENERATION_PUBLICATION_CONFLICT")
                         raise KnowledgeError("GENERATION_PUBLICATION_CONFLICT", "发布键被其他笔记操作占用，未认领该回执。", 409)
-                    self._record_published(job["job_id"], operation["result"])
-                    return True
+                return operation
+
+    def _recover_receipt(self, job):
+        try:
+            operation = self.publication_operation(job)
+        except KnowledgeError as error:
+            if error.code == "GENERATION_PUBLICATION_CONFLICT":
+                self.jobs.change(job["job_id"], state="FAILED", error_code=error.code)
+            raise
+        if operation and operation["state"] == "COMPLETED":
+            self._record_published(job["job_id"], operation["result"])
+            return True
         return False
 
     def _after_visual(self, job_id, page):

@@ -14,38 +14,68 @@ from .generation_render import _atomic_body
 
 WORKFLOW_VERSION = "generation-workflow-v4-a1"
 REVIEW_RULES = (
-    "Review the planned learning goals, the clean draft, and confirmed missing drafts only. "
+    "Review the planned learning goals, the draft and any supplied source excerpts. "
+    "Check that each worked example agrees with its own premise, counts and arithmetic. "
     "A citation alone does not satisfy a learning goal. Do not infer factual verification "
     "from fluent prose. Mark a concrete uncertainty as needs_source, not as a proven error. "
     "Do not require a citation for every extracted fragment or target a draft that does not exist. "
     "Use the exact atom_key and block_key shown in each draft label. Use rule_id "
     "missing_learning_goal for an absent must-cover point, needs_source for concrete uncertainty, "
     "and essential_condition for a missing premise. Do not treat style or omitted auxiliary citations "
-    "as blockers; use auxiliary_citation or style for those findings. Return an empty evidence_ids list; no source IDs are available in this stage."
+    "as blockers; use auxiliary_citation or style for those findings. Return an empty evidence_ids list."
 )
 
 
 COMPARISON_POLICY = "comparison-evidence-v1"
 FIGURE_BINDING_POLICY = "goal-figure-evidence-owner-v1"
+SHARED_FIGURE_POLICY = "goal-figure-evidence-shared-v2"
 LECTURE_FIGURE_POLICY = "lecture-learning-figures-v1"
 LECTURE_FIGURE_RULES = (
     "For a lecture, choose required_figure_ids by the goal's must_cover points. "
     "Keep a figure when the learner needs its geometry, sequence, quantitative evidence or comparison "
-    "to understand the point. Keep the necessary panels of a comparison together. "
+    "to understand the point. Keep the necessary panels of a comparison or sequence together. "
+    "Do not substitute an adjacent exercise for the example it follows. "
     "The available figures are candidates; repeated examples, decoration and text already explained "
     "do not require an illustration. Prefer representative figures that teach a concept over "
-    "repeating multiple similar intermediate steps on the same slide. An empty selection is valid for a textual goal. "
+    "repeating the same diagram across slides. An empty selection is valid for a textual goal. "
     "Use the source descriptions to decide; do not select by page number or a quota."
 )
-_COMPARISON = re.compile(r"\b(?:best|outperform\w*|state.of.the.art|ensemble|benchmark|rank\w*|BLEU)\b|最佳|最优|超过|领先|集成|排名|第一", re.I)
+_COMPARISON = re.compile(r"\b(?:best|baseline|higher|lower|outperform\w*|state.of.the.art|ensemble|benchmark|rank\w*|BLEU)\b"
+                         r"|最佳|最优|超过|领先|集成|排名|第一|基线|高于|低于|始终|验证损失", re.I)
+
+def needs_reasoning(text, goals=""):
+    """Check derivations and tabulated comparisons, not isolated labels and definitions."""
+    from .generation_figure_assets import ANCHOR
+
+    if re.search(r"推导|反例|递推|证明(?:下|该|此|不等式|定理)|\b(?:prove|derive|derivation)\b"
+                 r"|^\s*(?:计算|calculate\b|compute\b)|排名|\brank(?:s|ed|ing|ings)?\b", goals, re.I | re.M):
+        return True
+    # The closing '-->' of each program-bound image is not a step in a derivation.
+    text = ANCHOR.sub("", text)
+    # A trace needs its own consistency check, even with symbolic node names.
+    if len(re.findall(r"→|->|\\(?:to|rightarrow)\b", text)) >= 2:
+        return True
+    # Adjacent numeric cells, chained bounds, arithmetic steps or state updates.
+    if re.search(r"\|(?: *\$?[\d.]+%?\$? *\|){2}|(?:[≤≥]|\\(?:leq?|geq?)\b).*(?:[≤≥]|\\(?:leq?|geq?)\b)"
+                 r"|=[^\n=$]+[+×*/÷-][^\n=$]*=|= *\[.*= *\[", text):
+        return True
+    operations = r"\\(?:frac|sum|sqrt|cdot|times|max|min|prod)\b|(?:\d|\))\s*[-+*/×÷]\s*[\d.(\\]"
+    return text.count("=") >= 2 and len(re.findall(operations, text)) >= 2
+
 
 def comparison_review_rules(material):
     if material.get("comparison_policy") != COMPARISON_POLICY:
         return ""
-    return (" For a ranking or comparative result with a missing or inconsistent task, metric, direction, "
-            "comparison group (such as single model versus ensemble), or source scope, mark the concrete "
-            "block needs_source and describe the missing qualifier. Do not mark a correctly qualified "
-            "comparison or a simple numerical result as suspicious solely for containing a number.")
+    return (" Audit correctness first, even when the draft agrees with its source. In each worked "
+            "example reconstruct the intermediate steps from the data and compare them with the prose. "
+            "Distinguish the process from its final result. Substitute definitions into successive equations "
+            "and try to disprove each claimed bound with a simple admissible input. A correct conclusion "
+            "can still have an invalid derivation. Recompute stated changes from the actual rows using "
+            "the named baseline. Check ties, direction and exact inequality signs against footnotes. "
+            "Report a demonstrable contradiction as factual_error "
+            "with severity blocker, including both claims and the conflicting step or counterexample in "
+            "evidence. If the source itself conflicts, identify the ambiguity. Never treat a missing "
+            "excerpt as proof of an error.")
 
 
 def atom_output_schema(contract, task, units):
@@ -71,12 +101,14 @@ def first_review_schema(bodies):
     return schema
 
 
-def checked_first_review(payload, bodies):
+def checked_first_review(payload, bodies, *, unlocated_issues=None):
+    """Only a fresh advisory review may isolate bad locations. Replays remain strict."""
     report = _parse(Review, payload).model_dump()
     allowed = {a["atom_key"]: {b["block_key"] for b in a["blocks"]} for a in bodies}
     keys = report["checked_atom_keys"]
     if len(keys) != len(allowed) or set(keys) != set(allowed):
         rejected("GENERATION_INVALID_REVIEW", "Review must account for each draft.")
+    located = []
     for issue in report["issues"]:
         atom = issue["atom_key"]
         location = issue["location"]
@@ -85,15 +117,26 @@ def checked_first_review(payload, bodies):
             exact = location[len(atom)+1:].split(maxsplit=1)[0] if location[len(atom)+1:].strip() else ""
             if exact in alternatives:
                 issue["location"] = exact
-        if issue["location"] not in alternatives or issue["evidence_ids"]:
-            rejected("GENERATION_INVALID_REVIEW", "First review may only cite known draft locations, not source IDs.")
+        if issue["evidence_ids"]:
+            rejected("GENERATION_INVALID_REVIEW", "First review may not cite source IDs.")
+        if issue["location"] not in alternatives:
+            if unlocated_issues is None:
+                rejected("GENERATION_INVALID_REVIEW", "First review may only cite known draft locations.")
+            unlocated_issues.append(issue)
+        else:
+            located.append(issue)
+    if len(located) != len(report["issues"]):
+        if not located:
+            rejected("GENERATION_INVALID_REVIEW", "No review issue could be located in a written draft.")
+        report.update(issues=located, passed=False)
     return report
 
 
-def repair_targets(plan, bodies, report, *, limit=8, unit_limit=24, char_limit=24000):
+def repair_targets(plan, bodies, report, *, limit=8, unit_limit=24, char_limit=24000, reviewed=()):
     """Bound first-review leads; source reads stay in the same scoped task."""
     tasks = {t["atom_key"]: t for t in compiled_atoms(plan)}
-    known = {(a["atom_key"], b["block_key"]): b for a in bodies for b in a["blocks"]}
+    known = {(a["atom_key"], b["block_key"]): b for a in bodies for b in a["blocks"]
+             if "fallback_block:" + b["block_key"] not in a.get("gaps", ())}
     grouped = {}
     if report:
         actionable = {"needs_source", "missing_learning_goal", "factual_error", "essential_condition"}
@@ -103,6 +146,10 @@ def repair_targets(plan, bodies, report, *, limit=8, unit_limit=24, char_limit=2
             if key in known and not optional and (issue["rule_id"] in actionable or issue["severity"] == "blocker"):
                 grouped.setdefault(key, []).append(issue)
     for atom in bodies:
+        # The chapter reviewer already saw these questions. A writer's
+        # uncertainty alone is not an instruction to rewrite valid prose.
+        if atom["atom_key"] in reviewed:
+            continue
         task = tasks[atom["atom_key"]]
         goal = task.get("goal")
         if not goal:
@@ -111,20 +158,23 @@ def repair_targets(plan, bodies, report, *, limit=8, unit_limit=24, char_limit=2
             key = atom["atom_key"], block["block_key"]
             prefix = goal["goal_id"] + "/" + block["block_key"] + ":"
             for gap in atom.get("gaps", []):
-                if not gap.startswith(prefix) or len(gap[len(prefix):].strip()) < 12 or key in grouped:
+                if key not in known or not gap.startswith(prefix) or len(gap[len(prefix):].strip()) < 12 or key in grouped:
                     continue
                 grouped[key] = [{"rule_id": "needs_source", "severity": "warning", "atom_key": key[0],
                                  "location": key[1], "evidence_ids": [],
                                  "evidence": gap[len(prefix):].strip(), "suggestion": "Verify this reported gap."}]
                 break
     targets = {}
-    ordered = sorted(grouped.items(), key=lambda pair: not any(
-        issue["severity"] == "blocker" for issue in pair[1]))
+    ordered = sorted(grouped.items(), key=lambda pair: (
+        not any(issue["severity"] == "blocker" for issue in pair[1]),
+        not any(issue["rule_id"] == "factual_error" for issue in pair[1])))
     for key, issues in ordered[:limit]:
         task = tasks[key[0]]
         allowed = task["evidence_ids"]
         active = [i for i in known[key]["evidence_ids"] if i in allowed]
-        rank = list(dict.fromkeys(active + allowed))[:unit_limit]
+        # Keep a long example's cited tail eligible. Only additional context is
+        # optional, and patch_request still enforces the actual text budget.
+        rank = list(dict.fromkeys(active + allowed))[:max(len(active), unit_limit)]
         targets[key] = {"issues": issues, "evidence_ids": rank, "char_limit": char_limit,
                         "read_source": any(i["rule_id"] in {"needs_source", "factual_error",
                             "essential_condition", "missing_learning_goal"} or i["severity"] == "blocker" for i in issues)}
@@ -142,6 +192,57 @@ class BlockPatch(Contract):
 class BlockPatchBatch(Contract):
     # Keep malformed individual JSON items available for per-block rejection.
     patches: list[Any] = Field(default_factory=list, max_length=16)
+
+
+def correction_lines(block):
+    """Address prose in the original block. The model cannot move figure anchors."""
+    from .generation_figure_assets import ANCHOR
+    return {str(i): line for i, line in enumerate(block["markdown"].splitlines(), 1)
+            if line.strip() and not ANCHOR.fullmatch(line.strip())}
+
+
+def _corrected_line(line):
+    # Inline delimiters are redundant within a single display. Preserve
+    # escaped currency and text commands, which can legitimately switch mode.
+    stripped = line.strip()
+    if (stripped.startswith("$$") and stripped.endswith("$$") and stripped.count("$$") == 2
+            and not re.search(r"\\(?:text|mbox|hbox)", stripped)):
+        inner = stripped[2:-2]
+        inner = re.sub(r"(?<!\\)\$([^$\n]+)(?<!\\)\$", r"\1", inner)
+        return line.replace(stripped, "$$" + inner + "$$")
+    return line
+
+
+def expand_line_patches(targets, payload):
+    """Expand only authorized, unambiguous edits against the frozen original."""
+    from .generation_figure_assets import ANCHOR
+    allowed = {(t["atom_key"], t["block_key"]): t for t in targets}
+    patches = []
+    for row in _parse(BlockPatchBatch, payload).patches:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("atom_key", "block_key")):
+            continue
+        target = allowed.get((row["atom_key"], row["block_key"]))
+        if not target:
+            continue
+        original = target["original"]
+        lines = correction_lines(original)
+        edits = row.get("lines")
+        # Invalid edits reject the entire block through the existing patch
+        # validator. Do not silently apply half of a multi-line derivation.
+        if (not isinstance(edits, dict) or not edits or not edits.keys() <= lines.keys()
+                or any(not isinstance(s, str) or not s.strip() or len(s.splitlines()) != 1
+                       or "noodlekb-figure:" in s or ANCHOR.fullmatch(s.strip()) for s in edits.values())):
+            patches.append({"atom_key": row["atom_key"], "block_key": row["block_key"]})
+            continue
+        parts = original["markdown"].splitlines(keepends=True)
+        for index, value in edits.items():
+            line = parts[int(index) - 1]
+            parts[int(index) - 1] = _corrected_line(value) + line[len(line.rstrip("\r\n")):]
+        markdown = "".join(parts)
+        patches.append({"atom_key": row["atom_key"], "block_key": row["block_key"],
+                        "base_sha256": target["base_sha256"], "markdown": markdown,
+                        "evidence_ids": original["evidence_ids"]})
+    return {"patches": patches}
 
 
 def writing_scope(plan, task, reader_sections=None):
@@ -172,8 +273,9 @@ def writing_scope(plan, task, reader_sections=None):
             "related_sections": related, "writing_projection_version": WORKFLOW_VERSION}
 
 
-def _clean_block(markdown):
+def _clean_block(markdown, figures=None):
     from .generation_reading_export import FENCE
+    from .generation_figure_assets import ANCHOR
 
     cleaned, fence = [], None
     for line in _atomic_body(markdown.strip()).splitlines():
@@ -185,16 +287,66 @@ def _clean_block(markdown):
             elif token[0] == fence[0] and len(token) >= len(fence) and not line[len(token):].strip():
                 fence = None
             cleaned.append(line)
-        elif fence is not None or not re.fullmatch(
-                r"\s*<!-- noodlekb-figure:(?:single|page):[\w-]+ -->\s*", line):
+        elif fence is not None or not (marker := ANCHOR.fullmatch(line.strip())):
             cleaned.append(line)
+        elif figures and marker[2] in figures:
+            cleaned.append(figures[marker[2]])
     return "\n".join(cleaned)
+
+
+def review_excerpts(bodies, material):
+    """Only quoted original units of adopted blocks. One copy per unit across the note."""
+    from .generation_material import ILLUSTRATION_LOCATOR, figure_reading, writing_unit
+
+    addresses = {}
+    for atom in bodies:
+        for block in atom["blocks"]:
+            for key in block["evidence_ids"]:
+                addresses.setdefault(key, []).append(atom["atom_key"] + "/" + block["block_key"])
+    rows = []
+    for unit in material["units"]:
+        key = unit["unit_id"]
+        if key not in addresses or unit["kind"] in {"page_number", "header", "footer"}:
+            continue
+        if reading := figure_reading(unit, material):
+            rows.append({"blocks": addresses[key], "page": unit["page"], "illustration_hint": reading})
+            continue
+        if unit["kind"] == "visual_reference":
+            continue
+        if unit["kind"] == "visual_evidence":
+            if material.get("lecture_figure_policy"):
+                # The writer already included the locator. Only pass a distinct
+                # image reading, never duplicate it as independent confirmation.
+                hint = writing_unit(unit, material)["text"]
+                if hint != ILLUSTRATION_LOCATOR:
+                    rows.append({"blocks": addresses[key], "page": unit["page"], "illustration_hint": hint})
+            continue
+        text = writing_unit(unit, material)["text"]
+        # Keep consecutive lines together, without moving an excerpt to a
+        # different page or attributing it to a neighbouring example.
+        if rows and "text" in rows[-1] and rows[-1]["page"] == unit["page"] and rows[-1]["blocks"] == addresses[key]:
+            rows[-1]["text"] += "\n" + text
+        else:
+            rows.append({"blocks": addresses[key], "page": unit["page"], "text": text})
+    return rows
 
 
 def first_review_input(plan, bodies, material, failures=()):
     tasks = compiled_atoms(plan)
     by_key = {body["atom_key"]: body for body in bodies}
     titles = (material or {}).get("atomic_reader_sections", {})
+    # The reviewer sees where an illustration was requested, without a new
+    # image call, file path, or unverified source ID in the review prompt.
+    figures = {}
+    if material and material.get("lecture_figure_policy"):
+        from .generation_material import figure_reading, writing_unit
+        for unit in material["units"]:
+            if unit["kind"] in ("visual_evidence", "source_figure_description", "visual_reference"):
+                if figure_reading(unit, material):
+                    figures[unit["unit_id"]] = f"[Illustration p{unit['page']}]"
+                    continue
+                hint = writing_unit(unit, material)["text"]
+                figures[unit["unit_id"]] = f"[Illustration p{unit['page']}, placement hint: {hint[:220]}]"
     lines = ["# " + plan["title"]]
     for task in tasks:
         key = task["atom_key"]
@@ -203,7 +355,8 @@ def first_review_input(plan, bodies, material, failures=()):
         lines.extend(["", "## " + task["title"]])
         for block in by_key[key]["blocks"]:
             bk = block["block_key"]
-            lines.extend(["", f"[{key}/{bk}]", "", _clean_block(block["markdown"])])
+            cited = {uid: figures[uid] for uid in block["evidence_ids"] if uid in figures}
+            lines.extend(["", f"[{key}/{bk}]", "", _clean_block(block["markdown"], cited)])
     missing_keys = {key for failure in failures for key in failure["atom_keys"]}
     return {
         "plan": {"title": plan["title"], "sections": [{
@@ -222,6 +375,7 @@ def first_review_input(plan, bodies, material, failures=()):
 
 def patch_request(targets, bodies, material):
     """Use backend-approved targets and evidence, never model-provided read scope."""
+    from .generation_material import writing_unit
     by_id = {u["unit_id"]: u for u in material["units"]}
     originals = {(a["atom_key"], b["block_key"]): b for a in bodies for b in a["blocks"]}
     result = []
@@ -245,7 +399,9 @@ def patch_request(targets, bodies, material):
                 return (not table, unit_id not in active)
             order = sorted(order, key=prioritize)
         for i in order if spec.get("read_source", True) else ():
-            unit = by_id[i]
+            unit = writing_unit(by_id[i], material, include_figure=i in original["evidence_ids"])
+            if len(unit["text"]) > budget:
+                unit = writing_unit(by_id[i], material)
             cost = len(unit["text"])
             if cost > budget:
                 continue
@@ -261,6 +417,7 @@ def patch_request(targets, bodies, material):
 
 def restrict_patch_evidence(targets, requests):
     return {(r["atom_key"], r["block_key"]): {
+        "requires_text_change": any(i.get("rule_id") == "factual_error" for i in r["issues"]),
         "evidence_ids": list(dict.fromkeys(r["original"]["evidence_ids"] +
                                           [u["unit_id"] for u in r["units"]]))}
         for r in requests if (r["atom_key"], r["block_key"]) in targets}
@@ -311,6 +468,12 @@ def apply_patch_batch(plan, originals, material, targets, payloads):
             patch = _parse(BlockPatch, wire)
             if patch.base_sha256 != original_hash or not set(patch.evidence_ids) <= set(targets[key]["evidence_ids"]):
                 rejected("GENERATION_INVALID_PATCH", "Patch base or evidence is outside the frozen request.")
+            before = body["blocks"][index]
+            if (patch.markdown.strip().replace("\r\n", "\n") == before["markdown"].strip().replace("\r\n", "\n")
+                    and (targets[key].get("requires_text_change")
+                         or set(patch.evidence_ids) == set(before["evidence_ids"]))):
+                ledger.append(row | {"status": "rejected", "reason": "no_change"})
+                continue
             updated = {"block_key": block, "markdown": patch.markdown, "evidence_ids": patch.evidence_ids}
             candidate = deepcopy(body)
             candidate["blocks"][index] = updated

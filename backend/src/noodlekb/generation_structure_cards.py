@@ -3,7 +3,11 @@ from collections import Counter, defaultdict
 import re
 import unicodedata
 
-from .generation_atomic_outline import ATOMIC_OUTLINE_VERSION
+from pydantic import Field
+
+from .generation_atomic_outline import ATOMIC_OUTLINE_VERSION, AtomicOutline, OutlineSection
+from .generation_contracts import Contract, _parse, rejected
+from .generation_planning import LearningGoal, check_learning_goals
 
 _OTHER = {"page_verification", "page_number", "page_header", "page_footer"}
 _NONCONTENT = re.compile(r"^(contents|table of contents|reading guide|references|bibliography|目录|目次|阅读指南|参考文献)$",re.I)
@@ -93,6 +97,101 @@ def outline_hints(material,units,source_outline):
     return hints
 
 
+def numbered_heading_hints(material, units):
+    """Recover hierarchy when the parser flattened numbered paper headings."""
+    hints = []
+    major = 0
+    minor = 0
+    for index, unit, _ in _headings(material, units):
+        title = unit["text"].strip()
+        match = re.fullmatch(r"(\d{1,2})(?:\.(\d{1,2}))?[.)、]?\s+\S.{0,145}", title)
+        if not match:
+            continue
+        parent, child = match.groups()
+        if child is None:
+            if int(parent) != major + 1:
+                return []
+            major, minor = int(parent), 0
+        else:
+            if not major or int(parent) != major or int(child) != minor + 1:
+                return []
+            minor = int(child)
+        hints.append({"index": index, "title": title, "page": unit["page"],
+                      "level": 2 if child else 1})
+    return hints if major >= 2 else []
+
+
+def agenda_hints(material):
+    """Preserve early agenda bullets even if a long keyword list crowds them out of page cards."""
+    labels = []
+    start = None
+    for unit in material["units"]:
+        text = unit["text"].strip()
+        if start is None:
+            if unit["page"] > 10:
+                break
+            if unit["kind"] in {"heading", "title"} and re.fullmatch(
+                    r"(?:outline|agenda|contents|table of contents|目录|提纲|课程大纲)[:：]?", text, re.I):
+                start = unit["page"]
+        elif unit["page"] != start or unit["kind"] in {"heading", "title"}:
+            break
+        elif unit["kind"] == "text":
+            for line in text.splitlines():
+                item = re.fullmatch(r"\s*([•●▪–-]|\d{1,2}[.)、]|[ü✓✔◦])\s*(.{2,120})", line)
+                if item:
+                    indent = "  - " if item[1] in "ü✓✔◦" else ""
+                    labels.append(indent + item[2].strip())
+    return labels if len(labels) >= 2 else []
+
+
+def _page_hints(rows, heads):
+    """Keep source prose around headings and derivations, even on a table-heavy page."""
+    headings = {h["index"] for h in heads}
+    content = [(i, u) for i, u in rows if i not in headings and
+               u["kind"] not in _OTHER | {"page_footnote", "visual_reference"}]
+    # Captions and figure IDs have their own inventory. Keep a visual hint
+    # when it is the only description, but do not let it displace the lesson.
+    prose = [(i, re.sub(r"</?div\b[^>]*>", "", u["text"]) if u["kind"] == "code" else u["text"])
+             for i, u in content if u["kind"] in {"text", "paragraph", "code", "list"}
+             and not re.match(r"\s*https?://", u["text"])]
+    if not prose:
+        prose = [(i, re.sub(r"<[^>]+>", " ", u["text"]) if u["kind"] == "table" else u["text"])
+                 for i, u in content]
+    if not prose:
+        return []
+    equations = {i for i, u in content if u["kind"] == "equation"}
+    dense = sum(len(t) for _, t in prose) > 480
+
+    # Select across the page rather than spending both ends on boilerplate.
+    selected = {prose[0][0], prose[-1][0]}
+    middle, snippet = prose[len(prose) // 2]
+    if dense and _excerpt(snippet, 160) not in {_excerpt(prose[j][1], 160) for j in (0, -1)}:
+        selected.add(middle)
+    # A short label introducing a definition or step is usually more useful
+    # than a page midpoint. Keep its own source anchor.
+    labelled = [i for i, t in prose if re.match(r"^[^:：\n]{2,36}[:：]\s*\S", t)]
+    selected.update(labelled[:2])
+    last = rows[0][0] - 1
+    for i, _ in prose:
+        if any(last < h < i for h in headings):
+            selected.add(i)
+        last = i
+    # Keep both sides of a displayed derivation as an anchor for its meaning.
+    near_formula = {i for i, _ in prose if i - 1 in equations or i + 1 in equations}
+    if near_formula:
+        selected.update((min(near_formula), max(near_formula)))
+    # A parser can split a sentence across two adjacent text blocks. Keep
+    # one continuation under its own anchor, without reaching past a heading.
+    if dense:
+        follow = {j for (i, left), (j, right) in zip(prose, prose[1:])
+                  if i in selected and j == i + 1 and len(left) <= 160
+                  and re.search(r"[\w,，]$", left.strip())
+                  and re.match(r"[a-z0-9\u4e00-\u9fff]", right.lstrip())}
+        selected.update(follow)
+    return [{"index": i, "text": _excerpt(t, 260 if i in near_formula else 160)}
+            for i, t in prose if not dense or i in selected]
+
+
 def page_cards(material,units):
     """Compact structural projection, not a new source of factual claims."""
     by_page=defaultdict(list)
@@ -107,29 +206,80 @@ def page_cards(material,units):
     for page,rows in by_page.items():
         first=rows[0][0]
         heads=[{"index":i,"title":_excerpt(u["text"],180),"level":hd[i]} for i,u in rows if i in hd]
-        text=[(i,u["text"]) for i,u in rows if i not in hd and u["kind"] not in _OTHER]
-        raw=sum(len(u["text"]) for _,u in rows)
-        sampled=text if raw<=480 else text[:1]+(text[-1:] if len(text)>1 else [])
-        # Dense slides/pages may contain multiple ideas without heading markup.
-        # Include short neighborhood hints at parsed heading boundaries, and
-        # surface leading continuation prose before a page's first heading even
-        # when a floating table/figure occupies rows[0].
         has_leading_continuation = bool(previous and (not heads or heads[0]["index"] > first))
-        if heads and heads[0]["index"] > first:
-            lead = next(((i, u["text"]) for i, u in rows
-                         if i < heads[0]["index"] and i not in hd and u["kind"] not in _OTHER | {"table", "image", "chart"}), None)
-            if lead and lead[0] not in {i for i, _ in sampled}:
-                sampled.append(lead)
-        for h in heads:
-            nearby=next(((i,t) for i,t in text if h["index"]<i<=h["index"]+2),None)
-            if nearby and nearby[0] not in {i for i,_ in sampled}:
-                sampled.append(nearby)
         cards.append({"page":page,"first_index":first,"headings":heads,"continued_from":previous if has_leading_continuation else "",
-                      "hints":[{"index":i,"text":_excerpt(t,160 if raw<=480 else 125)} for i,t in sorted(sampled)],
+                      "hints":_page_hints(rows, heads),
                       "visuals":len(visual[page]),"caption_hints":[s for s in visual[page] if s][:3]})
         if heads:
             previous=heads[-1]["title"]
     return cards
+
+
+class CardChapter(Contract):
+    title: str = Field(min_length=1, max_length=180)
+    question: str = Field(min_length=1, max_length=240)
+    start_anchor: str
+    shared_anchors: list[str] = Field(default_factory=list, max_length=1000)
+    sections: list[OutlineSection] = Field(default_factory=list, max_length=100)
+    goal: LearningGoal
+
+
+class CardOutline(AtomicOutline):
+    atomics: list[CardChapter] = Field(min_length=1, max_length=100)
+
+
+def label_card_anchors(cards, toc):
+    """Replace bare unit offsets in the outgoing cards with page-local labels."""
+    anchors = {}
+    for card in cards:
+        first = card.pop("first_index")
+        page = card["page"]
+        card["anchor"] = f"p{page}"
+        anchors[card["anchor"]] = first
+        for entry in card["headings"] + card["hints"]:
+            offset = entry.pop("index") - first
+            entry["anchor"] = f"p{page}.{offset + 1}" if offset else card["anchor"]
+            anchors[entry["anchor"]] = first + offset
+    by_index = {index: label for label, index in anchors.items()}
+    for entry in toc:
+        entry["anchor"] = by_index[entry.pop("index")]
+    return anchors
+
+
+def label_figures(inventory, cards):
+    """Expose selectable handles beside their source text, including empty pages."""
+    by_page = defaultdict(list)
+    mapping = {}
+    for i, row in enumerate(inventory, 1):
+        label = f"img{i}"
+        mapping[label] = row["id"]
+        row["id"] = label
+        by_page[row["page"]].append(label)
+    for card in cards:
+        # Some parsed tables have text but no selectable original. A count
+        # of detected regions would incorrectly advertise them as pictures.
+        card["visuals"] = by_page[card["page"]]
+    return mapping
+
+
+def resolve_card_anchors(payload, anchors, figure_ids):
+    """Only displayed destinations may enter the immutable source partition."""
+    outline = _parse(CardOutline, payload)
+    check_learning_goals([chapter.goal for chapter in outline.atomics], figure_ids.keys())
+    plan = outline.model_dump()
+    for number, chapter in enumerate(plan["atomics"], 1):
+        goal = chapter["goal"]
+        goal["required_figure_ids"] = [figure_ids[key] for key in goal["required_figure_ids"]]
+        start = chapter.pop("start_anchor")
+        shared = chapter.pop("shared_anchors")
+        if start not in anchors or any(key not in anchors for key in shared):
+            rejected("GENERATION_INVALID_EVIDENCE",
+                     f"Chapter {number} references an unknown anchor. Copy start_anchor from the "
+                     "relevant page card or heading and omit unnecessary shared_anchors.")
+        chapter["start_index"] = anchors[start]
+        chapter["shared_indices"] = [anchors[key] for key in shared]
+    return plan
+
 
 def boundary_context(units,payload):
     """Bounded original excerpts for a rejected proposal; never send the whole PDF on retry."""

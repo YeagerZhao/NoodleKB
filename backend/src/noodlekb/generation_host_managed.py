@@ -12,6 +12,7 @@ from .generation_managed_figures import (figure_result, public_inspection, inspe
 from .generation_models import GenerationJob
 from .generation_reading_export import CLEAN_READER_POLICY, READER_POLICY
 from .generation_render import render_note
+from .generation_topics import topic_progress
 from .note_contracts import require_owner
 from .note_files import normalize_note_path
 from .note_operations import now
@@ -46,7 +47,6 @@ def _checked(app, actor, session, job_id):
     return row, material, state
 
 
-INPUTS = {"reader_policy": READER_POLICY}
 
 
 def _delivery_inputs(row):
@@ -74,6 +74,7 @@ def prepare(app,actor,job_id,target):
         inputs=_delivery_inputs(row)|{"document_kind":row.input.get("document_kind"),"grouped_figure_displays":True}
     atoms = _bodies(state,state["plan"])
     rendered = render_note(state["plan"],atoms,material,advisory=True)
+    topics = topic_progress(state.get("topic_proposals"), state["plan"], atoms, rendered, state.get("repair"))
     # This is a distinct explicit step, never invoked in H2 submit or in G3-A.
     record = prepare_managed_note(service, app.state.generation.pdf_parser, rendered, inputs,
                         state["plan"], atoms,material,job_id=job_id,target=path)
@@ -86,7 +87,7 @@ def prepare(app,actor,job_id,target):
         if existing and existing["prepared"]["target"] != path:
             raise KnowledgeError("FIGURE_DELIVERY_CHANGED","该候选已绑定其它目标。",409)
         if not existing:
-            extra = {"managed_preparation":record}
+            extra = {"managed_preparation":record} | topics
             if not record["blockers"] and not record["prepared"]["prepared"]["figures"]:
                 prep=record["prepared"]
                 ready=figure_result(record, {"prepared_sha256":prep["prepared"]["prepared_sha256"],
@@ -106,6 +107,12 @@ def status(row):
     saved=row.progress.get("managed_saved")
     if saved:
         return {"generation_state":"complete","save_state":"saved","saved_ref":saved}
+    prepared = row.progress.get("managed_preparation")
+    if prepared and not delivery and not issues and not row.progress.get("managed_review"):
+        figures = prepared["prepared"]["prepared"]["figures"]
+        if figures:
+            return {"generation_state": "draft", "save_state": "blocked",
+                    "review_required": True, "figure_count": len(figures)}
     return {"generation_state":"complete" if delivery else "draft",
             "save_state":"ready" if delivery else "blocked",
             **({"delivery_sha256":delivery["delivery_sha256"],"target":delivery["target"]} if delivery else {}),

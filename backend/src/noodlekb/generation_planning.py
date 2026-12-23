@@ -151,21 +151,29 @@ def reading_omission_candidates(material):
     return out
 
 
+def check_learning_goals(goals, visuals):
+    """Apply the same contract during planner correction and final compilation."""
+    _unique([goal.goal_id for goal in goals], "GENERATION_INVALID_PLAN")
+    for number, goal in enumerate(goals, 1):
+        for point in goal.must_cover:
+            checked_section_text(point, title=True)
+        _unique(goal.must_cover, "GENERATION_INVALID_PLAN")
+        _unique(goal.required_figure_ids)
+        invalid = [i for i, key in enumerate(goal.required_figure_ids, 1) if key not in visuals]
+        if invalid:
+            rejected("GENERATION_INVALID_EVIDENCE",
+                     f"Chapter {number} required_figure_ids entries {invalid} (1-based) are outside the inventory. Copy exact IDs "
+                     "from available_figure_ids for that example. Use [] if none exist.",
+                     issue="unknown_figure")
+
+
 def checked_section_plan(payload, material):
     rows = payload.get("sections", ()) if isinstance(payload, dict) else ()
     goals = isinstance(rows, list) and any(isinstance(row, dict) and "goal" in row for row in rows)
     plan = _parse(GoalSectionLecturePlan if goals else SectionLecturePlan, payload)
     if goals:
-        _unique([s.goal.goal_id for s in plan.sections], "GENERATION_INVALID_PLAN")
-        visuals = {v["visual_id"] for v in material.get("visuals", ())}
-        for section in plan.sections:
-            goal = section.goal
-            for point in goal.must_cover:
-                checked_section_text(point, title=True)
-            _unique(goal.must_cover, "GENERATION_INVALID_PLAN")
-            _unique(goal.required_figure_ids)
-            if not set(goal.required_figure_ids) <= visuals:
-                rejected("GENERATION_INVALID_EVIDENCE", "Required figure is outside the fixed source.")
+        check_learning_goals([s.goal for s in plan.sections],
+                             {v["visual_id"] for v in material.get("visuals", ())})
     units = {unit["unit_id"]: unit for unit in material["units"]}
     checked_section_text(plan.title, title=True)
     _unique([section.section_key for section in plan.sections], "GENERATION_INVALID_PLAN")

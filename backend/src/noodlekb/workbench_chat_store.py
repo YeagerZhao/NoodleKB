@@ -14,9 +14,12 @@ from .access import require_read
 from .errors import KnowledgeError
 from .generation_models import GenerationJob
 from .models import Base, FileRevision, ParsedView
+from .organization_store import plans
+from .workbench_agent_context import HISTORY_WINDOW
 
 threads = Table(
     "workbench_chat_threads", Base.metadata,
+    Column("project_id", String(36)),
     Column("thread_id", String(36), primary_key=True),
     Column("owner_id", String(72), nullable=False),
 )
@@ -48,9 +51,12 @@ class ExecutionEnded(Exception):
 LEASE_SECONDS = 120
 ACTIVE = "running"
 CHAT_GENERATION_PREFIX = "chat-gen:"
+# A turn checkpoints the proposed ID before it builds the plan. Only published
+# plans are receipts. A cancellation must still shadow older executable plans.
+_PUBLISHED_PLANS = select(plans.c.plan_id).where(plans.c.state.in_(("READY", "REJECTED")))
 TERMINAL = {
     "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
-    "forbidden", "failed", "interrupted", "edit_preview", "generation_ready", "organization",
+    "forbidden", "failed", "interrupted", "edit_preview", "generation_ready", "organization", "task_status",
 }
 
 
@@ -73,13 +79,34 @@ def authorized(session, actor, scope):
         require_read(session, actor, file_id, revision_id, view_id)
 
 
+def authorize_turn(session, actor, row):
+    scope = row["scope"]
+    authorized(session, actor, scope)
+    if scope:
+        from .project_chat import check_project_scope
+        from .project_scope import projects
+        prefix = session.scalar(select(projects.c.prefix).join(threads, threads.c.project_id == projects.c.id)
+                                .where(threads.c.thread_id == row["thread_id"]))
+        if prefix:
+            try:
+                check_project_scope(session, prefix, scope)
+            except KnowledgeError:
+                raise KnowledgeError("PROJECT_SCOPE", "资料已移出当前项目。", 403) from None
+
+
 def project(session, actor, row):
     data = {key: row[key] for key in ("thread_id", "turn_id", "status", "stage", "sequence")}
     try:
-        authorized(session, actor, row["scope"])
+        authorize_turn(session, actor, row)
     except KnowledgeError:
         return {**data, "status": "forbidden", "question": None, "result": None}
     result = row["result"]
+    if result and row["status"] in ("failed", "interrupted"):
+        # Keep a completed move when its follow-up answer failed. Suppress a
+        # reservation that never produced a plan, including in pre-fix history.
+        plan_id = result.get("organization", {}).get("plan_id")
+        if plan_id and not session.scalar(_PUBLISHED_PLANS.where(plans.c.plan_id == plan_id)):
+            result = {key: value for key, value in result.items() if key != "organization"} or None
     if row["status"] == "generation_ready":
         # The durable job key is the link. No second write after accepting a job.
         key = CHAT_GENERATION_PREFIX + row["turn_id"]
@@ -104,13 +131,32 @@ def _one(session, condition):
     return session.execute(select(turns).where(condition)).mappings().first()
 
 
+def _latest_plan_turn(actor, thread_id):
+    return select(turns).where(
+        turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id,
+        turns.c.status.not_in((ACTIVE, "forbidden")),
+        turns.c.result["organization"]["plan_id"].astext.in_(_PUBLISHED_PLANS),
+    ).order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(1)
+
+
+def last_focus(session, actor, thread_id, turn_id=None):
+    """A comparison only. A historical scope never grants read access."""
+    scope = session.scalar(select(turns.c.scope).where(
+        turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id, turns.c.turn_id != turn_id,
+        func.jsonb_array_length(turns.c.scope) > 0,
+    ).order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(1))
+    return tuple(map(tuple, scope or ()))
+
+
 class ChatStore:
     def __init__(self, engine):
         self.engine = engine
 
-    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None, resolve_task=None, context_key=None):
+    def submit(self, actor, thread_id, client_turn_id, question, scope, allow_generation_cloud=False, *, browse_scope=None, resolve_scope=None, edit_target=None, authorized_preset=None, resolve_task=None, context_key=None, project_id=None):
         actor_id = owner(actor)
         identity = [thread_id, question, scope if browse_scope is None else browse_scope]
+        if project_id:
+            identity.append({"project": project_id})
         if allow_generation_cloud:
             identity.append(True)
         if edit_target:
@@ -120,8 +166,8 @@ class ChatStore:
         if authorized_preset:
             # Preserve existing query-only receipts across upgrades. Enhanced adds permissions.
             identity.append({"query_cloud": True})
-            if authorized_preset == "enhanced":
-                identity.append({"preset": "enhanced"})
+            if authorized_preset in {"enhanced", "auto"}:
+                identity.append({"preset": authorized_preset})
         fingerprint = sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         with Session(self.engine) as session, session.begin():
             # Same client's retry serializes before any thread can be created.
@@ -141,7 +187,7 @@ class ChatStore:
                 authorized(session, actor, scope)
             if thread_id:
                 locked = session.scalar(select(threads.c.thread_id).where(
-                    threads.c.thread_id == thread_id, threads.c.owner_id == actor_id,
+                    threads.c.thread_id == thread_id, threads.c.owner_id == actor_id, threads.c.project_id == project_id,
                 ).with_for_update())
                 if locked is None:
                     raise missing()
@@ -151,11 +197,18 @@ class ChatStore:
                     raise KnowledgeError("CHAT_THREAD_BUSY", "这段会话还有一轮正在处理。", 409)
             else:
                 thread_id = str(uuid4())
-                session.execute(insert(threads).values(thread_id=thread_id, owner_id=actor_id))
+                session.execute(insert(threads).values(thread_id=thread_id, owner_id=actor_id, project_id=project_id))
             context = None
             if resolve_task is not None:
                 scope, task = resolve_task(session, thread_id, scope)
                 context = {"task": task}
+            if project_id:
+                from .project_chat import check_project_scope
+                from .project_scope import projects
+                prefix = session.scalar(select(projects.c.prefix).where(projects.c.id == project_id))
+                if not prefix:
+                    raise missing()
+                check_project_scope(session, prefix, scope)
             turn_id, execution_id = str(uuid4()), str(uuid4())
             row = session.execute(insert(turns).values(
                 thread_id=thread_id, turn_id=turn_id, owner_id=actor_id, client_turn_id=client_turn_id,
@@ -173,8 +226,20 @@ class ChatStore:
                 raise missing()
             criterion = turns.c.thread_id == thread_id
             _expire(session, criterion)
-            rows = session.execute(select(turns).where(criterion).order_by(
-                turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(50)).mappings().all()
+            # Keep unresolved decisions reachable even after 50 later turns.
+            # Read them and the latest plan in the same snapshot as the window.
+            recent = select(turns.c.turn_id).where(criterion).order_by(
+                turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(50)
+            visible = turns.c.turn_id.in_(recent)
+            if actor.is_owner:
+                latest = _latest_plan_turn(actor, thread_id).with_only_columns(turns.c.turn_id)
+                visible |= turns.c.turn_id == latest.scalar_subquery()
+                visible |= ((turns.c.status == "edit_preview") &
+                            (turns.c.result["proposal"]["state"].astext == "pending"))
+                visible |= ((turns.c.status == "generation_ready") &
+                            (turns.c.result["continuation"]["state"].astext == "waiting"))
+            rows = session.execute(select(turns).where(criterion, visible).order_by(
+                turns.c.created_at.desc(), turns.c.turn_id.desc())).mappings().all()
             return [project(session, actor, row) for row in reversed(rows)]
 
     def read_receipt(self, actor, client_turn_id):
@@ -194,27 +259,38 @@ class ChatStore:
             return tuple(map(tuple, row["scope"]))
 
     def model_history(self, actor, thread_id, turn_id, scope):
-        allowed = set(scope)
+        """Filter before LIMIT. A thread never transfers context across scopes or revisions."""
+        if not scope:
+            return []
         with Session(self.engine) as session, session.begin():
-            authorized(session, actor, scope)
-            rows = session.execute(select(turns).where(
-                turns.c.thread_id == thread_id, turns.c.owner_id == owner(actor),
-                turns.c.turn_id != turn_id, turns.c.status.in_(("answered", "partial")),
-            ).order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(8)).mappings().all()
+            authorize_turn(session, actor, {"thread_id": thread_id, "scope": scope})
+            same = (turns.c.thread_id == thread_id) & (turns.c.owner_id == owner(actor)) & (
+                turns.c.turn_id != turn_id)
+            order = (turns.c.created_at.desc(), turns.c.turn_id.desc())
+            previous = session.scalar(select(turns.c.turn_id).where(same).order_by(*order).limit(1))
+            rows = session.execute(select(
+                turns.c.turn_id, turns.c.question, turns.c.result["paragraphs"].label("paragraphs"),
+                turns.c.result["evidence"].label("evidence")
+            ).where(same, turns.c.scope == [list(ref) for ref in scope],
+                    turns.c.status.in_(("answered", "partial")))
+                .order_by(*order).limit(HISTORY_WINDOW)).mappings().all()
             return [{"question": row["question"], "answer": "\n".join(
-                p["text"] for p in row["result"]["paragraphs"])[:2000]}
-                for row in reversed(rows) if set(map(tuple, row["scope"])) <= allowed]
+                p["text"] for p in row["paragraphs"] or ()),
+                "immediate": row["turn_id"] == previous, "evidence": row["evidence"]}
+                for row in reversed(rows)]
+
+    def last_focus(self, actor, thread_id, turn_id):
+        with Session(self.engine) as session:
+            return last_focus(session, actor, thread_id, turn_id)
 
     def last_plan(self, actor, thread_id):
         """Only a server-recorded receipt in this owner's thread can bind a follow-up."""
         if not actor.is_owner:
             return None
         with Session(self.engine) as session:
-            row = session.execute(select(turns.c.result, turns.c.scope).where(
-                turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id,
-                turns.c.status.not_in((ACTIVE, "forbidden")),
-                turns.c.result["organization"]["plan_id"].astext.is_not(None),
-            ).order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(1)).first()
+            row = session.execute(
+                _latest_plan_turn(actor, thread_id).with_only_columns(turns.c.result, turns.c.scope)
+            ).first()
             if row:
                 authorized(session, actor, row.scope)
                 org = row.result["organization"]
@@ -257,7 +333,7 @@ class ChatStore:
                        (turns.c.lease_expires_at > func.clock_timestamp()))
             if row is None:
                 raise ExecutionEnded
-            authorized(session, actor, row["scope"])
+            authorize_turn(session, actor, row)
 
     def advance(self, actor, turn_id, execution_id, stage, *, result=None, timing=None):
         lease = (turns.c.turn_id == turn_id) & (turns.c.owner_id == owner(actor)) & (
@@ -268,7 +344,7 @@ class ChatStore:
             if row is None:
                 return False
             if stage != "forbidden":
-                authorized(session, actor, row["scope"])
+                authorize_turn(session, actor, row)
             seq = row["sequence"] + 1
             terminal = stage in TERMINAL
             fields = {"timing": timing} if timing is not None else {}
@@ -276,4 +352,17 @@ class ChatStore:
                 lease, turns.c.sequence == row["sequence"], turns.c.lease_expires_at > func.clock_timestamp(),
             ).values(stage=stage, sequence=seq, status=stage if terminal else ACTIVE,
                      result=result if terminal else row["result"], events=row["events"] + [_event(seq, stage, **fields)]))
+            # Consume the original request atomically with its child result. A lost
+            # reply must never leave an apparently runnable second preview.
+            continuation = (result or {}).get("continuation") if terminal else None
+            if change.rowcount and continuation and continuation["origin_turn_id"] != turn_id:
+                origin = turns.c.turn_id == continuation["origin_turn_id"]
+                original = session.scalar(select(turns.c.result).where(
+                    origin, turns.c.thread_id == row["thread_id"], turns.c.owner_id == owner(actor),
+                    turns.c.result["continuation"]["state"].astext == "waiting",
+                ).with_for_update())
+                if original is None:
+                    raise ExecutionEnded
+                session.execute(update(turns).where(origin).values(
+                    result={**original, "continuation": continuation | {"followup_turn_id": turn_id}}))
             return change.rowcount == 1

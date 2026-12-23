@@ -57,3 +57,39 @@ def test_reader_policy_binds_clean_output_and_preserves_trace_metadata():
     assert actual["manifest"]["atoms"] == note["manifest"]["atoms"]
     assert actual["manifest"]["markdown_sha256"] == sha256(actual["markdown"].encode()).hexdigest()
     assert actual["manifest"]["evidence_render_sha256"] == sha256(raw.encode()).hexdigest()
+
+
+def test_new_reader_removes_only_bilingual_echo_without_changing_frozen_evidence():
+    from hashlib import sha256
+    from noodlekb.generation_reading_export import CLEAN_READER_POLICY, apply_reader_policy
+
+    prefix = "# 分类\n\n## 方法\n\n### SVM与核函数\n\n"
+    title = "**SVM 与核函数**\n\n"
+    body = "核函数定义相似性。\n\n**SVM 与核函数**\n\n见下文。\n"
+    raw = prefix + "<!-- noodlekb-block:a/b/c -->\n" + title + body
+    original = {"markdown": raw, "manifest": {}}
+    legacy = {"reader_policy": CLEAN_READER_POLICY}
+    new = legacy | {"clean_reading_labels": True}
+    prior = apply_reader_policy(original, legacy)
+    actual = apply_reader_policy(original, new)
+    assert prior["markdown"] == prefix + title + body
+    assert actual["markdown"] == prefix + body
+    assert actual["manifest"]["markdown_sha256"] == sha256(actual["markdown"].encode()).hexdigest()
+    assert actual["manifest"]["evidence_render_sha256"] == prior["manifest"]["evidence_render_sha256"]
+    assert apply_reader_policy(original, legacy) == prior
+    assert apply_reader_policy(original, new) == actual
+    assert original["markdown"] == raw
+
+
+def test_reader_preserves_distinct_labels_code_and_title_only_blocks():
+    samples = [
+        ("### AB测试", "**A B 测试**\n\n词间空格有意义。"),
+        ("### PCA方差", "**PCA 方差对照**\n\n这里有新内容。"),
+        ("### SVM与核函数", "**SVM 与核函数**"),
+        ("### 例子", "~~~md\n### SVM与核函数\n\n<!-- noodlekb-block:x/y/z -->\n"
+         "**SVM 与核函数**\n\n保留代码。\n~~~"),
+    ]
+    for heading, body in samples:
+        raw = heading + "\n\n<!-- noodlekb-block:a/b/c -->\n" + body + "\n"
+        text, _ = export_reading(raw, "", clean_reading_labels=True)
+        assert text == heading + "\n\n" + body + "\n"

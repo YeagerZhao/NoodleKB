@@ -1,9 +1,75 @@
 import json
 
+import pytest
+
+from noodlekb.errors import KnowledgeError
 from noodlekb.generation_atomic_outline import ATOMIC_OUTLINE_VERSION
 from noodlekb.generation_model import GenerationModel
 from noodlekb.generation_planning import SECTION_PLAN_VERSION
 from test_section_model import CapturingClient
+
+
+def test_dense_cards_keep_derivation_context_and_final_rule_over_visual_placeholders():
+    from noodlekb.generation_structure_cards import page_cards
+
+    rows = [("table", "<table>" + "floating rows " * 30),
+            ("text", "The construction starts with " + "a component " * 14 + "and a projection."),
+            ("equation", "y = P(x)"),
+            ("text", "Projection maps the representation into the next space."),
+            ("heading", "Validation"), ("text", "Check the example. " * 18),
+            ("text", "Reject an input outside the domain."),
+            ("visual_reference", "location only")]
+    units = [dict(unit_id=str(i), page=1, kind=kind, text=text) for i, (kind, text) in enumerate(rows)]
+    card, = page_cards({}, units)
+    hints = {h["index"]: h["text"] for h in card["hints"]}
+    assert hints[1].endswith("and a projection.") and hints[3].startswith("Projection")
+    assert hints[5].startswith("Check") and hints[6].startswith("Reject")
+    assert 0 not in hints and 7 not in hints
+
+
+def test_algorithm_keeps_its_condition_on_a_page_with_prose():
+    from noodlekb.generation_structure_cards import page_cards
+
+    units = [dict(unit_id="a", page=1, kind="text", text="Sort the input first."),
+             dict(unit_id="b", page=1, kind="code",
+                  text='<div class="mineru-algorithm">if a < b and c > d: emit(a)</div>')]
+    card, = page_cards({}, units)
+    assert card["hints"][-1] == {"index": 1, "text": "if a < b and c > d: emit(a)"}
+
+
+def test_dense_card_preserves_split_premise_without_swallowing_its_source_anchor():
+    from noodlekb.generation_structure_cards import page_cards
+
+    parts = ["The measurements were taken at a constant pressure of",
+             "2 bar. Only the temperature varied.", "Repeated details. " * 30,
+             "Other observations.", "End of the experiment."]
+    units = [dict(unit_id=str(i), page=1, kind="text", text=part) for i, part in enumerate(parts)]
+    card, = page_cards({}, units)
+    assert card["hints"][:2] == [{"index": i, "text": parts[i]} for i in (0, 1)]
+
+
+def test_agenda_only_carries_source_list_under_the_outline_heading():
+    from noodlekb.generation_structure_cards import agenda_hints
+
+    data = mat()
+    data["units"][2]["text"] = "• Concepts\n• Process"
+    assert not agenda_hints(data)
+    data["units"][1]["text"] = "Outline"
+    data["units"][4]["text"] = "• An ordinary content bullet"
+    assert agenda_hints(data) == ["Concepts", "Process"]
+    data["units"][2]["text"] = "• Concepts\nüFirst method\n✓ Second method\n• Process"
+    assert agenda_hints(data) == ["Concepts", "  - First method", "  - Second method", "Process"]
+
+
+def test_numbered_paper_titles_recover_flattened_hierarchy_only_in_order():
+    from noodlekb.generation_structure_cards import numbered_heading_hints
+
+    units = [dict(unit_id=str(i), page=i//2 + 1, kind="heading", text=t)
+             for i, t in enumerate(("Title", "1 Background", "2 Model", "2.1 Setup", "2.2 Fitting", "3 Evaluation"))]
+    found = numbered_heading_hints({}, units)
+    assert [(h["index"], h["level"]) for h in found] == [(1, 1), (2, 1), (3, 2), (4, 2), (5, 1)]
+    units[4]["text"] = "3.2 Fitting"
+    assert not numbered_heading_hints({}, units)
 
 
 def mat():
@@ -79,3 +145,40 @@ def test_outline_hints_bind_numbered_or_markup_heading_to_exact_page_only():
         {"title":"Examples","page":4,"level":1},
         {"title":"Tradeoffs","page":3,"level":0}])
     assert [(h["title"],h["index"]) for h in out]==[("Introduction",1),("Tradeoffs",5)]
+
+
+def test_compact_model_anchors_cover_the_right_pages_and_split_inside_a_page():
+    from noodlekb.generation_atomic_parallel import compile_outline
+    from noodlekb.generation_workflow_v4 import LECTURE_FIGURE_POLICY
+
+    material = mat() | {"lecture_figure_policy": LECTURE_FIGURE_POLICY}
+    chapters = [{"title": name, "question": name, "start_anchor": anchor,
+                 "goal": {"goal_id": name, "must_cover": [name]}}
+                for name, anchor in [("Mechanism", "p2"), ("Examples", "p3"), ("Tradeoffs", "p3.3")]]
+    chapters[-1]["shared_anchors"] = ["p2.2"]
+    client = CapturingClient({"version": ATOMIC_OUTLINE_VERSION, "title": "Source", "atomics": chapters})
+    model = GenerationModel(client, plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
+    outline = model.plan_atomic_outline(material, lambda: True, compact=True, source_outline=toc())
+    request = json.loads(client.messages[0][1]["content"])
+    assert [h["anchor"] for h in request["inputs"]["verified_toc_anchors"]] == ["p2", "p3", "p3.3"]
+    assert "start_index" not in str(request)
+    # Page 3 starts at offset 2; raw offset 3 is the continuation of Examples.
+    plan, _ = compile_outline(outline, material)
+    tasks = [section["tasks"][0] for section in plan["sections"]]
+    assert [t["primary_unit_ids"] for t in tasks] == [["a", "b"], ["c", "d"], ["e", "f"]]
+    assert tasks[-1]["shared_unit_ids"] == ["b"]
+
+
+@pytest.mark.parametrize("boundary", [{"start_index": 3}, {"start_anchor": "p3.5"},
+                                       {"start_anchor": "p3", "shared_anchors": ["p4"]}])
+def test_compact_planner_cannot_turn_page_numbers_or_invented_anchors_into_legal_offsets(boundary):
+    chapters = [{"title": "Mechanism", "question": "How?", "start_anchor": "p2",
+                 "goal": {"goal_id": "one", "must_cover": ["Explanation"]}},
+                {"title": "Examples", "question": "Which?", **boundary,
+                 "goal": {"goal_id": "two", "must_cover": ["Cases"]}}]
+    client = CapturingClient({"version": ATOMIC_OUTLINE_VERSION, "title": "Source", "atomics": chapters})
+    model = GenerationModel(client, plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
+    with pytest.raises(KnowledgeError) as exc:
+        model.plan_atomic_outline(mat(), lambda: True, compact=True)
+    assert exc.value.code in {"GENERATION_INVALID_OUTPUT", "GENERATION_INVALID_EVIDENCE"}
+    assert len(client.messages) == 2

@@ -31,6 +31,27 @@ def test_outline_only_fans_out_at_atomic_boundaries():
     assert [s["title"] for s in payload["atomic_reader_sections"][b["atom_key"]].values()] == ["Setup", "Result"]
 
 
+def test_later_page_illustrating_an_earlier_goal_is_available_to_its_writer():
+    from noodlekb.generation_workflow_v4 import SHARED_FIGURE_POLICY
+
+    material, wire = sample()
+    material.update(figure_binding_policy=SHARED_FIGURE_POLICY, page_count=3,
+                    visuals=[{"visual_id": "v", "page": 3, "type": "image"}])
+    material["units"].append({"unit_id": "v", "kind": "visual_evidence", "page": 3,
+                              "text": "Example of the definition."})
+    for i, row in enumerate(wire["atomics"]):
+        row["goal"] = {"goal_id": f"goal-{i}", "must_cover": [row["title"]],
+                       "required_figure_ids": ["v"] if i == 0 else []}
+    outline = checked_atomic_outline(wire, material, omissions={"pn": "Layout"})
+    plan, _ = compile_outline(outline, material)
+    first, second = compiled_atoms(plan)
+    assert first["goal"]["required_figure_ids"] == ["v"]
+    assert set(first["shared_unit_ids"]) == {"v", "c"}
+    assert second["goal"]["required_figure_ids"] == [] and "v" in second["primary_unit_ids"]
+    assert outline["atomics"][0]["shared_unit_ids"] == []
+    assert compile_outline(outline, material)[0] == plan
+
+
 def test_compact_heading_after_preface_preserves_prefix_and_real_boundaries():
     material, wire = sample()
     a, b = wire["atomics"]

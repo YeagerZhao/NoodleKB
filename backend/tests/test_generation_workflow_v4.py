@@ -128,6 +128,148 @@ def test_cross_section_projection_omits_unrelated_nonadjacent_but_keeps_remote_d
     assert [r["section_key"] for r in actual["related_sections"]] == ["s0","s2","s4"]
 
 
+def test_one_review_uses_cited_text_once_and_does_not_forward_speculative_corrections():
+    plan, material = case()
+    material["preserve_planned_blocks"] = True
+    task = compiled_atoms(plan)[1]
+    body = draft(task)
+    for block in body["blocks"]:
+        block["evidence_ids"] = ["b"]
+    client = CapturingClient({"passed": True, "checked_atom_keys": [task["atom_key"]], "issues": []})
+    model = GenerationModel(client, plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
+    model.review_candidate(material, plan, [body], "", lambda: True)
+    assert len(client.messages) == 1
+    inputs = json.loads(client.messages[0][-1]["content"])["inputs"]
+    excerpt, = inputs["source_excerpts"]
+    assert excerpt["text"] == "Case setup" and excerpt["page"] == 2
+    assert excerpt["blocks"] == [task["atom_key"] + "/" + k for k in task["block_keys"]]
+    request = {"targets": [{"issues": [{"rule_id": "needs_source", "evidence": "Check this value",
+                                       "suggestion": "Replace with a guessed value."}]}]}
+    client.payload = {"patches": []}
+    model.repair_blocks(request, lambda: True)
+    sent = json.loads(client.messages[-1][-1]["content"])["inputs"]
+    assert "guessed value" not in str(sent) and "Check this value" in str(sent)
+    assert "suggestion" in request["targets"][0]["issues"][0]
+
+
+def test_review_joins_only_consecutive_rows_addressed_to_the_same_source_and_block():
+    from noodlekb.generation_workflow_v4 import review_excerpts
+    plan, material = case()
+    body = draft(compiled_atoms(plan)[1])
+    first, second = body["blocks"]
+    first["evidence_ids"] = ["a", "b", "b2", "c"]
+    second["evidence_ids"] = ["shared"]
+    material["units"][3:3] = [
+        dict(unit_id="b2", page=2, kind="text", text="Next step"),
+        dict(unit_id="shared", page=2, kind="text", text="Different example"),
+    ]
+    rows = review_excerpts([body], material)
+    assert [(r["page"], r["text"]) for r in rows] == [
+        (1, "Definition"), (2, "Case setup\nNext step"), (2, "Different example"), (3, "Outcome")]
+    assert rows[1]["blocks"] != rows[2]["blocks"]
+
+
+def test_repair_prioritizes_contradiction_and_preserves_its_cited_tail_within_budget():
+    from noodlekb.generation_workflow_v4 import patch_request
+    plan, material = case()
+    atom = draft(compiled_atoms(plan)[1])
+    first, second = atom["blocks"]
+    issue = dict(atom_key=atom["atom_key"], severity="blocker", location=first["block_key"],
+                 rule_id="needs_source", evidence="An example needs context.")
+    conflict = dict(issue, location=second["block_key"], rule_id="factual_error",
+                    evidence="The final observation contradicts the conclusion.")
+    report = {"issues": [issue, conflict]}
+    targets = repair_targets(plan, [atom], report, limit=1, unit_limit=1, char_limit=17)
+    request, = patch_request(targets, [atom], material)
+    assert request["block_key"] == second["block_key"]
+    assert [u["text"] for u in request["units"]] == ["Case setup", "Outcome"]
+
+
+def test_review_locates_only_the_illustration_cited_by_this_block():
+    from noodlekb.generation_material import writing_unit
+    from noodlekb.generation_workflow_v4 import LECTURE_FIGURE_POLICY
+
+    plan, material = case()
+    material.update(lecture_figure_policy=LECTURE_FIGURE_POLICY, preserve_planned_blocks=True)
+    material["visuals"][0].update(type="image", caption="Exercise A")
+    image = {"unit_id": "case-figure", "kind": "visual_evidence", "page": 2,
+             "text": "A triangle with labeled vertices."}
+    material["units"].extend([image, dict(image, unit_id="unrelated", text="Another exercise.")])
+    body = draft(compiled_atoms(plan)[1])
+    body["blocks"][0].update(evidence_ids=["case-figure"], markdown=(
+        "Worked example.\n\n<!-- noodlekb-figure:single:case-figure -->\n\n"
+        "Next paragraph.\n\n<!-- noodlekb-figure:single:unrelated -->"))
+    before = deepcopy(body)
+    text = first_review_input(plan, [body], material)["markdown"]
+    assert text.index("Worked example.") < text.index("Exercise A") < text.index("Next paragraph.")
+    assert image["text"] not in writing_unit(image, material)["text"] and image["text"] not in text
+    assert "Another exercise" not in text and "noodlekb-figure" not in text and body == before
+
+
+@pytest.mark.parametrize("caption", ["Exercise", ""])
+def test_lecture_figure_reuses_pixels_without_repeating_model_inferences_as_source(caption):
+    from noodlekb.generation_material import writing_unit
+    from noodlekb.generation_workflow_v4 import LECTURE_FIGURE_POLICY, patch_request, review_excerpts
+
+    plan, material = case()
+    material.update(lecture_figure_policy=LECTURE_FIGURE_POLICY, preserve_planned_blocks=True)
+    material["visuals"][0].update(type="image", caption=caption)
+    hint = {"unit_id": "case-figure", "kind": "visual_evidence", "page": 2,
+            "text": "Inferred answer: 5 + 4 = 7"}
+    material["units"].extend([hint, {"unit_id": "native", "kind": "text", "page": 2, "text": "Exercise"}])
+    atom = draft(compiled_atoms(plan)[1])
+    b = atom["blocks"][0]
+    b["evidence_ids"] = ["case-figure"]
+    b["markdown"] += "\n\n<!-- noodlekb-figure:single:case-figure -->"
+    targets = {(atom["atom_key"], b["block_key"]): {"issues": [], "evidence_ids": b["evidence_ids"]}}
+    projected = writing_unit(hint, material)
+    assert projected["unit_id"] == "case-figure" and projected["page"] == 2
+    for view in (projected, first_review_input(plan, [atom], material), review_excerpts([atom], material),
+                 patch_request(targets, [atom], material)):
+        assert "5 + 4 = 7" not in str(view)
+    assert "5 + 4 = 7" in hint["text"]
+
+
+def test_approved_figure_reading_reaches_bound_writer_review_and_repair_only():
+    from noodlekb.generation_material import figure_readings
+    from noodlekb.generation_workflow_v4 import (
+        COMPARISON_POLICY, LECTURE_FIGURE_POLICY, patch_request, review_excerpts,
+    )
+
+    plan, material = case()
+    material.update(lecture_figure_policy=LECTURE_FIGURE_POLICY, preserve_planned_blocks=True,
+                    paragraph_figures=True, comparison_policy=COMPARISON_POLICY)
+    material["visuals"][0].update(type="image", caption="Exercise A")
+    material["visuals"].append(dict(material["visuals"][0], visual_id="other"))
+    image = {"unit_id": "case-figure", "kind": "visual_reference", "page": 2, "text": "locator"}
+    material["units"].extend([image, dict(image, unit_id="other")])
+    observation = {"visual_id": "case-figure", "status": "interpreted",
+                   "description": "diagram " * 40 + "arrow points left"}
+    record = {"page": 2, "payload": {"page": 2, "items": [
+        observation, dict(observation, visual_id="other", description="unrelated reading")]}}
+    material["visual_evidence"] = [record]
+    material["figure_readings"] = figure_readings(material)
+    task = compiled_atoms(plan)[1]
+    task["evidence_ids"] = task["evidence_ids"] + ["case-figure", "other"]
+    model = GenerationModel(CapturingClient(None), plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
+    inputs = model._section_inputs(task, material)
+    atom = draft(task)
+    block = atom["blocks"][0]
+    block.update(evidence_ids=["case-figure"], markdown="Exercise.\n\n<!-- noodlekb-figure:single:case-figure -->")
+    spec = {"issues": [], "evidence_ids": ["case-figure", "other"]}
+    targets = {(atom["atom_key"], block["block_key"]): spec}
+    review = (first_review_input(plan, [atom], material), review_excerpts([atom], material))
+    for view in (inputs, review, patch_request(targets, [atom], material)):
+        assert str(view).count("arrow points left") == 1
+        assert "非原文或独立证据" in str(view) and "unrelated reading" not in str(view)
+    assert image["text"] == "locator"
+    record["page"] = 1
+    assert not figure_readings(material)
+    record["page"] = 2
+    observation["status"] = "failed"
+    assert "case-figure" not in figure_readings(material)
+
+
 def test_vague_gaps_not_sent_and_specific_gaps_merge_after_first_review():
     plan, material = case()
     task = compiled_atoms(plan)[0]
@@ -140,6 +282,13 @@ def test_vague_gaps_not_sent_and_specific_gaps_merge_after_first_review():
     targets = repair_targets(plan,[body],{"issues":[]})
     assert set(targets) == {(task["atom_key"],"body")}
     assert "exact applicability condition" in str(targets)
+    # A reviewed uncertainty with no supporting finding stays visible but does
+    # not buy another model call. An actual review finding still gets a target.
+    reviewed = [task["atom_key"]]
+    assert not repair_targets(plan, [body], {"issues": []}, reviewed=reviewed)
+    issue = {"atom_key": task["atom_key"], "location": "body", "rule_id": "essential_condition",
+             "severity": "blocker", "evidence": "The stated applicability condition is reversed."}
+    assert (task["atom_key"], "body") in repair_targets(plan, [body], {"issues": [issue]}, reviewed=reviewed)
 
 
 def test_default_host_plan_uses_v2_goals_and_clean_review_has_no_extra_step():
@@ -163,6 +312,30 @@ def test_duplicate_patch_is_not_arbitrarily_selected():
     final, ledger = apply_patch_batch(plan,[body],material,{(task["atom_key"],"body"):{"evidence_ids":["a"]}},
                                      [patch,patch | {"markdown":"Another replacement"}])
     assert final == [body] and all(r["reason"] == "duplicate" for r in ledger)
+
+
+def test_fact_repair_cannot_clear_an_issue_by_returning_the_same_claim():
+    from noodlekb.generation_managed_figures import body_issues
+    from noodlekb.generation_workflow_v4 import patch_request, restrict_patch_evidence
+    plan, material = case()
+    atom = draft(compiled_atoms(plan)[1])
+    block = atom["blocks"][0]
+    block["markdown"] = "Every variant had a lower final loss."
+    issue = {"atom_key": atom["atom_key"], "location": block["block_key"], "rule_id": "factual_error",
+             "severity": "blocker", "evidence": "One variant was 4.09 vs baseline 3.98."}
+    report = {"issues": [issue]}
+    targets = repair_targets(plan, [atom], report)
+    requests = patch_request(targets, [atom], material)
+    scope = restrict_patch_evidence(targets, requests)
+    patch = dict(block, atom_key=atom["atom_key"], base_sha256=canonical_hash(block))
+    for ids in (block["evidence_ids"], ["a"]):
+        final, ledger = apply_patch_batch(plan, [atom], material, scope, [
+            dict(patch, markdown=block["markdown"] + "\r\n", evidence_ids=ids)])
+        assert final == [atom] and ledger[0]["reason"] == "no_change"
+        assert body_issues({"review": report, "repair": {"ledger": ledger}})[0]["reason"] == "factual_error"
+    changed = dict(patch, markdown="Late losses varied by configuration.")
+    final, ledger = apply_patch_batch(plan, [atom], material, scope, [changed])
+    assert ledger[0]["status"] == "adopted" and final == rebuild_frozen_blocks([atom], ledger)
 
 
 def test_internal_round_adopts_per_block_then_recovers_without_provider():
@@ -254,7 +427,7 @@ def test_v4_owner_entry_point_locally_rebuilds_adopted_blocks(database, roots, m
             if operation == "plan":
                 cards = inputs["page_cards"]
                 payload = {"version": "atomic-section-outline-v1", "title": "Fixture", "atomics": [
-                    {"title": f"Part {i+1}", "question": f"What is part {i+1}?", "start_index":card["first_index"],
+                    {"title": f"Part {i+1}", "question": f"What is part {i+1}?", "start_anchor":card["anchor"],
                      "goal":{"goal_id":f"g-{i+1}", "must_cover":[f"Explain part {i+1}"]}}
                     for i,card in enumerate(cards[:2])]}
             elif operation == "draft":
@@ -394,7 +567,7 @@ def test_v4_synthetic_book_uses_chapter_bounded_unified_dispatch(pdf_service, ba
             operation, inputs = wire["operation"], wire["inputs"]
             if operation == "plan":
                 payload = {"version": "atomic-section-outline-v1", "title": "Chapter notes", "atomics": [{
-                    "title": "Concept", "question": "What is the idea?", "start_index": 0,
+                    "title": "Concept", "question": "What is the idea?", "start_anchor": inputs["page_cards"][0]["anchor"],
                     "goal": {"goal_id": "one", "must_cover": ["Explain the idea"]},
                 }]}
             elif operation == "draft":

@@ -35,7 +35,7 @@ def test_internal_figures_flow_uses_real_g3a_snapshot_and_hash(database,roots,mo
             if op=="plan":
                 figure=msg["available_figure_ids"][0]["id"]
                 result={"version":"atomic-section-outline-v1","title":"Approved study note","atomics":[{
-                    "title":"Read the figure","question":"What changes?","start_index":0,
+                    "title":"Read the figure","question":"What changes?","start_anchor":msg["page_cards"][0]["anchor"],
                     "goal":{"goal_id":"first","must_cover":["Explain the source figure"],"required_figure_ids":[figure]}}]}
             elif op=="draft":
                 task=msg["task"]; figure=task["goal"]["required_figure_ids"][0]

@@ -81,7 +81,7 @@ def validate_generated_publication(service, payload, session=None):
         raise invalid()
     source, view = _validate_source_current(service, session, payload)
     from .generation_contracts import checked_plan, checked_review
-    from .generation_material import material_from_read, with_page_verifications
+    from .generation_material import material_from_read, with_formula_checks, with_page_verifications, with_text_checks
     from .generation_book_plan import chapter_material
     from .generation_render import render_advisory_notice, render_note
 
@@ -90,6 +90,8 @@ def validate_generated_publication(service, payload, session=None):
                               allow_pending_visuals=bool(job.input.get("visual_profile_hash")
                                                          or job.input.get("chapter_scope")))
     base = with_page_verifications(base, job.input.get("verification_pages"))
+    base = with_formula_checks(base, job.input.get("formula_check_pages"))
+    base = with_text_checks(base, job.input.get("text_check_pages"))
     if job.input.get("chapter_scope") is not None:
         base = chapter_material(base, job.input["chapter_scope"], chapter_title=job.input["title"])
     if base["material_hash"] != material_hash:
@@ -100,14 +102,19 @@ def validate_generated_publication(service, payload, session=None):
     plan = checked_plan(job.progress.get("plan"), material)
     from .generation_atomic_parallel import POLICY as ATOMIC_POLICY, compile_outline
     if job.input.get("writing_policy") == ATOMIC_POLICY:
-        from .generation_workflow_v4 import FIGURE_BINDING_POLICY
-        if job.input.get("figure_binding_policy") == FIGURE_BINDING_POLICY:
-            material = material | {"figure_binding_policy": FIGURE_BINDING_POLICY}
+        from .generation_workflow_v4 import FIGURE_BINDING_POLICY, SHARED_FIGURE_POLICY
+        if job.input.get("figure_binding_policy") in (FIGURE_BINDING_POLICY, SHARED_FIGURE_POLICY):
+            material = material | {"figure_binding_policy": job.input["figure_binding_policy"]}
         if job.input.get("document_kind") == "paper":
             material = material | {"document_kind": "paper"}
         expected, material = compile_outline(job.progress.get("atomic_outline"), material)
         if expected != plan:
             raise invalid("发布时 Atomic 目录和冻结写作任务不一致。")
+    retain = job.input.get("retain_readable_sections") and not job.input.get("chapter_scope")
+    if retain:
+        material = material | {"retain_readable_sections": True}
+        if job.input.get("preserve_planned_blocks"):
+            material = material | {"preserve_planned_blocks": True}
     failures = _validate_delivery(job, manifest, material, plan)
     atoms = _validate_atoms(session, job, manifest, material, plan, failures=failures)
     bodies = [{k: v for k, v in atom.items() if k not in {"result_id", "result_sha256"}} for atom in atoms]
@@ -122,6 +129,12 @@ def validate_generated_publication(service, payload, session=None):
         if job.progress.get("review_input_sha256") != expected_review:
             raise invalid()
         checked_review(job.progress.get("review"), bodies, material)
+    if retain:
+        from .generation_managed_figures import body_issues
+        from .generation_render import mark_factual_uncertainty
+        rendered = mark_factual_uncertainty(rendered, body_issues({
+            "review": (job.progress.get("advisory_review") or {}).get("report") or {},
+            "repair": job.progress.get("v4_repair") or {}}))
     from .generation_illustrations import attach_illustrations
 
     from .generation_figure_delivery import POLICY as MANAGED_FIGURES

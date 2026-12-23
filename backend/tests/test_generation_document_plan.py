@@ -43,6 +43,51 @@ def test_unknown_and_conflicting_type_are_not_silently_routed():
     assert document_output_preview(m, "paper")["document_kind"] == "paper"
 
 
+def slides(agenda="Outline"):
+    titles = ("Training", agenda, "Features", "Features", "Prediction", "Prediction", "Validation", "Summary")
+    headings = [(page, title, 1) for page, title in enumerate(titles, 1)]
+    units = []
+    for page, title, _ in headings:
+        units.append(dict(page=page, kind="heading", text=title))
+        if page not in (1, 6):
+            units.append(dict(page=page, kind="page_number", text=str(page)))
+    return make("Training", headings, units, pages=len(titles))
+
+
+def test_slide_structure_only_resolves_auto_preview():
+    for heading in ("Outline", "Recap: Model selection", "课程大纲"):
+        m = slides(heading)
+        p = document_output_preview(m)
+        assert (p["document_kind"], p["state"]) == ("lecture", "PLANNED")
+        assert [(r["start_page"], r["end_page"]) for r in p["outputs"]] == [(1, 8)]
+        # Explicit selections keep their original fingerprints, even for slide-like PDFs.
+        for kind in ("lecture", "paper", "book"):
+            assert document_output_preview(m, kind) == document_output_preview(m | {"units": []}, kind)
+
+
+def test_early_agenda_alone_and_repeated_page_markers_do_not_imply_slides():
+    m = slides()
+    no_numbers = [u for u in m["units"] if u["kind"] != "page_number"]
+    sparse = [dict(page=i, kind="text", text="paragraph") for i in (3, 4, 5)] + m["units"]
+    for case in (slides("Overview"), m | {"units": no_numbers}, m | {"units": sparse},
+                 m | {"units": no_numbers + 8 * [dict(page=2, kind="page_number", text="2")]},
+                 m | {"units": no_numbers + [dict(page=i, kind="page_number", text=str(i+2)) for i in range(1,9)]}):
+        assert document_output_preview(case)["state"] == "NEEDS_CONFIRMATION"
+
+
+def test_slide_style_exercises_books_and_papers_do_not_silently_route_to_lecture():
+    m = slides()
+    for name in ("Problem Set 3", "Additional Exercises - Solutions", "第 3 章习题解答"):
+        assert document_output_preview(m | {"title": name})["state"] == "NEEDS_CONFIRMATION"
+    for title in ("Table of Contents", "Chapter 1 Concepts", "Abstract"):
+        extra = [dict(page=1, title=title, level=1)]
+        assert document_output_preview(m | {"headings": extra + m["headings"]})["state"] == "NEEDS_CONFIRMATION"
+    book = document_output_preview(m, bookmark_headings=[(2, "Chapter 1 Setup", 1), (6, "Chapter 2 Analysis", 1)])
+    assert book["state"] == "NEEDS_CONFIRMATION" and book["document_kind"] == "book"
+    paper = [dict(page=i, title=t, level=1) for i, t in ((1, "Abstract"), (4, "Methods"), (8, "References"))]
+    assert document_output_preview(m | {"headings": paper + m["headings"]})["reason"] == "conflicting_type_signals"
+
+
 def test_bookmark_preview_and_inventory_do_not_overlap_even_during_close(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

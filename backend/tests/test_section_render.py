@@ -61,6 +61,18 @@ def test_section_owns_navigation_and_h2_while_multiple_tasks_use_h3(source):
         "question": "对数函数怎样得到这些性质？", "requires_sections": [], "atom_keys": ["domain", "argument"]}]
 
 
+def test_only_exact_duplicate_opening_heading_is_removed_from_planned_body(source):
+    plan, atoms = plan_and_atoms()
+    source["atomic_reader_sections"] = {"domain": {"definition": {"title": "定义条件"}}, "argument": {}}
+    block = atoms[0]["blocks"][0]
+    block["markdown"] = "**定义条件**\n\n要求 $x>0$。\n\n**定义条件**\n\n用例。"
+    text = render_note(plan, atoms, source)["markdown"]
+    assert "### 定义条件" in text and text.count("**定义条件**") == 1
+    assert "要求 $x>0$。\n\n**定义条件**\n\n用例。" in text
+    block["markdown"] = "**定义条件**"
+    assert "**定义条件**" in render_note(plan, atoms, source)["markdown"]
+
+
 def test_single_task_retains_multiple_stable_blocks_without_duplicate_task_heading(source):
     plan, atoms = plan_and_atoms()
     task = {"atom_key": "argument", "title": "推导", "primary_unit_ids": ["u1", "u2", "u3"],

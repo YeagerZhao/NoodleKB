@@ -14,11 +14,14 @@ def _error(path: Path, code: str, message: str) -> dict:
     return {"relative_path": path.as_posix(), "code": code, "message": message}
 
 
-def _discover(service: FileService, errors: list):
+def _discover(service: FileService, errors: list, prefix=None):
     from .notes import managed_note_inventory, require_unmanaged_note_path
     managed = managed_note_inventory(service)
     root = service.knowledge_root
-    pending = [Path(".")]
+    if prefix is not None:
+        from .project_scope import project_path
+        project_path(service, prefix)
+    pending = [Path(prefix or ".")]
     candidates = []
     visited = unsupported = 0
     while pending:
@@ -34,6 +37,8 @@ def _discover(service: FileService, errors: list):
                         continue
                     try:
                         if entry.is_symlink() or path.is_junction():
+                            if prefix:
+                                errors.append(_error(relative, "PATH_OUT_OF_SCOPE", "项目未跟随链接，保留原有记录。"))
                             continue
                         if entry.is_dir(follow_symlinks=False):
                             pending.append(relative)
@@ -60,16 +65,16 @@ def _discover(service: FileService, errors: list):
     return sorted(candidates, key=Path.as_posix), visited, unsupported
 
 
-def sync_folder(service: FileService) -> dict:
+def sync_folder(service: FileService, *, prefix=None) -> dict:
     with service._inventory_lock:
-        return _sync_inventory(service)
+        return _sync_inventory(service, prefix)
 
 
-def _sync_inventory(service: FileService) -> dict:
+def _sync_inventory(service: FileService, prefix=None) -> dict:
     service._require_running()
     files, errors = [], []
-    candidates, visited, unsupported = _discover(service, errors)
-    moves, withdrawn, pending, deferred = reconcile_paths(service, candidates, complete=not errors)
+    candidates, visited, unsupported = _discover(service, errors, prefix) if prefix else _discover(service, errors)
+    moves, withdrawn, pending, deferred = reconcile_paths(service, candidates, complete=not errors, prefix=prefix)
     side_effects = {path_key(move["to_path"]) for move in moves}
     pending_paths = set(pending)
     to_ingest = [path for path in candidates if path not in pending_paths and path_key(path.as_posix()) not in side_effects]

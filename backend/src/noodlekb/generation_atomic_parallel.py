@@ -1,4 +1,5 @@
 """Shared bounded writing scheduler and frozen Atomic outline compiler."""
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from copy import copy
@@ -12,9 +13,10 @@ from sqlalchemy.orm import Session
 from .errors import KnowledgeError
 from .generation_diagnostics import RECOVERY_POLICY, budgeted_permit, retryable
 from .generation_atomic_outline import checked_atomic_outline
-from .generation_contracts import atom_input_hash, canonical_hash, checked_atom, checked_plan, rejected
+from .generation_contracts import atom_input_hash, canonical_hash, checked_atom, checked_plan, rejected, validation_issue
 from .generation_delivery import (PARTIAL_SECTION_ERROR_CODES, checked_delivery_atom, section_failure)
 from .generation_pdfium import open_pdf_document
+from .generation_topics import TOPIC_POLICY
 from .generation_planning import SECTION_PLAN_VERSION, compiled_atoms
 from .models import FileRevision
 
@@ -72,6 +74,9 @@ def compile_outline(outline, material):
                      "requires_sections": [], "tasks": [task],
                      **({"goal": a["goal"]} if "goal" in a else {})})
     if material.get("figure_binding_policy"):
+        from .generation_workflow_v4 import SHARED_FIGURE_POLICY
+        if material["figure_binding_policy"] == SHARED_FIGURE_POLICY:
+            _share_goal_evidence(rows, material)
         _bind_required_figures(rows)
     plan = checked_plan({"version": SECTION_PLAN_VERSION, "title": checked["title"],
                          "omissions": checked["omissions"], "sections": rows}, material)
@@ -80,6 +85,37 @@ def compile_outline(outline, material):
                              "atomic_reader_outline": [{"title": a["title"], "question": a["question"],
                                                        "sections": [s["title"] for s in a["sections"]]}
                                                       for a in checked["atomics"]]}
+
+
+def _share_goal_evidence(rows, material):
+    """Share requested visuals without transferring physical source ownership."""
+    requested = Counter(v for row in rows for v in row.get("goal", {}).get("required_figure_ids", ()))
+    included = {uid for row in rows for uid in row["tasks"][0]["primary_unit_ids"]}
+    units = {u["unit_id"]: u for u in material["units"] if u["unit_id"] in included}
+    for row in rows:
+        task = row["tasks"][0]
+        wanted = [v for v in row.get("goal", {}).get("required_figure_ids", ())
+                  if requested[v] == 1 and v in units]
+        primary = set(task["primary_unit_ids"])
+        shared = list(task["shared_unit_ids"])
+        figure_pages = {units[v]["page"] for v in wanted if v not in primary}
+        # At a paper's column boundary a results table can precede its discussion.
+        local_pages = {units[k]["page"] for k in primary}
+        extra = [k for k, u in units.items() if (
+            u["page"] in figure_pages and u["kind"] in ("text", "paragraph", "caption", "table")
+            or material.get("document_kind") == "paper" and u["page"] in local_pages
+            and u["kind"] in ("table", "caption", "footnote", "visual_evidence"))]
+        remaining = 6000  # bound only optional neighbouring context, never the assigned visual
+        for uid in dict.fromkeys(wanted + extra):
+            if uid in primary or uid in shared or len(shared) >= 1000:
+                continue
+            if uid not in wanted:
+                cost = len(units[uid]["text"])
+                if cost > remaining:
+                    continue
+                remaining -= cost
+            shared.append(uid)
+        task["shared_unit_ids"] = shared
 
 
 def _bind_required_figures(rows):
@@ -110,6 +146,7 @@ def _bind_required_figures(rows):
 
 def resolve_atomic_plan(generator, job, attempt, material):
     progress = job["progress"]
+    topics = job["input"].get("topic_policy") == TOPIC_POLICY
     outline = progress.get("atomic_outline")
     if outline is None:
         bookmarks = read_outline(generator.service, material["revision_id"])
@@ -117,19 +154,27 @@ def resolve_atomic_plan(generator, job, attempt, material):
             scope = material["source_scope"]
             bookmarks = [row for row in bookmarks if scope["page_start"] <= row["page"] <= scope["page_end"]]
         planner = partial(generator.model.plan_atomic_outline, compact=True, source_outline=bookmarks)
-        outline = generator._call(job["job_id"], attempt, "atomic-outline", planner, material)
+        source = material | {"topic_policy": TOPIC_POLICY} if topics else material
+        outline = generator._call(job["job_id"], attempt, "atomic-outline", planner, source)
         plan, enriched = compile_outline(outline, material)
-        generator.jobs.change(job["job_id"], progress={"atomic_outline": outline, "plan": plan,
-            "atomic_planner_calls": list(getattr(generator.model, "last_atomic_layout_calls", []))})
-        return plan, enriched
-    plan, enriched = compile_outline(outline, material)
-    if progress.get("plan") != plan:
-        raise KnowledgeError("GENERATION_INVALID_PLAN", "冻结 Atomic 执行任务和目录不一致。", 409)
+        update = {"atomic_outline": outline, "plan": plan,
+                  "atomic_planner_calls": list(getattr(generator.model, "last_atomic_layout_calls", []))}
+        if topics and getattr(generator.model, "last_topic_proposals", None) is not None:
+            update["topic_proposals"] = generator.model.last_topic_proposals
+        progress = generator.jobs.change(job["job_id"], progress=update)["progress"]
+    else:
+        plan, enriched = compile_outline(outline, material)
+        if progress.get("plan") != plan:
+            raise KnowledgeError("GENERATION_INVALID_PLAN", "冻结 Atomic 执行任务和目录不一致。", 409)
+    # A verified local TOC can bypass the model planner. Reuse the existing
+    # whole-note review in this case, never add another request.
+    if topics and "topic_proposals" not in progress:
+        enriched["topic_policy"] = TOPIC_POLICY
     return plan, enriched
 
 
-def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
-    """Yield completed results on the coordinator thread; only it persists state."""
+def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None, prepare=None):
+    """The coordinator prepares inputs only when a slot is free and persists results."""
     pending = list(work)
     if any(weight <= 0 or weight > capacity for _, weight in pending):
         raise ValueError('Out-of-budget task in the writing queue')
@@ -140,7 +185,7 @@ def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
             for task, _ in pending:
                 if stopped is not None and stopped.is_set():
                     break
-                result = produce(task)
+                result = produce(prepare(task) if prepare else task)
                 if fail_fast and fail_fast(result) and stopped is not None:
                     stopped.set()
                 yield result
@@ -149,6 +194,7 @@ def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
                 stopped.set()
         return
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="noodle-atomic") as pool:
+        preparation_failure = None
         try:
             while pending or running:
                 while pending and len(running) < workers and not (stopped and stopped.is_set()):
@@ -157,7 +203,16 @@ def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
                     if available is None:
                         break
                     task, weight = pending.pop(available)
+                    if prepare:
+                        try:
+                            task = prepare(task)
+                        except KnowledgeError as error:
+                            # Drain earlier submissions so their receipts survive a failed render.
+                            preparation_failure = error
+                            pending.clear()
+                            break
                     running[pool.submit(produce, task)] = weight
+                    del task
                     reserved += weight
                 if not running:
                     break
@@ -168,6 +223,8 @@ def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
                     if fail_fast and fail_fast(result) and stopped is not None:
                         stopped.set()
                     yield result
+            if preparation_failure is not None:
+                raise preparation_failure
         finally:
             if stopped is not None:
                 stopped.set()
@@ -175,14 +232,87 @@ def run_pool(work, produce, *, workers, capacity, stopped=None, fail_fast=None):
                 future.cancel()
 
 
+def _valid_parts(task, material, payload, references):
+    """Keep only unambiguous, independently validated blocks of this exact task."""
+    if (not isinstance(payload, dict) or payload.get("atom_key") != task["atom_key"]
+            or payload.get("title") != task["title"] or not isinstance(payload.get("blocks"), list)
+            or len(payload["blocks"]) > 100):
+        return {}
+    rows = [b for b in payload["blocks"] if isinstance(b, dict) and isinstance(b.get("block_key"), str)]
+    counts = Counter(b["block_key"] for b in rows)
+    good = []
+    for row in rows:
+        key = row["block_key"]
+        if counts[key] != 1 or key not in task["block_keys"]:
+            continue
+        if references:
+            ids = row.get("evidence_ids")
+            if not isinstance(ids, list) or not all(isinstance(i, str) and i in references for i in ids):
+                continue
+            row = row | {"evidence_ids": [references[i] for i in ids]}
+        try:
+            checked_delivery_atom(payload | {"blocks": [row]}, task | {"block_keys": [key]}, material)
+        except KnowledgeError:
+            continue
+        good.append(row)
+    return payload | {"blocks": good} if good else {}
+
+
+def _merge_parts(task, material, first, second, receipt):
+    """Only the server can supply a literal source fallback, never a guessed citation."""
+    rows = {b["block_key"]: b for part in (second, first) for b in part.get("blocks", [])}
+    missing = [k for k in task["block_keys"] if k not in rows]
+    for key in missing:
+        from .generation_render import fallback_block
+
+        row = fallback_block(task, key, material)
+        if row is None:
+            return None
+        rows[key] = row
+    gaps = list(dict.fromkeys(g for part in (first, second) for g in part.get("gaps", [])
+                              if not g.startswith("fallback_block:")))
+    body = {"atom_key": task["atom_key"], "title": task["title"],
+            "blocks": [rows[k] for k in task["block_keys"]],
+            "gaps": [f"fallback_block:{k}" for k in missing] + gaps[:100 - len(missing)]}
+    checked_delivery_atom(body, task, material)
+    if missing:
+        receipt["fallback_block_keys"] = missing
+    return body
+
+
+def _draft_issue(error, task, body):
+    """Report only a schema path or a fixed rule. Never echo rejected prose or IDs."""
+    issue = validation_issue(error)
+    if issue != error.code:
+        return issue
+    if error.code == "GENERATION_INVALID_EVIDENCE":
+        return "blocks.evidence_ids (duplicate or outside task)"
+    if isinstance(body, dict):
+        for field in ("atom_key", "title"):
+            if body.get(field) != task[field]:
+                return f"{field} (task mismatch)"
+        if [b["block_key"] for b in body["blocks"]] != task["block_keys"]:
+            return "blocks.block_key (missing, duplicate or out of order)"
+        return "blocks.markdown (missing prose or invalid markup)"
+    return issue
+
+
 def write_one(model, task, material, permit):
     """Never use the shared model instance's last_call as a worker receipt."""
     worker = copy(model)
     worker.last_call = None
+    if material.get("preserve_planned_blocks"):
+        worker._draft_response = None
+    body = None
     receipt = {"call_id": str(uuid4()), "outcome": "unknown", "usage": "unknown"}
     started = monotonic()
     try:
         body = worker.draft(task, material, before_send=permit)
+        # A malformed generated title is a draft mismatch, not a corrupt
+        # frozen plan. The same bounded correction can still restore it.
+        if (isinstance(body, dict) and material.get("preserve_planned_blocks")
+                and any(body.get(field) != task[field] for field in ("atom_key", "title"))):
+            rejected("GENERATION_ATOM_MISMATCH", "草稿身份或标题与冻结任务不一致。")
         if material.get("comparison_policy"):
             # Repeated exact IDs carry no extra claim. Keep source order; never remove an out-of-scope ID.
             blocks = body.get("blocks", [])
@@ -195,8 +325,13 @@ def write_one(model, task, material, permit):
             if bad:
                 receipt["out_of_scope_evidence_count"] = bad
         result = checked_delivery_atom(body, task, material)
+        if material.get("preserve_planned_blocks") and result.get("gaps"):
+            # Only _merge_parts may report a server-supplied excerpt.
+            result = result | {"gaps": [g for g in result["gaps"] if not g.startswith("fallback_block:")]}
     except KnowledgeError as error:
         receipt.update(error_code=error.code)
+        if error.code in {"GENERATION_INVALID_OUTPUT", "GENERATION_ATOM_MISMATCH", "GENERATION_INVALID_EVIDENCE"}:
+            receipt["validation_issue"] = _draft_issue(error, task, body)
         result = None
     receipt["elapsed_seconds"] = round(monotonic() - started, 4)
     if worker.last_call is not None:
@@ -206,7 +341,25 @@ def write_one(model, task, material, permit):
             receipt["outcome"] = "failed"
         else:
             receipt["outcome"] = "received" if result is not None else "received_invalid"
-    return result, receipt
+    parts = {}
+    if (result is None and material.get("preserve_planned_blocks")
+            and receipt["outcome"] == "received_invalid" and _recoverable_draft(receipt)):
+        raw, refs = (body, {}) if body is not None else worker._draft_response or (None, {})
+        parts = _valid_parts(task, material, raw, refs)
+    return result, receipt, parts
+
+
+def _recoverable_draft(receipt):
+    """A malformed draft may be resampled once; a refusal or protocol error may not."""
+    failure = (receipt.get("provider") or {}).get("provider_failure") or {}
+    if retryable(failure):
+        return True
+    if receipt.get("outcome") == "received_invalid":
+        return receipt.get("error_code") in {
+            "GENERATION_INVALID_EVIDENCE", "GENERATION_ATOM_MISMATCH", "GENERATION_INVALID_OUTPUT",
+        }
+    return (failure.get("classification") == "invalid_response" and failure.get("http_status") == 200
+            and failure.get("response_issue") in ("content_json", "length"))
 
 
 def atom_cost(model, task, material):
@@ -288,9 +441,14 @@ def run_atomic_writing(generator, job, attempt, material, plan):
 
     def produce(work):
         task, fingerprint = work
+        parts = {}
         if atomic:
             permit = budgeted_permit(check_send, generator.jobs, job_id, attempt, "atom:" + fingerprint) if bounded else check_send
-            body, receipt = write_one(model, task, material, permit)
+            body, receipt, parts = write_one(model, task, material, permit)
+            if bounded and not progress.get("advisory_review") and parts and len(parts["blocks"]) == len(task["block_keys"]):
+                # Order can be restored without resampling any known block.
+                body = _merge_parts(task, material, parts, {}, receipt)
+                receipt["retained_block_keys"] = task["block_keys"]
             # The second workflow round runs on the coordinator below, before first review freezes.
         else:
             try:
@@ -300,7 +458,7 @@ def run_atomic_writing(generator, job, attempt, material, plan):
                 body, receipt = None, {"error_code": error.code, "usage": "unknown"}
             else:
                 receipt = {"usage": usage}
-        return task, fingerprint, body, receipt
+        return task, fingerprint, body, receipt, parts
 
     def must_stop(result):
         code = result[3].get("error_code")
@@ -311,16 +469,13 @@ def run_atomic_writing(generator, job, attempt, material, plan):
     checkpoint()
     with closing(run_pool(tasks, produce, workers=workers, capacity=capacity, stopped=stopped,
                           fail_fast=must_stop)) as finished:
-        for task, fingerprint, body, receipt in finished:
+        for task, fingerprint, body, receipt, parts in finished:
             key = task["atom_key"]
             if atomic:
                 receipts[key] = [*receipts.get(key, []), receipt | {"attempt_id": attempt}]
             if body is None:
-                if (bounded and not progress.get("advisory_review")
-                        and (retryable((receipt.get("provider") or {}).get("provider_failure"))
-                             or receipt.get("outcome") == "received_invalid" and
-                                receipt.get("error_code") == "GENERATION_INVALID_EVIDENCE")):
-                    recover.append((task, fingerprint))
+                if bounded and not progress.get("advisory_review") and _recoverable_draft(receipt):
+                    recover.append((task, fingerprint, parts))
                 else:
                     fail(task, receipt.get("error_code", "GENERATION_INVALID_OUTPUT"))
             else:
@@ -335,12 +490,35 @@ def run_atomic_writing(generator, job, attempt, material, plan):
     if errors:
         code = next((v for v in errors.values() if v in STOP_CODES), next(iter(errors.values())))
         raise KnowledgeError(code, "Writing stopped; matching checkpoints remain available.", 409)
-    for task, fingerprint in recover:
+    for task, fingerprint, parts in recover:
         key = task["atom_key"]
         def permit_recovery():
             return generator._permit(job_id, attempt)
         permit = budgeted_permit(permit_recovery, generator.jobs, job_id, attempt, "atom:" + fingerprint, recovery=True)
-        body, receipt = write_one(model, task, material, permit)
+        prior = receipts[key][-1]
+        failure = (prior.get("provider") or {}).get("provider_failure") or {}
+        retry_material = material
+        if failure.get("response_issue") == "length":
+            retry_material = material | {"compact_draft": True}
+        elif failure.get("response_issue") == "content_json" and material.get("preserve_planned_blocks"):
+            retry_material = material | {"retry_json": True}
+        elif prior.get("validation_issue"):
+            retry_material = material | {"draft_issue": prior["validation_issue"],
+                                         "local_citations": prior["error_code"] == "GENERATION_INVALID_EVIDENCE"}
+        retry_task = task
+        retained = {b["block_key"] for b in parts.get("blocks", [])}
+        if retained:
+            keys = [k for k in task["block_keys"] if k not in retained]
+            retry_task = task | {"block_keys": keys, "section_tasks": [
+                t | {"block_keys": keys} if t["atom_key"] == key else t for t in task["section_tasks"]]}
+            retry_material = retry_material | {"retry_missing_blocks": True}
+        body, receipt, remaining = write_one(model, retry_task, retry_material, permit)
+        if retained:
+            receipt["retained_block_keys"] = [k for k in task["block_keys"] if k in retained]
+        if (body is not None and retained) or (
+                body is None and material.get("preserve_planned_blocks") and _recoverable_draft(receipt)
+                and not retryable((receipt.get("provider") or {}).get("provider_failure"))):
+            body = _merge_parts(task, material, parts, body or remaining, receipt)
         receipts[key].append(receipt | {"attempt_id": attempt, "recovery": True})
         if body is None:
             fail(task, receipt.get("error_code", "GENERATION_INVALID_OUTPUT"))

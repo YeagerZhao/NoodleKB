@@ -2,13 +2,15 @@
 
 from dataclasses import replace
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session
 
 from .access import require_read
-from .models import ParsedView, SourceFile
+from .indexing import SIMPLE_CONFIG
+from .lexical import query_expression
+from .models import KnowledgeChunk, ParsedView, SourceFile
 from .rag_search import search_knowledge, selected_units
-from .retrieval import _scope_conditions, check_retrieval_scope
+from .retrieval import _current_conditions, _joined_query, _scope_conditions, check_retrieval_scope
 from .workbench_discovery import _note_titles
 
 from .context_service import assemble_context, context_counter
@@ -69,6 +71,20 @@ def snapshot_scope(service, actor, selection):
             if len(result) > MAX_SCOPE_SNAPSHOT:
                 raise KnowledgeError("CHAT_SCOPE_TOO_LARGE", "可检索资料超过 200 份，请选更小的文件夹。", 422)
         return tuple(result)
+
+
+def matching_source_ids(service, actor, selected_sources, query):
+    """Filter a bounded plan by file. Ranked excerpts can omit entire matching files."""
+    service._require_running()
+    scoped = replace(actor, selected_retrieval=_selection(actor, selected_sources))
+    check_retrieval_scope(service, scoped)
+    if not isinstance(query, str) or len(query) > 512 or not (expression := query_expression(query)):
+        raise KnowledgeError("INVALID_QUERY", "请提供 1 至 512 字符的有效检索词。", 422)
+    with Session(service.engine) as session:
+        return set(session.scalars(_joined_query(SourceFile.file_id).where(
+            *_current_conditions(scoped, None, None, service.index_profile.hash),
+            KnowledgeChunk.lexical.op("@@")(func.to_tsquery(SIMPLE_CONFIG, literal(expression))),
+        ).distinct()))
 
 
 def lookup_in_scope(service, actor, selected_sources, query, target):

@@ -36,9 +36,9 @@ def create(notes, source, path, key):
 
 def before_reconciliation(monkeypatch, excluded):
     original = folder_sync.reconcile_paths
-    def reconcile(service, candidates, *, complete):
+    def reconcile(service, candidates, *, complete, prefix=None):
         assert not ({Path(p).as_posix() for p in candidates} & excluded)
-        return original(service, candidates, complete=complete)
+        return original(service, candidates, complete=complete, prefix=prefix)
     monkeypatch.setattr(folder_sync, "reconcile_paths", reconcile)
 
 
@@ -119,9 +119,9 @@ def test_scan_excludes_renamed_published_note_before_reconciliation(note_library
     discovered = []
     reconcile = folder_sync.reconcile_paths
 
-    def record_candidates(service, candidates, *, complete):
+    def record_candidates(service, candidates, *, complete, prefix=None):
         discovered.extend(Path(path).as_posix() for path in candidates)
-        return reconcile(service, candidates, complete=complete)
+        return reconcile(service, candidates, complete=complete, prefix=prefix)
 
     monkeypatch.setattr(folder_sync, "reconcile_paths", record_candidates)
     result = folder_sync.sync_folder(service)

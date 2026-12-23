@@ -146,7 +146,7 @@ def test_closeout_partial_visual_failure_caption_alt_and_recovery(database, root
                         "atomics": [{
                             "title": "聚类方法概览",
                             "question": "聚类如何分组？",
-                            "start_index": 0,
+                            "start_anchor": msg["page_cards"][0]["anchor"],
                             "goal": {
                                 "goal_id": "g1",
                                 "must_cover": ["说明聚类核心思想"],
@@ -157,7 +157,7 @@ def test_closeout_partial_visual_failure_caption_alt_and_recovery(database, root
                 elif op == "draft":
                     task = msg["task"]
                     fig = task["goal"]["required_figure_ids"][0]
-                    # Intentionally omit <!-- noodlekb-figure --> marker to test section-tail fallback + caption alt!
+                    # The block cites the image even though its inline figure marker is missing.
                     payload = {
                         "atom_key": task["atom_key"],
                         "title": task["title"],
@@ -203,7 +203,7 @@ def test_closeout_partial_visual_failure_caption_alt_and_recovery(database, root
         service.close()
 
 
-def test_closeout_mid_run_restart_reuses_completed_steps_and_blocks_factual_error(database, roots):
+def test_closeout_mid_run_restart_reuses_steps_and_flags_unresolved_factual_error(database, roots):
     root, data = roots
     service = FileService(database, root, data, allow_generation_cloud=True)
     service.start()
@@ -230,7 +230,7 @@ def test_closeout_mid_run_restart_reuses_completed_steps_and_blocks_factual_erro
                         "atomics": [{
                             "title": "实验结果",
                             "question": "实验结论是什么？",
-                            "start_index": 0,
+                            "start_anchor": msg["page_cards"][0]["anchor"],
                             "goal": {"goal_id": "g1", "must_cover": ["说明实验结论"], "required_figure_ids": [fig]},
                         }],
                     }
@@ -260,7 +260,7 @@ def test_closeout_mid_run_restart_reuses_completed_steps_and_blocks_factual_erro
                         }],
                     }
                 else:
-                    # Simulate rejected/empty repair so factual_error stays unresolved -> must hard-block save!
+                    # The writer has usable prose, but a factual warning remains.
                     payload = {"verdicts": [], "patches": []}
                 return SimpleNamespace(payload=payload, usage={"prompt_tokens": 40, "completion_tokens": 20},
                                        elapsed_seconds=0.01, model="fixture")
@@ -280,15 +280,16 @@ def test_closeout_mid_run_restart_reuses_completed_steps_and_blocks_factual_erro
         assert paused["error_code"] == "GENERATION_STOPPED"
         assert len(vision.pages_called) >= 1 and calls == []
 
-        # Resume: must NOT re-call already checkpointed page 1, proceeds to draft/review and hard-blocks factual_error!
+        # The warning must survive publication and replay without a second page call.
         gen.stop_requested = lambda: False
         gen.resume(job["job_id"])
-        blocked = gen.run(job["job_id"])
+        completed = gen.run(job["job_id"])
         assert len(vision.pages_called) == len(set(vision.pages_called))  # zero duplicate visual page calls on resume!
-        assert blocked["state"] == "FAILED" and blocked["error_code"] == "GENERATION_DRAFT_NOT_READY"
-        assert blocked["result"]["save_state"] == "blocked" and blocked["result"]["draft_available"]
-        assert gen.read_blocked_draft(job["job_id"]).decode("utf-8").strip()
-        assert count(database, NoteOperation) == 0
+        assert completed["state"] == "COMPLETED", completed["error_code"]
+        saved = gen.notes.read_note(completed["result"]["note_id"])
+        assert "本节有关键表述尚待核对" in saved["markdown"]
+        assert "超过所有集成模型" in saved["markdown"]
+        assert count(database, NoteOperation) == 1
     finally:
         service.close()
 
@@ -303,7 +304,19 @@ def test_settings_from_env_uses_switched_generation_defaults(monkeypatch, tmp_pa
     monkeypatch.setenv("NOODLE_KNOWLEDGE_ROOT", str(tmp_path / "lib"))
     monkeypatch.setenv("NOODLE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("NOODLE_OWNER_KEY", "owner-test-key-" + "x" * 24)
+    monkeypatch.delenv("NOTE_GENERATION_REVIEW_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.delenv("NOTE_GENERATION_DRAFT_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("NOTE_GENERATION_MAX_OUTPUT_TOKENS", "8000")
+    monkeypatch.setenv("NOTE_GENERATION_INPUT_TOKEN_LIMIT", "262144")
     cfg = Settings.from_env()
+    assert cfg.note_generation_max_output_tokens == 8000
+    assert cfg.note_generation_draft_max_output_tokens is None
+    assert cfg.note_generation_review_max_output_tokens == 16000
+    monkeypatch.setenv("NOTE_GENERATION_DRAFT_MAX_OUTPUT_TOKENS", "16000")
+    monkeypatch.setenv("NOTE_GENERATION_REVIEW_MAX_OUTPUT_TOKENS", "18000")
+    overrides = Settings.from_env()
+    assert overrides.note_generation_draft_max_output_tokens == 16000
+    assert overrides.note_generation_review_max_output_tokens == 18000
     assert cfg.vision_concurrency == 2
     assert cfg.vision_page_fragment_guidance is True
     assert cfg.generation_delivery_policy == CLOSEOUT_DELIVERY_POLICY

@@ -34,6 +34,21 @@ def missing():
     return KnowledgeError("FILE_NOT_FOUND", "找不到获授权的资料或版本。", 404)
 
 
+def associated_notes(session, actor, file_id, revision_id, view_id):
+    """The reader and conditional chat actions use the same exact-source relation."""
+    source = session.get(FileRevision, revision_id)
+    view = session.get(ParsedView, view_id)
+    if not source or source.file_id != file_id or not view or view.revision_id != revision_id:
+        raise missing()
+    require_read(session, actor, file_id, revision_id, view_id)
+    query = (select(Note.note_id, NoteRevision.revision_id, NoteRevision.title)
+             .join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id)
+             .where(Note.source_file_id == file_id, NoteRevision.source_revision_id == revision_id,
+                    NoteRevision.source_view_id == view_id)
+             .order_by(NoteRevision.title, Note.note_id).limit(100))
+    return [dict(row) for row in session.execute(query).mappings()]
+
+
 def _stats(handle):
     s = os.fstat(handle.fileno())
     return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
@@ -172,17 +187,7 @@ def install_workbench_reading(app, require_actor):
               revision_id: Annotated[str, Query(min_length=1, max_length=36)],
               view_id: Annotated[str, Query(min_length=1, max_length=36)]):
         with Session(app.state.service.engine) as session:
-            source = session.get(FileRevision, revision_id)
-            view = session.get(ParsedView, view_id)
-            if not source or source.file_id != file_id or not view or view.revision_id != revision_id:
-                raise missing()
-            require_read(session, actor, file_id, revision_id, view_id)
-            query = (select(Note.note_id, NoteRevision.revision_id, NoteRevision.title)
-                     .join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id)
-                     .where(Note.source_file_id == file_id, NoteRevision.source_revision_id == revision_id,
-                            NoteRevision.source_view_id == view_id)
-                     .order_by(NoteRevision.title, Note.note_id).limit(100))
-            return JSONResponse([dict(row) for row in session.execute(query).mappings()], headers=HEADERS)
+            return JSONResponse(associated_notes(session, actor, file_id, revision_id, view_id), headers=HEADERS)
 
     @routes.get("/notes/{note_id}/history")
     def note_history(note_id: str, actor: Annotated[Actor, Depends(require_actor)],

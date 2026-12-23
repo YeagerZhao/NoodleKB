@@ -81,6 +81,72 @@ def test_jsonb_object_order_does_not_change_enriched_material(base, records):
         reversed_objects(base), reversed_objects(records), PROFILE)
 
 
+def test_failed_chart_is_a_frozen_reference_not_a_model_description(base, records):
+    items = [observation("p1-v4"), observation("p1-v3", status="failed",
+             description="Untrusted interpretation", reason="Unreadable")]
+    records["1"] = checkpoint(base, 1, items)
+    legacy = enrich_visual_material(base, records, PROFILE, allow_partial_visual_failure=True)
+    result = enrich_visual_material(base, records, PROFILE, allow_partial_visual_failure=True,
+                                    preserve_references=True)
+    assert "reference_visuals" not in legacy
+    assert result["reference_visuals"] == [base["visuals"][1]]
+    assert result["units"] == legacy["units"] and result["visuals"] == legacy["visuals"]
+    assert "Untrusted interpretation" not in repr(result["units"])
+    assert result["material_hash"] != legacy["material_hash"]
+
+
+@pytest.mark.parametrize("mode", ["missing_response", "failed_items"])
+def test_mixed_pdf_recovers_one_uninterpreted_page_locator_and_replays(base, mode):
+    from types import SimpleNamespace
+    from noodlekb.generation_diagnostics import CLOSEOUT_DELIVERY_POLICY
+    from noodlekb.generation_visuals import hydrate_visual_material, prepare_visual_material
+
+    base["visuals"] = base["visuals"][1:]
+    base["units"] = base["units"][1:]
+    inputs = {"delivery_policy": CLOSEOUT_DELIVERY_POLICY, "allow_visual_cloud": True,
+              "visual_profile_hash": PROFILE, "preserve_planned_blocks": True}
+    ids = [v["visual_id"] for v in base["visuals"]]
+    if mode == "failed_items":
+        items = [observation(vid, status="failed", description="", reason="Unreadable") for vid in ids]
+        record = checkpoint(base, 1, items) | {"image_ref": f"snapshots/{IMAGE}.generation-page.png"}
+        progress = {"visual_pages": {"1": record}}
+    else:
+        progress = {"visual_degraded_pages": {"1": {"page": 1, "visual_ids": ids,
+                                                  "code": "GENERATION_VISION_TIMEOUT"}}}
+    service = SimpleNamespace(_snapshot_bytes=lambda _: b"synthetic page pixels")
+    jobs = SimpleNamespace(change=lambda job_id, **update: progress.update(update["progress"]))
+    generator = SimpleNamespace(service=service, jobs=jobs, vision_client=None)
+    job = {"input": inputs, "progress": progress, "job_id": "replay"}
+    result = prepare_visual_material(generator, job, "attempt", base)
+    assert result["reference_visuals"] == base["visuals"] and not result["visuals"]
+    placeholders = [u for u in result["units"] if u["page"] == 1]
+    assert len(placeholders) == 1 and placeholders[0]["kind"] == "visual_reference"
+    assert placeholders[0]["unit_id"] == ids[0] and "未经解读" in placeholders[0]["text"]
+    assert hydrate_visual_material(service, base, inputs, progress) == result
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "GENERATION_VISUAL_CLOUD_NOT_ALLOWED"):
+        hydrate_visual_material(service, base, inputs | {"allow_visual_cloud": False}, progress)
+    with pytest.raises(KnowledgeError, check=lambda e: e.code == "GENERATION_INVALID_VISUAL_EVIDENCE"):
+        hydrate_visual_material(service, base | {"revision_id": "other"}, inputs, progress)
+
+
+@pytest.mark.parametrize("mode", ["verification", "only_images", "forged_inventory"])
+def test_reference_cannot_replace_requested_checks_or_a_whole_document(base, mode):
+    base["visuals"] = base["visuals"][:1]
+    base["units"] = [u for u in base["units"] if u["page"] != 2]
+    entry = {"page": 2, "code": "GENERATION_VISION_TIMEOUT", "visual_ids": ["p2-v5"]}
+    if mode == "verification":
+        base["verification_pages"] = [2]
+    elif mode == "only_images":
+        base["units"] = []
+        base["source_scope"] = {"page_start": 2, "page_end": 2}
+    else:
+        entry["visual_ids"] = ["wrong-page"]
+    with pytest.raises(KnowledgeError) as error:
+        enrich_visual_material(base, {}, PROFILE, degraded_pages={"2": entry},
+                               allow_partial_visual_failure=True, preserve_references=True)
+    assert error.value.code == ("GENERATION_PAGE_GAP" if mode == "only_images" else "GENERATION_INVALID_VISUAL_EVIDENCE")
+
+
 @pytest.mark.parametrize("change", ["image", "profile", "view", "unit", "caption", "page"])
 def test_visual_input_hash_binds_evidence_and_config(base, change):
     original = visual_page_input_hash(base, 1, IMAGE, PROFILE)
@@ -202,6 +268,26 @@ def test_requested_page_verification_cannot_be_reference_only(base, records):
     with pytest.raises(KnowledgeError) as error:
         enrich_visual_material(revised, records, PROFILE)
     assert error.value.code == "GENERATION_VISUAL_EVIDENCE_REQUIRED"
+
+
+def test_title_icon_screen_requires_text_and_never_skips_a_requested_visual():
+    from noodlekb.generation_vision_material import local_screened_pages, enrich_visual_material
+
+    icon = {"type": "image", "page": 1, "visual_id": "v1", "bbox_candidate": [760, 40, 815, 112]}
+    units = [{"page": 1, "unit_id": str(i), "kind": "heading" if not i else "text", "text": t}
+             for i, t in enumerate(["Applications", "Search retrieves documents.", "Translation converts languages."])]
+    base = {"page_count": 1, "units": units, "material_hash": "hash", "visuals": [icon]}
+    assert not local_screened_pages(base)
+    screened = local_screened_pages(base, title_icons=True)
+    assert set(screened) == {"1"}
+    assert enrich_visual_material(base, {}, "p", local_screened=screened, title_icons=True)["units"] == units
+    for other in ({"verification_pages": [1]}, {"units": units[:1]},
+                  {"units": units + [units[1] | {"kind": "equation"}]},
+                  {"visuals": [icon | {"type": "chart"}]}, {"visuals": [icon | {"caption": "Plot"}]},
+                  {"visuals": [icon | {"bbox_candidate": [100, 350, 450, 820]}]}):
+        assert not local_screened_pages(base | other, title_icons=True)
+
+
 def test_explicit_source_description_keeps_figure_without_pixel_claim():
     from noodlekb.generation_vision_material import source_described_pages, enrich_visual_material
     caption = "Image description: Water moves from the reservoir to the lower basin."

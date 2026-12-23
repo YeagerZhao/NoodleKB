@@ -1,10 +1,10 @@
 """Bind a direct follow-up to saved receipts, never to text supplied by the model."""
 import re
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 from .generation_models import GenerationJob
-from .workbench_chat_store import CHAT_GENERATION_PREFIX, authorized, owner, turns
+from .workbench_chat_store import CHAT_GENERATION_PREFIX, authorized, last_focus, owner, turns
 
 # Ordinals refer to level-two content headings, including non-editable ones.
 ORDINAL = re.compile(r"第([0-9]+|[一二两三四五六七八九十]+)(?:小节|节)")
@@ -29,6 +29,10 @@ def _number(value):
 def edit_request(text):
     """None leaves D1/D3 alone. Zero asks for clarification before calling a model."""
     text = "".join(text.split())
+    # A new or conditional generation request cannot target an older saved note.
+    if re.search(r"(?:生成|制作|整理成|写)(?:一份|一篇|一个)?(?:中文)?(?:学习|复习|课程)?笔记", text):
+        return None
+    text = re.sub(r"公式(?:别改|不要改|不要动|别动)(?!写)", "", text)
     if not EDIT.search(text) or NOT_COMMAND.search(text):
         return None
     numbers = ORDINAL.findall(text)
@@ -77,16 +81,29 @@ def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
         return stop("CHAT_CONTINUE_SCOPE")
     if number == 0:
         return stop("CHAT_EDIT_SECTION")
-    rows = session.execute(select(turns.c.turn_id, turns.c.scope, turns.c.status, turns.c.result,
-        GenerationJob.job_id, GenerationJob.state, GenerationJob.result.label("saved_note"))
+    # The history window is a display limit. Collapse repeated saves of one note
+    # before limiting, so neither conversation nor edits can hide another target.
+    generation = turns.c.status == "generation_ready"
+    proposal = turns.c.result["proposal"]
+    state = proposal["state"].astext
+    note_id = case(
+        (generation & (GenerationJob.state == "COMPLETED"), GenerationJob.result["note_id"].astext),
+        (state == "saved", proposal["receipt"]["note_id"].astext),
+    )
+    receipts = (select(turns.c.created_at, turns.c.turn_id, turns.c.scope, turns.c.status, turns.c.result,
+                       GenerationJob.job_id, GenerationJob.state, GenerationJob.result.label("saved_note"))
         .outerjoin(GenerationJob, GenerationJob.idempotency_key == CHAT_GENERATION_PREFIX + turns.c.turn_id)
-        .where(turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id)
-        .order_by(turns.c.created_at.desc(), turns.c.turn_id.desc()).limit(50)).mappings()
+        .where(turns.c.owner_id == owner(actor), turns.c.thread_id == thread_id,
+               generation | ((turns.c.status == "edit_preview") & state.in_(("pending", "saved"))),
+               turns.c.scope == [list(scope[0])] if scope else func.jsonb_array_length(turns.c.scope) == 1))
+    latest = receipts.distinct(note_id).order_by(note_id, turns.c.created_at.desc(), turns.c.turn_id.desc()).subquery()
+    # At most two different notes establish ambiguity. The NULL group retains
+    # the newest pending edit or unsaved generation, which may block continuation.
+    rows = session.execute(select(latest).order_by(
+        latest.c.created_at.desc(), latest.c.turn_id.desc()).limit(3)).mappings()
     candidates = {}
     for row in rows:
         refs = tuple(map(tuple, row["scope"]))
-        if len(refs) != 1 or (scope and refs != scope):
-            continue
         result = row["result"] or {}
         origin = row["turn_id"]
         job_id = None
@@ -97,7 +114,7 @@ def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
                     return stop("CHAT_CONTINUE_UNSAVED")
                 continue
             saved, job_id = row["saved_note"], row["job_id"]
-        elif row["status"] == "edit_preview":
+        else:
             proposal = result["proposal"]
             if proposal["state"] == "pending" and not candidates:
                 return stop("CHAT_CONTINUE_PENDING")
@@ -106,8 +123,6 @@ def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
             saved = proposal["receipt"]
             previous_line = proposal["section"]
             job_id = result.get("task", {}).get("job_id")
-        else:
-            continue
         if not saved.get("note_id") or not saved.get("revision_id"):
             return stop("CHAT_CONTINUE_UNSAVED")
         # Several confirmed edits of one note are one candidate. Never silently
@@ -124,6 +139,8 @@ def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
     if not candidates:
         return stop("CHAT_CONTINUE_MISSING")
     refs, task = next(iter(candidates.values()))
+    if not scope and last_focus(session, actor, thread_id) != refs:
+        return stop("CHAT_CONTINUE_SCOPE")
     authorized(session, actor, refs)
     if number < 0 and not task["previous_line"]:
         return stop("CHAT_EDIT_SECTION")
