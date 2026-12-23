@@ -33,7 +33,7 @@ export type Generation = {job_id:string; source:FixedSource; state:string; stage
   elapsed_seconds?:number|null;
   save_state?:string; atomic_progress?:{completed:number; total:number}}
 export type GenerationSummary = Pick<Generation,'job_id'|'state'|'source'|'timing'|'elapsed_seconds'> & {
-  label:string; updated_at:string; note_id?:string|null; revision_id?:string|null
+  label:string; updated_at:string; note_id?:string|null; revision_id?:string|null; generation_state?:string
 }
 export type Revision = Omit<NoteDigest,'note_id'> & {version:number}
 const generation = '/v1/note-generation'
@@ -58,7 +58,7 @@ export async function request<T>(path: string, options?: RequestInit, asText = f
 const sessionPath = '/v1/workbench/session'
 export const api = {
   capabilities: (signal:AbortSignal) => request<{edit_saved_note:boolean}>('/v1/workbench/capabilities',{signal}),
-  session: () => request<Session>(sessionPath),
+  session: (signal?: AbortSignal) => request<Session>(sessionPath, {signal}),
   chooseModels: (cloud:boolean) => request<Session>(sessionPath + '/models', json('PUT', {cloud})),
   launch: (challenge:string, proof:string) =>
     request<Session>('/v1/workbench/launch', json('POST', {challenge, proof})),
@@ -72,8 +72,8 @@ export const api = {
   prepare: (id:string, state:Preparation, action:PrepareAction) =>
     request<Preparation>('/v1/workbench/sources/'+encodeURIComponent(id)+'/preparation',
       json('POST',{action,revision_id:state.revision_id,view_id:state.view_id})),
-  files: (offset: number, signal: AbortSignal) => request<SourceFile[]>(
-    '/v1/files?' + new URLSearchParams({limit: '50', offset: String(offset)}), {signal}),
+  files: (offset: number, signal: AbortSignal, prefix?:string) => request<SourceFile[]>(
+    '/v1/files?' + new URLSearchParams({limit: '50', offset: String(offset), ...(prefix?{prefix}:{})}), {signal}),
   source: (id:string, revision:string, pdf:boolean, signal:AbortSignal, view?:string) => request<FixedRead>(
     '/v1/files/' + encodeURIComponent(id) + '/read?' +
     new URLSearchParams({revision_id:revision,...(pdf?{page:'1'}:{}),...(view?{view_id:view}:{})}), {signal}),
@@ -90,7 +90,8 @@ export const api = {
   generate: (body:GenerationRequest) => request<Generation>(generation,{...json('POST',body),signal:AbortSignal.timeout(15000)}),
   generationByKey: (key:string, signal:AbortSignal) => request<Generation>(
     generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
-  generationHistory: (signal:AbortSignal) => request<GenerationSummary[]>('/v1/workbench/generation-history',{signal}),
+  generationHistory: (signal:AbortSignal,project?:string) => request<GenerationSummary[]>(
+    '/v1/workbench/generation-history'+(project?'?'+new URLSearchParams({project_id:project}):''),{signal}),
   generation: (id:string, signal:AbortSignal) => request<Generation>(task(id),{signal:pollSignal(signal)}),
   resume: (id:string, restart?:string) => request<Generation>(
     task(id)+'/resume'+(restart ? '?restart_blocked='+encodeURIComponent(restart) : ''),{method:'POST'}),

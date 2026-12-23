@@ -1,0 +1,92 @@
+/* Keep the workbench type and paper colors. Depth is carried by the spheres,
+   their shadows and the projected edges, never by label scale. */
+.constellation-window.spatial-view {
+  position:relative; isolation:isolate; overflow:clip; padding:0;
+  height:clamp(348px,calc(88dvh - 208px),750px); max-height:none;
+  background:linear-gradient(168deg,#fcfdff 38%,#f0f4fa); user-select:none;
+}
+.spatial-view::before {
+  content:''; position:absolute; inset:36% -40% -60%; pointer-events:none;
+  background-image:linear-gradient(#bfcde15c 1px,transparent 1px),linear-gradient(90deg,#bfcde15c 1px,transparent 1px);
+  background-size:78px 78px; mask-image:linear-gradient(transparent 8%,#000 53%,transparent 85%);
+  transform:perspective(580px) rotateX(64deg) rotateZ(-14deg); transform-origin:50% 36%;
+}
+.spatial-stage { position:absolute; inset:35px 0 45px; isolation:isolate; touch-action:none }
+.spatial-orbit { position:absolute; inset:-35px 0 -45px; cursor:grab }
+.spatial-orbit:active { cursor:grabbing }
+.spatial-orbit:focus-visible { outline:2px solid var(--accent); outline-offset:-3px }
+.spatial-lines { position:absolute; width:100%; height:100%; overflow:visible; pointer-events:none }
+.spatial-lines line { stroke:#a7b6cf; stroke-width:1.6; stroke-linecap:round }
+.spatial-lines line[data-relation=topic] { stroke:#829ade; stroke-width:2.2 }
+.spatial-lines line[data-relation=link] { stroke-dasharray:6 4 }
+.spatial-lines line.is-member { stroke:#4767d4; stroke-width:3 }
+.spatial-lines line.is-muted { stroke:#cdd7e7 }
+.spatial-stage .spatial-node {
+  position:absolute; top:0; left:0; width:46px; height:46px; padding:0; margin:0; display:grid;
+  place-items:center; border:none; border-radius:50%; touch-action:none;
+  background:transparent; font-size:15px; font-weight:600; color:var(--ink);
+}
+.spatial-stage .spatial-node:is(:hover,:active,:focus-visible) {
+  z-index:600!important; background:transparent; box-shadow:none
+}
+.spatial-node .spatial-sphere {
+  display:block; flex:none; aspect-ratio:1; border-radius:50%;
+  background:radial-gradient(circle at 32% 23%,#b7d8ff 0,#719cff 16%,#3f65d9 49%,#2749b8 70%,#658be5 98%);
+  box-shadow:inset 0 -1px 3px #25346740,0 6px 8px -4px #2c46934f,0 14px 14px -8px #304da745;
+  transform:scale(var(--perspective,1)); pointer-events:none;
+}
+.spatial-node.key-topic { font-size:17px; color:#924303 }
+.key-topic .spatial-sphere {
+  background:radial-gradient(circle at 34% 23%,#fff0c7 1%,#ffc269 18%,#f39631 51%,#d96517 74%,#ffb656);
+  box-shadow:inset 0 -1px 3px #a6431450,0 6px 9px -4px #d4793a6e,0 14px 18px -7px #cc773658;
+}
+.spatial-node.key-source { font-size:12px; font-weight:500; color:var(--quiet) }
+.key-source .spatial-sphere {
+  background:radial-gradient(circle at 34% 24%,#f1f7ff,#a8bbd6 32%,#758ba9 75%,#a6bdd1);
+  box-shadow:0 4px 6px -2px #24344942
+}
+.spatial-name {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,24px);
+  width:max-content; max-width:clamp(140px,19vw,235px); text-wrap:balance; text-align:center;
+  line-height:1.45; padding:2px 5px; border-radius:4px;
+  display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;
+  text-shadow:0 1px 3px white,0 -1px 3px white,2px 0 2px white,-2px 0 2px white;
+}
+.spatial-name.unplaced { visibility:hidden; pointer-events:none }
+.spatial-stage .spatial-node:is(:hover,:focus-visible) .spatial-name {
+  visibility:visible; background:white; box-shadow:0 1px 5px #2534671a
+}
+.spatial-node:is(.is-member,[aria-current=true]) .spatial-name { color:var(--accent-strong) }
+.spatial-node:is(:hover,:focus-visible,[aria-current=true],.is-member,[aria-pressed=true]) .spatial-sphere {
+  outline:2px solid #6285ef; outline-offset:4px
+}
+.key-topic:is(:hover,:focus-visible,[aria-pressed=true]) .spatial-sphere { outline-color:#e59140 }
+.spatial-node.is-muted:not(:hover,:focus-visible) { color:#60718b }
+.spatial-node.is-muted:not(:hover,:focus-visible) .spatial-sphere { opacity:.6 }
+.spatial-legend,.spatial-controls {
+  display:flex; align-items:center; position:absolute; gap:18px; z-index:1;
+  font-size:13px; color:var(--quiet)
+}
+.spatial-legend { top:16px; left:20px; pointer-events:none }
+.spatial-legend span { display:flex; align-items:center; gap:7px }
+.spatial-legend i { display:block; width:9px; height:9px; border-radius:50% }
+.dot-note { background:#4468da }
+.dot-topic { background:#ea892f }
+.dot-source { background:#8297b4 }
+.spatial-controls { bottom:13px; right:14px; gap:0; background:white; border:1px solid var(--line); border-radius:8px }
+.spatial-controls button { padding:0; height:36px; width:38px; border:none; color:var(--ink) }
+.spatial-controls button:last-child { border-left:1px solid var(--line); border-top-left-radius:0; border-bottom-left-radius:0 }
+@media (max-width:720px) {
+  .constellation-window.spatial-view { height:clamp(310px,calc(87dvh - 255px),620px) }
+  .spatial-stage { bottom:52px }
+  .spatial-node .spatial-name { font-size:12px; padding:2px; max-width:min(112px,34vw); -webkit-line-clamp:2 }
+  .spatial-node.key-source .spatial-name { font-size:11px }
+  .spatial-node.key-topic .spatial-name { font-size:14px }
+  .spatial-controls { bottom:6px; right:6px }
+  .spatial-legend { top:11px; left:12px; font-size:12px }
+}
+@media (max-width:360px) {
+  .constellation-window.spatial-view { height:max(406px,calc(87dvh - 240px)) }
+  .spatial-node .spatial-name { max-width:84px }
+  .spatial-node.key-source .spatial-name { font-size:10px }
+}

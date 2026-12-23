@@ -1,12 +1,12 @@
 .workbench-app { min-height:100dvh }
 .workbench-canvas { min-width:0 }
-.account button,.rail-label { display:inline-flex;align-items:center;gap:.45rem }
+.account button { display:inline-flex;align-items:center;gap:.45rem }
 .workbench-app.with-discovery { display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,25.5vw,460px);align-items:start }
 
-.home-search { margin-block: .75rem; min-height: 19rem; }
-.home-search .discover { min-height: 19rem; max-height: 32rem; }
 .agent-matches { padding-inline-start: 1.15rem; }
 .agent-matches li + li { margin-block-start: .5rem; }
+.agent-matches li, .agent-matches .evidence-link { overflow-wrap:anywhere; white-space:normal; text-align:left }
+.task-result { padding:.6rem .75rem; border-left:3px solid var(--accent); background:var(--accent-soft); border-radius:4px }
 
 .discover {
   min-width:0; height:100dvh; position:sticky; top:0;
@@ -19,20 +19,13 @@
   padding:.9rem 1rem .62rem; border-bottom:1px solid var(--line)
 }
 .discover-heading { display:flex; min-width:0; align-items:center; gap:.68rem }
-.discover-mark {
-  width:2.15rem; height:2.15rem; display:grid; place-items:center; flex-shrink:0;
-  border-radius:.38rem .38rem .38rem .1rem; background:var(--accent); color:var(--paper)
-}
 .discover-header h2 { margin:0;font-size:1.03rem;font-weight:750;line-height:1.25 }
-.discover-header p { margin:.14rem 0 0;color:var(--quiet);font-size:.77rem }
 .discover-close { align-self:center; padding:.36rem!important }
-.discover-modes { grid-column:1/-1;justify-self:start;min-width:11rem }
 .discover-thread-area { position:relative; min-height:0 }
 .discover-thread {
   height:100%; overflow:auto; overscroll-behavior:contain; padding:1rem 1rem 1.35rem; scrollbar-width:thin
 }
 .discover-empty { max-width:32ch; padding:1.25rem .15rem;color:var(--quiet);line-height:1.55 }
-.discover-empty>svg { color:var(--accent) }
 .discover-empty h3 { font-family:var(--headline);color:var(--ink);font-size:1.35rem;margin:.2rem 0 .4rem }
 .discover-empty p { font-size:.87rem;margin:.45rem 0 .8rem }
 .discover-result { overflow-wrap:anywhere;margin:0 0 1.35rem }
@@ -45,55 +38,24 @@
   display:flex;gap:.32rem;align-items:flex-start;color:var(--quiet);font-size:.74rem;
   text-align:right;margin:.31rem .05rem .47rem;max-width:100%
 }
-.discover-attribution svg { flex-shrink:0;margin-top:.13rem }
 .discover-reply { padding:.48rem .02rem .72rem;border-bottom:1px solid var(--line);min-width:0 }
-.discover-reply-label { display:flex;align-items:center;gap:.39rem;font-size:.78rem;font-weight:720;color:var(--quiet) }
-.discover-reply-label svg { color:var(--accent) }
-.discover-progress { padding:.5rem 0 .13rem }
 .discover-result p { white-space:pre-wrap;font-size:.9rem;line-height:1.65;margin:.46rem 0 }
-.discover-latest { position:absolute;bottom:.65rem;left:50%;transform:translateX(-50%);white-space:nowrap;box-shadow:var(--shadow-pane);font-size:.8rem }
-.search-results,.answer-sources ul { list-style:none;padding:0;margin:.55rem 0;display:grid;gap:.4rem }
-.search-results li { padding:.43rem .55rem .55rem;border-left:2px solid var(--line);background:var(--canvas);font-size:.89rem }
-.search-results li small { display:block;font-size:.75rem;color:var(--quiet) }
-.search-results li p { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden }
+.answer-sources ul { list-style:none;padding:0;margin:.55rem 0;display:grid;gap:.4rem }
 .evidence-link { display:inline-flex;align-items:center;padding:.16rem .4rem;margin:.15rem .26rem .15rem 0;
   min-height:1.65rem;vertical-align:baseline;font-size:.72rem;color:var(--accent-strong);background:var(--accent-soft);border-color:transparent }
-.answer p .evidence-link:first-of-type { margin-inline-start:.35rem }
 .answer-sources { margin:.55rem 0 0;font-size:.82rem }
 .answer-sources summary { cursor:pointer;width:fit-content;color:var(--accent-strong) }
 .answer-sources li { display:flex;gap:.4rem;align-items:center;justify-content:space-between;color:var(--quiet) }
 .answer-sources li span { min-width:0 }
 .answer-sources .evidence-link { flex-shrink:0 }
-.answer-gaps { margin:.55rem 0 0;padding:.55rem .67rem;background:var(--warning-soft);border-radius:var(--radius-control);
-  color:var(--warning);font-size:.82rem }
-.answer-gaps ul { padding-inline-start:1rem;margin:.33rem 0 }
 
 .discover-form {
   display:grid; align-content:start; gap:.44rem; max-height:58dvh; overflow:auto; padding:.62rem 1rem max(.7rem,env(safe-area-inset-bottom));
   border-top:1px solid var(--line); font-size:.81rem
 }
-.discover-form-tools { display:flex; flex-wrap:wrap; column-gap:.38rem; row-gap:.3rem; min-width:0 }
-.discover-option { min-width:0; max-width:100% }
-.discover-option summary {
-  display:flex;align-items:center;gap:.33rem;padding:.26rem .48rem;width:fit-content;max-width:100%;
-  color:var(--accent-strong);border:1px solid var(--line);border-radius:var(--radius-control);background:var(--canvas);cursor:pointer;
-  min-height:1.85rem
-}
-.discover-option summary::marker { content:"" }
-.discover-option summary>span:first-of-type { overflow:hidden;white-space:nowrap;text-overflow:ellipsis }
-.discover-option summary svg { flex-shrink:0 }
-.discover-option[open] { flex:1 1 100% }
-.discover-option[open]>.scope-picker,.discover-option[open]>.discover-options {
-  border:1px solid var(--line);border-radius:var(--radius-control);padding:.45rem .5rem;margin:.35rem 0 0;background:var(--canvas)
-}
-.scope-picker { margin:0;padding:0;border:0;min-width:0 }
-.scope-picker legend { padding:0 .2rem;font-weight:660 }
-.scope-actions,.discover-options,.discover-submit { display:flex;flex-wrap:wrap;align-items:center;gap:.35rem }
+.scope-actions,.discover-submit { display:flex;flex-wrap:wrap;align-items:center;gap:.35rem }
 .scope-actions button { font-size:.77rem;padding:.35rem .45rem }
-.scope-actions button[aria-pressed=true] { background:var(--accent-soft);color:var(--accent-strong);font-weight:650 }
-.scope-label { margin:.36rem 0 0;color:var(--quiet);font-size:.74rem;overflow-wrap:anywhere }
-.discover-options label,.discover-consent { display:flex;align-items:center;gap:.3rem;color:var(--quiet) }
-.discover-consent { font-size:.74rem;line-height:1.32 }
+.discover-consent { display:flex;align-items:center;gap:.3rem;color:var(--quiet);font-size:.74rem;line-height:1.32 }
 .discover-composer { padding:.2rem .47rem .42rem;border:1px solid var(--line);border-radius:.66rem }
 .discover-composer:focus-within { border-color:var(--accent) }
 .discover-composer textarea { resize:vertical;width:100%;min-width:0;min-height:3.05rem;max-height:10rem;display:block;
@@ -111,9 +73,7 @@
 #workbench-discovery { grid-template-rows:auto auto minmax(0,1fr) auto; background:var(--reading) }
 #workbench-discovery .discover-header { min-height:64px; padding:8px 16px; background:var(--paper) }
 #workbench-discovery .discover-heading { display:block; align-self:center }
-#workbench-discovery .discover-heading small { display:block; font:bold 10px/1.3 Consolas,monospace; color:var(--accent); letter-spacing:.06em }
 #workbench-discovery .discover-heading h2 { margin-top:4px; font:500 19px/1.3 var(--headline) }
-#workbench-discovery .discover-header p { display:none }
 .agent-context { position:relative; padding:8px 15px; border-bottom:1px solid var(--line); background:var(--surface); font-size:13px }
 .context-bar { display:flex; justify-content:space-between; align-items:center; gap:6px }
 .agent-context button { padding:5px 8px; font-size:13px; min-height:28px }
@@ -153,6 +113,8 @@
 #workbench-discovery .discover-reply .retrieval-label { color:var(--muted); font-size:12px; margin-top:14px }
 .run-details summary { font-size:12px; color:var(--accent) }
 .run-details li time { float:right; font-variant-numeric:tabular-nums; color:var(--muted) }
+.run-details ol li { display:list-item; margin-bottom:.45rem }
+.run-details ol li time { float:none; white-space:nowrap }
 .run-details ul li { padding:2px 0; background:none; border:0 }
 #workbench-discovery .discover-form { border-top:1px solid var(--line); padding:12px 14px 16px; background:var(--reading); max-height:44dvh; overflow:auto }
 #workbench-discovery .discover-composer { border-color:#c8d3e6; background:var(--paper); padding:8px 12px; border-radius:6px }

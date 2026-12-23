@@ -8,7 +8,7 @@ import './knowledgeMap.css'
 type Props = {
   owner:boolean; folder?:string; selectedId?:string|null; onOpen:(item:Evidence)=>void
 }
-type MapNode = {
+export type MapNode = {
   id:string; kind:'source'|'note'|'topic'; title:string
   evidence?:Evidence; count?:number; unresolved?:number
 }
@@ -18,7 +18,7 @@ type Edge = {
   source_scope?:{page_start?:number;page_end?:number;line_start?:number;line_end?:number}
 }
 type Choice = {file_id:string;revision_id:string;path:string;shared:boolean;notes:string[]}
-type Projection = {nodes:MapNode[]; edges:Edge[]; choices?:Choice[]}
+export type Projection = {nodes:MapNode[]; edges:Edge[]; choices?:Choice[]}
 
 const path = '/v1/workbench/navigation'
 const names = {source:'当前原文',note:'笔记',topic:'主题'}
@@ -43,7 +43,7 @@ function MapNodeButton({node,open,focus}:{node:MapNode;open:Props['onOpen'];focu
   </div>
 }
 
-function BoundSource({edge,note,open}:{edge:Edge;note:MapNode;open:Props['onOpen']}) {
+export function BoundSource({edge,note,open}:{edge:Edge;note:MapNode;open:Props['onOpen']}) {
   const scope=edge.source_scope
   if (!scope || !note.evidence || !edge.source_revision_id || !edge.source_view_id) return null
   const label=scope.page_start ? '第 '+scope.page_start+'–'+scope.page_end+' 页' :

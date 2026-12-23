@@ -1,0 +1,22 @@
+.host-dialog {
+  color: var(--ink); width: min(42rem,94vw); max-height: min(52rem,90dvh);
+  padding: 0; border: 1px solid var(--line); border-radius: var(--radius-pane);
+  background: var(--paper); box-shadow: var(--shadow-pane); overflow: hidden;
+}
+.host-dialog[open] { display:flex; flex-direction:column }
+.host-dialog::backdrop { background:#172c4266 }
+.host-dialog > header,.host-dialog > footer { display:flex; align-items:center; gap:.6rem; padding:1rem 1.25rem }
+.host-dialog > header { border-bottom:1px solid var(--line) }
+.host-dialog > footer { border-top:1px solid var(--line); justify-content:space-between }
+.host-dialog h2 { font-size:1.1rem; margin:0 auto 0 0 }
+.host-body { overflow:auto; min-height:0; padding:0 1.25rem 1rem; overflow-wrap:anywhere }
+.host-body article { border-top:1px solid var(--line); padding:1rem 0 }
+.host-body article > div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.3rem }
+.host-body article span,.host-body [role=status] { color:var(--accent-strong) }
+.host-body p { margin:.65rem 0; color:var(--quiet); font-size:.94rem }
+.host-body summary { cursor:pointer; color:var(--quiet); margin-top:.5rem; font-size:.9rem }
+.host-body img { display:block; max-width:100%; max-height:24rem; margin:auto }
+.host-body label { display:inline-flex; align-items:center; gap:.3rem; padding:.4rem 1.3rem .4rem 0 }
+.host-body fieldset { min-width:0; border:1px solid var(--line); margin:1rem 0; padding:1rem }
+.host-body [role=alert] { color:var(--error) }
+.host-body pre { white-space:pre-wrap; font-size:.9rem; font-family:inherit }

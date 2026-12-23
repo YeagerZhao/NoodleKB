@@ -35,13 +35,14 @@ async function resolveScope(range:SearchRange,signal:AbortSignal):Promise<Scope>
   return {kind:'source',file_id,revision_id,view_id}
 }
 
-export function Discovery({cloud,hidden,close,source,fixed,folder,files,open,notesEpoch,sourcesEpoch}:{
+export function Discovery({cloud,hidden,close,source,fixed,folder,files,open,notesEpoch,sourcesEpoch,project}:{
+  project?:string
   notesEpoch:number; sourcesEpoch:number
   cloud:boolean; hidden:boolean; close():void; source?:SourceFile; fixed?:FixedSource;
   folder:string; files:SourceFile[]; open(item:Evidence):void
 }) {
   const [query,setQuery]=useState('')
-  const [scopeKey,setScopeKey]=useState('all')
+  const [scopeKey,setScopeKey]=useState(project ? 'folder:'+folder : 'all')
   const [target,setTarget]=useState<Target>('sources')
   const [tier,setTier]=useState<Tier>('local')
   const [history,setHistory]=useState<Run[]>([])
@@ -53,8 +54,8 @@ export function Discovery({cloud,hidden,close,source,fixed,folder,files,open,not
   const list=useRef<HTMLDivElement>(null)
   const request=useRef<AbortController|null>(null)
   const current=source && canOpen(source) ? fileRange(source,fixed) : undefined
-  const ranges:SearchRange[]=[{key:'all',label:'全库',scope:{kind:'all'}}]
-  if (folder) ranges.push({key:'folder:'+folder,label:'当前文件夹 · '+folder,scope:{kind:'folder',folder}})
+  const ranges:SearchRange[]=project ? [] : [{key:'all',label:'全库',scope:{kind:'all'}}]
+  if (folder) ranges.push({key:'folder:'+folder,label:project ? '项目 · '+project : '当前文件夹 · '+folder,scope:{kind:'folder',folder}})
   if (current) ranges.push({...current,label:'当前资料 · '+current.label})
   const documents=files.filter(canOpen).map(file=>fileRange(file)).filter(item=>item.key!==current?.key)
   const range=ranges.find(item=>item.key===scopeKey) ?? documents.find(item=>item.key===scopeKey)

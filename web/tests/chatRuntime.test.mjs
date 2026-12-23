@@ -1,10 +1,115 @@
 // node --test web/tests/chatRuntime.test.mjs (Node 24+)
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { conversationScope, expectedPlanId, lastPlanTurn } from '../src/chatRuntime.ts'
+import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, entryLink, expectedPlanId, lastPlanTurn,
+  resumeReadiness, retrievalLabel, statusNoteLink, upsertChatTurn } from '../src/chatRuntime.ts'
+
+test('only authorized chat queries send a preference and Fast never grants reranking', () => {
+  for (const preset of ['auto','fast','enhanced']) {
+    assert.deepEqual(chatRetrieval(true,preset), {allow_query_cloud:true,preset,allow_rerank_cloud:preset!=='fast'})
+    assert.deepEqual(JSON.parse(JSON.stringify(chatRetrieval(false,preset))), {allow_query_cloud:false,allow_rerank_cloud:false})
+  }
+})
+
+test('retrieval receipts distinguish vector hits, evidence support and incomplete indexing', () => {
+  assert.match(retrievalLabel({mode:'fast',status:'matched'}), /^Fast.*命中相关片段/)
+  assert.match(retrievalLabel({mode:'enhanced',status:'matched'}), /^Enhanced.*支持各个问题/)
+  assert.match(retrievalLabel({mode:'enhanced',status:'partial',complete:false}), /^Enhanced.*部分问题.*缺少向量索引/)
+  assert.match(retrievalLabel({mode:'fast',status:'no_results'}), /^Fast.*未命中/)
+  assert.doesNotMatch(retrievalLabel({mode:'enhanced',status:'no_results'}), /原文引用/)
+  assert.match(retrievalLabel({mode:'enhanced',status:'no_results'},true), /^Enhanced.*未命中.*原文引用/)
+  assert.doesNotMatch(retrievalLabel({mode:'enhanced'}), /支持|命中/)
+})
+
+test('citation cards show readable PDF table cells without interpreting HTML', () => {
+  assert.equal(citationText('<table><tr><th>X</th><th>Y</th></tr><tr><td>1</td><td>2</td></tr></table>\nAfter'),
+    'X | Y\n1 | 2\n\nAfter')
+  assert.equal(citationText('x < y and z > 2'), 'x < y and z > 2')
+})
 
 const reader = { file_id:'reading', revision_id:'r1', view_id:'v1' }
 const pinned = { file_id:'selected', revision_id:'r2', view_id:'v2' }
+const origin={thread_id:'thread',turn_id:'original',status:'generation_ready',result:{
+  generation:{turn_id:'original',source:reader,job_id:'job'},
+  continuation:{origin_turn_id:'original',state:'waiting',number:2,auto:true},
+}}
+
+test('only a single waiting automatic request with a known generation job can be observed', () => {
+  const noJob={...origin,result:{...origin.result,generation:{...origin.result.generation,job_id:null}}}
+  assert.equal(autoOrigin('thread',[noJob],{}),undefined)
+  assert.equal(autoOrigin('thread',[noJob],{original:'accepted'}),noJob)
+  assert.equal(autoOrigin('thread',[origin],{}),origin)
+  assert.equal(autoOrigin('elsewhere',[origin],{}),undefined)
+  const manual={...origin,result:{...origin.result,continuation:{...origin.result.continuation,auto:false}}}
+  assert.equal(autoOrigin('thread',[manual],{}),undefined)
+  assert.equal(continuationInput(manual,'auto',true),undefined)
+  assert.equal(autoOrigin('thread',[origin,{status:'running'}],{}),undefined)
+  assert.equal(autoOrigin('thread',[origin,{result:{proposal:{state:'pending'}}}],{}),undefined)
+  const another={...origin,turn_id:'second',result:{
+    generation:{...origin.result.generation,turn_id:'second',job_id:'another'},
+    continuation:{...origin.result.continuation,origin_turn_id:'second'},
+  }}
+  assert.equal(autoOrigin('thread',[origin,another],{}),undefined)
+})
+
+test('only an exact completed generation receipt unlocks the preview', () => {
+  const job={job_id:'job',source:reader,state:'COMPLETED',result:{note_id:'note',revision_id:'nv2'}}
+  const check=patch=>resumeReadiness({...job,...patch},'job',reader)
+  assert.equal(check({}),'saved')
+  assert.equal(check({state:'QUEUED'}),'waiting')
+  assert.equal(check({state:'RUNNING'}),'waiting')
+  assert.equal(check({state:'FAILED'}),'stopped')
+  assert.equal(check({result:{draft_available:true}}),'stopped')
+  assert.equal(check({result:{note_id:'note'}}),'stopped')
+  assert.equal(check({source:{...reader,view_id:'v2'}}),'stopped')
+  assert.equal(check({source:pinned}),'stopped')
+  assert.equal(check({job_id:'second'}),'stopped')
+})
+
+test('automatic resume after refresh uses one key, the original scope and no write decision', () => {
+  assert.equal(continuationInput(origin,'auto',false),undefined)
+  const request=continuationInput(origin,'auto',true)
+  assert.deepEqual(continuationInput(structuredClone(origin),'auto',true),request)
+  assert.deepEqual(request,{thread_id:'thread',selected_sources:[reader],allow_generation_cloud:true,
+    text:'继续',client_turn_id:'resume-original',resume_turn_id:'original'})
+})
+
+test('manual continuation and cancellation target the selected original, even without model consent for cancel', () => {
+  const request=continuationInput(origin,'continue',true)
+  assert.deepEqual(request.selected_sources,[reader])
+  assert.equal(request.continuation_turn_id,'original')
+  assert.equal(request.resume_turn_id,undefined)
+  assert.equal(continuationInput(origin,'continue',false),undefined)
+  const cancel=continuationInput(origin,'cancel',false)
+  assert.equal(cancel.text,'取消后续修改')
+  assert.equal(cancel.allow_generation_cloud,false)
+  assert.notEqual(cancel.client_turn_id,request.client_turn_id)
+  assert.equal(continuationInput({...origin,status:'forbidden'},'continue',true),undefined)
+})
+
+test('a task query leaves the waiting origin intact and a cancellation disables it immediately', () => {
+  const turns=upsertChatTurn([origin],{thread_id:'thread',turn_id:'check',status:'task_status',
+    result:{task_status:{kind:'generation',state:'saved',origin_turn_id:'original'}}})
+  assert.equal(turns[0],origin)
+  const updated=upsertChatTurn(turns,{thread_id:'thread',turn_id:'cancel',status:'task_status',
+    result:{continuation:{...origin.result.continuation,state:'cancelled'}}})
+  assert.equal(updated[0].result.continuation.state,'cancelled')
+  assert.equal(continuationInput(updated[0],'continue',true),undefined)
+  assert.equal(continuationInput(updated[0],'auto',true),undefined)
+  assert.equal(origin.result.continuation.state,'waiting')
+})
+
+test('read-only results link fixed versions, never a partial or unparsed item', () => {
+  const entry={...reader,relative_path:'course.pdf',kind:'PDF'}
+  assert.deepEqual(entryLink(entry),entry)
+  assert.equal(entryLink({...entry,view_id:null}),undefined)
+  assert.equal(entryLink({...entry,note_id:'note'}),undefined)
+  const status={kind:'generation',state:'saved',source:reader,note_id:'note',revision_id:'note-v2'}
+  assert.deepEqual(statusNoteLink(status),{...reader,note_id:'note',note_revision_id:'note-v2'})
+  assert.equal(statusNoteLink({...status,revision_id:null}),undefined)
+  assert.equal(statusNoteLink({...status,source:null}),undefined)
+  assert.equal(statusNoteLink({...status,state:'unknown'}),undefined)
+})
 const wire = obj => JSON.parse(JSON.stringify(obj))
 
 test('an implicit reader selection may follow a task, an explicit selection must stay fixed', () => {
@@ -42,4 +147,43 @@ test('chat guards refer to the last visible receipt in this thread, even before 
   assert.equal(expectedPlanId('other',latest),null)
   assert.equal(expectedPlanId(undefined,latest),null)
   assert.deepEqual(wire({expected_plan_id:expectedPlanId('here',lastPlanTurn([]))}),{expected_plan_id:null})
+})
+
+test('a pending 51st turn keeps one published plan until a replacement arrives', () => {
+  const turn=(id,status='answered',plan_id)=>({turn_id:id,thread_id:'here',status,
+    result:plan_id?{organization:{plan_id}}:null})
+  const old=turn('initial','organization','known')
+  let turns=[old,...Array.from({length:49},(_,i)=>turn(String(i)))]
+  turns=upsertChatTurn(turns,turn('next','running','pending'))
+  assert.equal(turns.length,51)
+  assert.equal(expectedPlanId('here',lastPlanTurn(turns)),'known')
+  turns=upsertChatTurn(turns,turn('next','failed'))
+  for(let n=0;n<55;n++) turns=upsertChatTurn(turns,turn('question-'+n))
+  assert.equal(turns.length,51)
+  assert.equal(turns[0],old)
+  assert.equal(turns[1].turn_id,'question-5')
+  turns=upsertChatTurn(turns,turn('replace','running'))
+  turns=upsertChatTurn(turns,turn('replace','failed','moved-before-answer-failed'))
+  assert.equal(turns.length,50)
+  assert.equal(lastPlanTurn(turns,'known'),undefined)
+  assert.equal(expectedPlanId('here',lastPlanTurn(turns)),'moved-before-answer-failed')
+  assert.equal(lastPlanTurn(upsertChatTurn(turns,{...turn('other'),thread_id:'other'})),undefined)
+})
+
+test('older pending edit and generation controls survive until their own decisions arrive', () => {
+  const edit={thread_id:'thread',turn_id:'edit',status:'edit_preview',result:{proposal:{state:'pending'}}}
+  const plan={thread_id:'thread',turn_id:'plan',status:'organization',result:{organization:{plan_id:'plan'}}}
+  let history=[origin,plan,edit]
+  for (let i=0;i<60;i++) history=upsertChatTurn(history,{thread_id:'thread',turn_id:String(i),status:'answered'})
+  assert.deepEqual(history.slice(0,3),[origin,plan,edit])
+  assert.equal(history.length,53)
+  assert.equal(autoOrigin('thread',history,{}),undefined)
+  history=upsertChatTurn(history,{...edit,result:{proposal:{state:'saved'}}})
+  assert.equal(history.length,52)
+  assert.equal(autoOrigin('thread',history,{}),origin)
+  history=upsertChatTurn(history,{thread_id:'thread',turn_id:'next',status:'task_status',
+    result:{continuation:{...origin.result.continuation,state:'cancelled'}}})
+  assert.equal(history.length,51)
+  assert.equal(history[0],plan)
+  assert.equal(autoOrigin('thread',history,{}),undefined)
 })

@@ -5,21 +5,42 @@ import { canOpen, fileName, isPdf } from './LibraryHome'
 import type { Generation, GenerationSummary, GenerationRequest, Kind, NoteDigest, Preview, SourceFile } from './api'
 import { Icon,Status,useSidebar } from './ui'
 import { sameSource } from './readerModel'
+import { generationActions } from './generationActions'
 import type { FixedSource } from './readerModel'
 import type { GenerationIntent } from './workbenchChatTransport'
 import { BookForm, Chapters, bookLabel, previewBook, submitBook } from './BookGeneration'
 import type { BookCounts, BookProgress, BookRequest } from './BookGeneration'
 const ArticlePane = lazy(()=>import('./ArticlePane').then(module=>({default:module.ArticlePane})))
 
+export function DraftPreview({markdown,label,close}:{markdown:string;label?:string;close():void}) {
+  const [nav,setNav] = useSidebar(820)
+  const navId = label ? 'batch-draft-outline' : 'draft-outline'
+  return <section className="draft-preview">
+    <h2>{label && label+' · '}未保存草稿，不会出现在正式笔记里</h2>
+    <OutlineControls id={navId} open={nav} onToggle={()=>setNav(!nav)}/>
+    <button type="button" onClick={close}>{label?'返回批量任务':'关闭草稿'}</button>
+    <Suspense fallback={<p role="status">正在打开草稿…</p>}>
+      <ArticlePane navId={navId} navOpen={nav} setNavOpen={setNav} label="待处理草稿正文" markdown={markdown}/>
+    </Suspense>
+  </section>
+}
+
 const SLOT = 'noodlekb.c2.task'
 type Tracked = {request?:GenerationRequest|BookRequest; jobId?:string; turnId?:string; source:FixedSource; label:string}
-function restore(): Tracked|undefined {
+function restore(slot:string): Tracked|undefined {
   try {
-    const record = JSON.parse(sessionStorage.getItem(SLOT) || 'null') as Tracked|null
+    const record = JSON.parse(sessionStorage.getItem(slot) || 'null') as Tracked|null
     return (record?.request?.idempotency_key || record?.jobId) && record.source?.revision_id ? record : undefined
   } catch { return undefined }
 }
-export function clearGenerationTracking() { try { sessionStorage.removeItem(SLOT) } catch { /* storage disabled */ } }
+export function clearGenerationTracking(slot?:string) {
+  try {
+    if(slot) sessionStorage.removeItem(slot)
+    else for(const k of Object.keys(sessionStorage)) {
+      if(k===SLOT || k.startsWith(SLOT+':') || k.startsWith('noodlekb.batch:')) sessionStorage.removeItem(k)
+    }
+  } catch { /* storage disabled */ }
+}
 function message(error:unknown) {
   if(error instanceof ApiError && (error.code==='TARGET_EXISTS' || error.code==='NOTE_TARGET_CONFLICT'))
     return '保存路径已被占用，原文件未变。请改用新的 .md 路径后再提交。'
@@ -27,6 +48,7 @@ function message(error:unknown) {
 }
 const stages:Record<string,string> = {source:'检查原文',visual:'视觉理解',plan:'结构规划',
   writing:'正文撰写',review:'审阅返修',figures:'图文组装',save:'保存'}
+export { stages as generationStages }
 const duration=(n:number)=>n<60?n.toFixed(1)+' 秒':Math.floor(n/60)+' 分 '+(n%60).toFixed(1)+' 秒'
 function TotalTime({seconds,stale}: {seconds?:number|null;stale?:boolean}) {
   if(typeof seconds!=='number'||!Number.isFinite(seconds))return null
@@ -80,29 +102,30 @@ function errorReason(code:string) {
 }
 const terminal = (state?:string) => state === 'FAILED' || state === 'COMPLETED' || state === 'CANCELLED'
 
-export function GenerateBar({cloud, reading, file:libraryFile, request, openSaved, onReceipt, onNotesChanged, dismiss}: {
+export function GenerateBar({cloud, reading, file:libraryFile, request, openSaved, onReceipt, onNotesChanged, dismiss,project}: {
+  project?:{id:string;prefix:string}
   onNotesChanged():void
   cloud:boolean; reading:boolean
   file?:SourceFile; request?:{intent?:GenerationIntent}; openSaved(source:FixedSource,label:string,note:NoteDigest):void
-  onReceipt(turn:string,job:string):void; dismiss():void
+  onReceipt(turn?:string,job?:Generation):void; dismiss():void
 }) {
   const [intent,setIntent]=useState<GenerationIntent>()
   const file:SourceFile|undefined=intent ? {file_id:intent.source.file_id,relative_path:intent.label,
     observed_revision_id:intent.source.revision_id,status:'READY'} : libraryFile
   const eligible = Boolean(cloud && file && canOpen(file) && isPdf(file))
   const [expanded,setExpanded] = useState(false)
-  const [detailsOpen,setDetailsOpen] = useState(()=>Boolean(restore()))
+  const slot=project?SLOT+':'+project.id:SLOT
+  const [detailsOpen,setDetailsOpen] = useState(()=>Boolean(restore(slot)))
   const observedRequest = useRef<typeof request>(undefined)
   const readingPreviously = useRef(reading)
   const [input,setInput] = useState<{kind:Kind|'book'; path:string}>({kind:'auto',path:''})
   const [preview,setPreview] = useState<Preview>()
-  const [tracked,setTracked] = useState(restore)
+  const [tracked,setTracked] = useState(()=>restore(slot))
   const [job,setJob] = useState<Generation & {book?:BookProgress}>()
   const [error,setError] = useState('')
   const [watchError,setWatchError] = useState('')
   const [unknown,setUnknown] = useState(false)
   const [busy,setBusy] = useState(false)
-  const [draftNav,setDraftNav] = useSidebar(820)
   const [draft,setDraft] = useState<string>()
   const [historyOpen,setHistoryOpen]=useState(false)
   const [history,setHistory]=useState<(GenerationSummary & {book?:BookCounts})[]>()
@@ -129,7 +152,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     if (watchError || job?.error_code) setDetailsOpen(true)
   },[watchError,job?.error_code])
   useEffect(()=>{
-    if(tracked?.turnId && job) onReceipt(tracked.turnId,job.job_id)
+    onReceipt(tracked?.turnId,job)
   },[tracked,job,onReceipt])
   useEffect(()=>{
     if(!request || request===observedRequest.current) return
@@ -148,7 +171,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     setError('');setIntent(next)
     if(next?.job_id) {
       const record={jobId:next.job_id,turnId:next.turn_id,source:next.source,label:next.label}
-      try { sessionStorage.setItem(SLOT,JSON.stringify(record)) } catch { /* can reopen via chat */ }
+      try { sessionStorage.setItem(slot,JSON.stringify(record)) } catch { /* can reopen via chat */ }
       setTracked(record);setDetailsOpen(true);setExpanded(false)
     } else {
       setExpanded(true)
@@ -232,9 +255,9 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     let timer:ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const rows=await api.generationHistory(abort.signal)
+        const rows=await api.generationHistory(abort.signal,project?.id)
         if(abort.signal.aborted)return
-        setHistory(rows);setHistoryError('')
+        setHistory(project?rows.filter(row=>row.label.toLowerCase().startsWith(project.prefix.toLowerCase()+'/')):rows);setHistoryError('')
       } catch(err) {
         if(abort.signal.aborted)return
         setHistoryError('暂时读不到最新任务记录。')
@@ -259,7 +282,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       // Only a definitive rejection permits corrected settings, including after a lost POST.
       if (err instanceof ApiError && (([401,403,404,409,422].includes(err.status) && err.code!=='IDEMPOTENCY_CONFLICT') ||
           ['GENERATION_MODEL_UNAVAILABLE','GENERATION_VISION_UNAVAILABLE'].includes(err.code || ''))) {
-        clearGenerationTracking(); setTracked(undefined); setWatchError(''); setUnknown(false)
+        clearGenerationTracking(slot); setTracked(undefined); setWatchError(''); setUnknown(false)
         setExpanded(Boolean(intent) || 'output_dir' in body)
       }
       throw err
@@ -283,14 +306,14 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     await perform(async () => {
       const record:Tracked = {source:{file_id:preview.source.file_id,revision_id:preview.source.revision_id,
         view_id:preview.source.view_id},label:file!.relative_path, turnId:intent?.turn_id, request:body}
-      try { sessionStorage.setItem(SLOT,JSON.stringify(record)) }
+      try { sessionStorage.setItem(slot,JSON.stringify(record)) }
       catch { throw new ApiError(409,'浏览器未允许保留提交回执。为避免刷新后重复提交，本次没有发送。') }
       setDetailsOpen(true);setTracked(record)
       await send(record)
     })
   }
   function forget() {
-    clearGenerationTracking(); setExpanded(false); setDetailsOpen(false); setDraft(undefined); setTracked(undefined)
+    clearGenerationTracking(slot); setExpanded(false); setDetailsOpen(false); setDraft(undefined); setTracked(undefined)
     setJob(undefined); setUnknown(false); setWatchError(''); setError(''); setReconnected(false); interrupted.current=false
   }
   // Re-open by server-issued job ID. Never replay a submission from history.
@@ -301,7 +324,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       setIntent(undefined)
       dismiss()
       const record:Tracked={jobId:entry.job_id, source:entry.source, label:entry.label}
-      try { sessionStorage.setItem(SLOT,JSON.stringify(record)) } catch { /* History remains available. */ }
+      try { sessionStorage.setItem(slot,JSON.stringify(record)) } catch { /* History remains available. */ }
       setTracked(record)
     }
     setDetailsOpen(true)
@@ -324,8 +347,9 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
   },[savedRevision,book?.saved,onNotesChanged])
   const figurePending = job?.error_code === 'FIGURE_REVIEW_REQUIRED' || job?.error_code === 'FIGURE_REVIEW_UNRESOLVED' ||
     job?.diagnostics?.reasons.some(reason => reason.kind === 'figure_review_pending' || reason.kind === 'hard_boundary')
-  const summary= book && job ? bookLabel(book,job.state) : saved ? '笔记已保存' : job?.state === 'COMPLETED' ? '已结束，未取得保存回执' :
-    job?.state === 'FAILED' ? job.save_state==='failed' ? '正文已生成，保存失败' :
+  const partial = job?.diagnostics?.body === 'partial'
+  const summary= book && job ? bookLabel(book,job.state) : saved ? (partial ? '笔记已保存，部分正文未完成' : '笔记已保存') : job?.state === 'COMPLETED' ? '已结束，未取得保存回执' :
+    job?.state === 'FAILED' ? job.save_state==='failed' ? (partial ? '部分正文未完成，保存失败' : '正文已生成，保存失败') :
       result?.draft_available ? '草稿可读，尚未保存' : figurePending ? '待检查配图，未保存' : '任务未完成，未确认保存' :
     job?.state === 'CANCELLED' ? '任务已取消' : job?.state === 'QUEUED' ? '已受理，排队中' :
     job ? (job.timing?.active ? '正在处理 · '+(stages[job.timing.active]||job.timing.active) : '正在生成') : '正在核对提交回执'
@@ -336,7 +360,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       <strong className="generation-title"><Icon name="spark" />生成任务</strong>
       {tracked ? <div className="generate-overview" role="status">
         <span title={tracked.label}>{fileName(tracked.label)}</span>
-        <Status tone={saved||allSaved?'success':job?.state==='FAILED'||watchError?'warning':'active'}>
+        <Status tone={partial?'warning':saved||allSaved?'success':job?.state==='FAILED'||watchError?'warning':'active'}>
           {watchError ? (unknown?'回执待核对':'状态暂未更新 · 上次：'+summary) : summary}{!watchError && measured!==undefined && ' · 本阶段 '+duration(measured)}
         </Status>
         <TotalTime seconds={job?.elapsed_seconds} stale={Boolean(watchError)}/>
@@ -389,21 +413,21 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       {tracked.jobId && !job && watchError && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>停止跟踪</button>}
       {!stopped && watchError && <button disabled={busy} onClick={()=>setWatch(x=>x+1)}>重新查询</button>}
       {book?.restart_blocked && <p>草稿受阻的章节需要整章重新调用模型，可能产生费用。已保存的章节不会重写。</p>}
-      {job?.state === 'FAILED' && !figurePending && <button disabled={busy || !cloud} onClick={()=>void perform(async ()=>{
+      {job && generationActions(job).resume && !figurePending && <button disabled={busy || !cloud} onClick={()=>void perform(async ()=>{
         setDraft(undefined);setJob(await api.resume(job.job_id,book?.restart_blocked))
       })}>{book?.restart_blocked?'重新生成受阻章节并继续':'从已有进度继续'}</button>}
-      {job?.state === 'FAILED' && (result?.draft_available === true) &&
+      {job && generationActions(job).draft &&
         <button disabled={busy} onClick={()=>void perform(async()=>setDraft(await api.draft(job.job_id)))}>查看未保存草稿</button>}
       {stopped && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>关闭任务卡</button>}
     </div>}
     {historyOpen && <section id="generation-history" className="generation-history" aria-label="最近生成任务">
-      <div className="generation-history-heading"><h2>最近生成任务</h2><span>仅显示当前服务记录</span></div>
+      <div className="generation-history-heading"><h2>最近生成任务</h2><span>{project?'当前项目最近 12 项':'仅显示当前服务记录'}</span></div>
       {historyError && <p className="error" role="alert">{historyError}</p>}
       {!history && !historyError && <p role="status">正在读取任务记录…</p>}
       {history?.length===0 && <p>还没有生成任务。选择一份已解析 PDF 开始。</p>}
       {history?.map(entry=><details key={entry.job_id} className="generation-history-item">
-        <summary><strong title={entry.label}>{fileName(entry.label)}</strong><Status tone={entry.note_id || (entry.book && entry.book.saved===entry.book.total)?'success':entry.state==='FAILED'?'warning':'active'}>
-          {entry.book ? bookLabel(entry.book,entry.state) : entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
+        <summary><strong title={entry.label}>{fileName(entry.label)}</strong><Status tone={entry.generation_state==='incomplete'?'warning':entry.note_id || (entry.book && entry.book.saved===entry.book.total)?'success':entry.state==='FAILED'?'warning':'active'}>
+          {entry.generation_state==='incomplete' ? '已保存，正文待补' : entry.book ? bookLabel(entry.book,entry.state) : entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
         </Status><TotalTime seconds={entry.elapsed_seconds}/><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
         {!entry.book && <GenerationStages timing={entry.timing} state={entry.state}/>}
         {tracked && !stopped && jobId!==entry.job_id ?
@@ -414,8 +438,6 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       </details>)}
     </section>}
     {error && <p role="alert" className="error">{error}</p>}
-    {draft !== undefined && <section className="draft-preview"><h2>未保存草稿，不会出现在正式笔记里</h2>
-      <OutlineControls id="draft-outline" open={draftNav} onToggle={()=>setDraftNav(!draftNav)}/>
-      <button onClick={()=>setDraft(undefined)}>关闭草稿</button><Suspense fallback={<p role="status">正在打开草稿…</p>}><ArticlePane navId="draft-outline" navOpen={draftNav} setNavOpen={setDraftNav} label="待处理草稿正文" markdown={draft}/></Suspense></section>}
+    {draft !== undefined && <DraftPreview markdown={draft} close={()=>setDraft(undefined)}/>}
   </section>
 }

@@ -2,41 +2,67 @@ import { ApiError, request } from './api'
 import type { Evidence, Locator } from './discoveryTransport'
 import type { FixedSource } from './readerModel'
 import type { Plan } from './organization'
+import type { ProjectRun } from './projectService'
 
 const base = '/v1/workbench/chat'
 const key = 'noodle-workbench-chat-v1'
 const recentKey = 'noodle-workbench-recent-v1'
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value)
 type Tracking = { thread?: string; pending?: string }
+export type ChatPreset = 'auto'|'fast'|'enhanced'
+export type RetrievalReceipt = {
+  mode:'lexical'|'hybrid'|'fast'|'enhanced'|'overview'
+  reason?:string; complete?:boolean; status?:'matched'|'partial'|'no_results'
+}
 export type ChatInput = {
+  project_id?:string
   thread_id: string | null; client_turn_id: string; text: string
   selected_sources: FixedSource[]; allow_generation_cloud: boolean
   allow_query_cloud?: boolean
-  preset?: "fast"|"enhanced"
+  preset?: ChatPreset
   allow_rerank_cloud?: boolean
   edit_target?: {note_id:string; revision_id:string}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
   current_folder?: string
   following_source?: boolean
   expected_plan_id?: string | null
+  continuation_turn_id?: string
+  resume_turn_id?: string
 }
 export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
+export type EditDecision = 'confirm'|'reject'|'recover'
 export type EditProposal = {digest:string; title:string; heading:string; before:string; after:string;
   expires_at:string; state:'pending'|'rejected'|'saved'; receipt?:{note_id:string;revision_id:string;version:number;operation_id?:string}}
 export type GenerationIntent = {turn_id:string; key:string; source:FixedSource; label:string; job_id:string|null}
+export type Continuation = {state:'waiting'|'running'|'preview'|'cancelled'|'blocked';origin_turn_id:string;number:number;auto:boolean}
+export type TaskStatus = {kind:'generation'|'edit'|'continuation';state:string;message:string;origin_turn_id:string
+  job_id?:string;note_id?:string;revision_id?:string;version?:number;source?:FixedSource;stage?:string}
+export type LibraryEntry = {file_id:string;relative_path:string;kind:string;revision_id?:string|null;view_id?:string|null
+  title?:string;note_id?:string;note_revision_id?:string}
+export type ToolStep = {
+  action:string;remaining_before?:number;seconds?:number;result:string;selected_by?:'runtime'|'model'
+  mode?:string;choices?:number;page?:number
+  observation?:{count?:number;has_more?:boolean;moved?:number;citations?:number}
+}
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
   result: null | {
-    retrieval?: {mode:"lexical"|"hybrid"|"fast"|"enhanced"|"overview"; reason?:string; complete?:boolean;
-      status?:"matched"|"partial"|"no_results"}
+    project_run?:ProjectRun;project_message?:string;batch_sources?:Evidence[];saved_notes?:Evidence[]
+    manage_project_files?:boolean
+    retrieval?: RetrievalReceipt
     proposal?: EditProposal
     organization?: {action:string;message:string;plan_id?:string;plan?:Plan;position?:number}
     task?: {from_turn_id?:string; job_id?:string|null}
+    task_status?: TaskStatus
+    continuation?: Continuation
+    items?: {entries:LibraryEntry[];prefix?:string;total?:number;has_more?:boolean}
+    note_content?: FixedSource & {note_id:string;note_revision_id:string;title:string;text:string;version?:number
+      truncated?:boolean;locator?:Locator}
     trace?: {model_steps:number;model_sends:number;tool_limit:number;stop:string;scope?:string
       outer_steps?:number;outer_limit?:number;edit_limit?:number|null
       organization?:{model_steps:number;model_sends:number;usage:Record<string,number>|'unknown';seconds:number}
-      tools:{action:string;remaining_before?:number;seconds?:number;result:string;selected_by?:'runtime'|'model'}[]}
+      decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain';selected_by:'model'|'runtime'}[]}
     generation?: GenerationIntent
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
@@ -46,9 +72,10 @@ export type ChatTurn = {
   }
 }
 
-export function chatTracking(): Tracking {
+const chatKey=(project?:string)=>project ? key+':'+project : key
+export function chatTracking(project?:string): Tracking {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) || '{}')
+    const saved = JSON.parse(sessionStorage.getItem(chatKey(project)) || '{}')
     return { thread: validId(saved.thread) ? saved.thread : undefined,
       pending: validId(saved.pending) ? saved.pending : undefined }
   } catch { return {} }
@@ -60,24 +87,28 @@ export function recentChats():string[] {
     return Array.isArray(ids) ? ids.filter(validId).slice(0,8) : []
   } catch { return [] }
 }
-export function trackChat(value: Tracking) {
+export function trackChat(value: Tracking,project?:string) {
   try {
-    if (!value.thread && !value.pending) sessionStorage.removeItem(key)
-    else sessionStorage.setItem(key, JSON.stringify(value))
-    if (validId(value.thread)) {
+    if (!value.thread && !value.pending) sessionStorage.removeItem(chatKey(project))
+    else sessionStorage.setItem(chatKey(project), JSON.stringify(value))
+    if (!project && validId(value.thread)) {
       const ids = [value.thread, ...recentChats().filter(id=>id!==value.thread)]
       sessionStorage.setItem(recentKey, JSON.stringify(ids.slice(0,8)))
     }
   } catch { /* private browser mode */ }
 }
 export function clearChatTracking() {
-  try { sessionStorage.removeItem(key); sessionStorage.removeItem(recentKey) } catch { /* nothing local to clear */ }
+  try {
+    for(const k of Object.keys(sessionStorage)) {
+      if(k===key || k.startsWith(key+':') || k===recentKey) sessionStorage.removeItem(k)
+    }
+  } catch { /* nothing local to clear */ }
 }
 export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...source, text: quote})
 const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})
 export const submitChat = (body: ChatInput, signal: AbortSignal) => request<ChatTurn>(base + '/turns',
   {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-export const decideEdit = (id:string, digest:string, decision:'confirm'|'reject', signal:AbortSignal) =>
+export const decideEdit = (id:string, digest:string, decision:EditDecision, signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/edit-decision',
     {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({digest,decision})})
 export const getReceipt = (id: string, signal: AbortSignal) =>

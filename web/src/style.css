@@ -63,8 +63,8 @@ p { margin: .65rem 0 }
 .login form { margin-top: 1.55rem; display: grid; gap: .62rem }
 .login input { width: 100%; }
 .login label { font-size: .92rem; font-weight: 650 }
-.login details { margin-top: 1.4rem; border-top: 1px solid var(--line); padding-top: 1rem }
-.login summary { cursor: pointer; color: var(--accent); font-weight: 600 }
+.login a { color: var(--accent) }
+.login strong { overflow-wrap: anywhere }
 .login p, .muted { color: var(--quiet) }
 .login-actions { display: grid; gap: .65rem; margin-top: 1.35rem }
 button.primary { background: var(--accent); color: var(--paper); border-color: var(--accent); font-weight: 650 }

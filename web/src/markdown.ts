@@ -61,6 +61,8 @@ export function renderMarkdown(markdown: string, imageUrl?: (asset: string) => s
   const html = DOMPurify.sanitize(marker.parser(tokens), {
     USE_PROFILES: {html: true, mathMl: true},
     FORBID_TAGS: ['form', 'iframe', 'style', 'svg', 'video', 'audio', 'annotation', 'annotation-xml'],
+    // KaTeX stores the TeX source in annotation. Removing only the tag displays it twice.
+    ADD_FORBID_CONTENTS: ['annotation', 'annotation-xml'],
   })
   return {html, headingLines}
 }
