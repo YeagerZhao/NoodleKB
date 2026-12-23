@@ -108,6 +108,8 @@ class Runtime:
         self.binding = (handle.get("result") or {}).get("task") or {}
         self.limit = MAX_ACTIONS
         self.control = []
+        self.goals = {}
+        self.termination = None
         self.context = None
 
     def turn_context(self):
@@ -516,7 +518,7 @@ class Runtime:
             # The model can only choose from modes admitted by the outer loop.
             preset = state.get("search_mode", "fast")
         graph = build_graph(self.service, self.actor, self.model, self.stage, self.guard, self.observe,
-                            authorized_preset=preset)
+                            authorized_preset=preset, review_search=state.get("review_search"))
         overview = state.get("read_action") == "summarize"
         explicit = "selected_page" in state or PAGE_REQUEST.fullmatch(question)
         agent_action = state.get("agent_action")
@@ -560,7 +562,7 @@ class Runtime:
         answer = final["outcome"]
         if "retrieval" in final:
             answer["retrieval"] = final["retrieval"]
-        return {"outcome": answer}
+        return {"outcome": answer, "coverage": final.get("coverage", [])}
 
     def edit(self, state):
         return {"outcome": build_edit_graph(

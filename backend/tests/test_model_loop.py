@@ -53,32 +53,87 @@ def test_model_can_choose_evidence_over_lexical_lookup_using_scoped_history(monk
     question = "找出之前的例子"
     result = r.invoke(question)
     assert result["status"] == "answered" and result["evidence"] == [EVIDENCE]
-    first, last = r.model.prompts
+    first, = r.model.prompts
     assert "find_items" in first["available_actions"] and "search_knowledge" in first["available_actions"]
     assert [row["question"] for row in first["context"]["history"]] == ["5", "6", "7"]
     assert len(first["context"]["history"][0]["answer"]) == 320
-    assert last["observations"] == [{"action": "search_knowledge", "status": "answered", "citations": 1}]
-    assert "search_knowledge" not in last["available_actions"]
+    assert r.decisions[0]["observation"] == {
+        "action": "search_knowledge", "status": "answered", "citations": 1, "sources": 1}
     assert all(value not in str(r.model.prompts) for value in (*SOURCE, EVIDENCE["quote"]))
     assert qa.search_preset_in_scope.call_args.args[2:5] == ((SOURCE,), question, "fast")
-    assert r.control == [{"action": "finish", "selected_by": "model"}]
+    assert not r.control and [c.args[0] for c in r.model.invoke.call_args_list] == ["agent_step", "answer"]
 
 
-def test_repeated_lookup_preserves_cited_answer_without_second_search(monkeypatch):
-    r = runtime(monkeypatch, {"action": "search_knowledge"}, {"action": "search_knowledge"})
-    result = r.invoke("这份材料中说了什么规定？")
-    assert result["status"] == "answered" and result["evidence"] == [EVIDENCE]
-    assert r.control == [{"action": "retain", "selected_by": "runtime"}]
-    assert len(r.decisions) == qa.search_preset_in_scope.call_count == 1
+@pytest.mark.parametrize("choice, read", [
+    (dict(action="finish"), False),
+    ("timeout", False),
+    (dict(action="read_content", mode="gap", question_id=1), False),  # already covered
+    (dict(action="read_content", mode="gap", question_id=2), True),
+    (dict(action="read_content", mode="gap", question_id=3), False),  # fabricated
+])
+def test_partial_search_can_read_only_a_bound_gap_before_one_answer(monkeypatch, choice, read):
+    from noodlekb import workbench_agent_loop as loop
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced"), choice)
+    r.preset = "auto"
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="partial", complete=True),
+        coverage=[dict(id=1, question="费用", status="matched"), dict(id=2, question="所需材料", status="no_match")])
+    if choice == "timeout":
+        original = r.model.invoke.side_effect
+
+        def timeout(task, data, *, guard):
+            if task == "agent_step" and data.get("observations"):
+                r.model.prompts.append(data)
+                raise loop.AnswerError("answer_timeout")
+            return original(task, data, guard=guard)
+
+        r.model.invoke.side_effect = timeout
+    check = Mock()
+    monkeypatch.setattr(loop, "check_current_source", check)
+    extra = dict(EVIDENCE, quote="Further fact", locator=dict(page=7))
+    local = Mock(return_value=dict(evidence=[EVIDENCE, extra, dict(extra, quote="Other")]))
+    monkeypatch.setattr(loop, "search_in_scope", local)
+    result = r.invoke("费用如何？要什么材料？")
+    assert result["status"] == "partial" and result["evidence"] == [EVIDENCE]
+    assert qa.search_preset_in_scope.call_count == 1 and local.called == read
+    assert [c.args[0] for c in r.model.invoke.call_args_list] == ["agent_step", "agent_step", "answer"]
+    assert r.model.prompts[1]["observations"][0]["retrieval"]["questions"][1]["question"] == "所需材料"
+    assert not any(x in str(r.model.prompts) for x in (*SOURCE, EVIDENCE["quote"]))
+    assert "所需材料" not in str(r.decisions) and "所需材料" not in str(result)
+    public = r.decisions[0]["observation"]
+    assert public["sources"] == 1 and public["retrieval"]["questions"][1] == dict(id=2, status="no_match")
+    sent = r.model.invoke.call_args.args[1]["evidence"]
+    assert len(sent) == len({e["id"] for e in sent}) == 1 + read
+    if read:
+        assert sent[-1]["quote"] == "Further fact" and check.call_count == 2
+        local.assert_called_once_with(r.service, r.actor, (SOURCE,), "所需材料", top_k=3)
 
 
-def test_clarification_after_validation_keeps_supported_paragraphs_and_stops(monkeypatch):
-    r = runtime(monkeypatch, {"action": "search_knowledge"}, {"action": "clarify"})
-    result = r.invoke("这份材料如何规定期限？")
+def test_same_evidence_stops_without_a_second_attempt(monkeypatch):
+    from noodlekb import workbench_agent_loop as loop
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced"),
+                dict(action="read_content", mode="gap", question_id=1))
+    r.preset = "auto"
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="partial", complete=True),
+        coverage=[dict(id=1, question="条件", status="partial")])
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    monkeypatch.setattr(loop, "search_in_scope", Mock(return_value={"evidence": [EVIDENCE]}))
+    result = r.invoke("条件有哪些？")
     assert result["status"] == "partial" and result["paragraphs"][0]["text"] == "Fact"
-    assert result["evidence"] == [EVIDENCE]
-    assert [step["action"] for step in r.control] == ["clarify", "retain"]
-    assert len(r.decisions) == 1
+    assert result["evidence"] == [EVIDENCE] and r.termination == "no_progress"
+    assert len(r.decisions) == 2 and loop.search_in_scope.call_count == 1
+
+
+def test_unfamiliar_card_request_can_select_literal_term_from_current_scope(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="lookup"), dict(action="finish"))
+    qa.lookup_in_scope.side_effect = None
+    qa.lookup_in_scope.return_value = [{"title": "Index"}]
+    assert r.invoke("能把含有「Orchid」的资料卡给我吗？")["status"] == "found"
+    qa.lookup_in_scope.assert_called_once_with(r.service, r.actor, (SOURCE,), "Orchid", "sources")
+    assert not qa.search_preset_in_scope.called
 
 
 @pytest.mark.parametrize("page", [None, 4, 5])
@@ -239,6 +294,27 @@ def test_context_compacts_old_dialogue_without_exposing_ids_or_losing_named_anch
     assert result["evidence"][0]["quote"] == "Reference fact"
 
 
+def test_followup_rereads_both_sources_when_one_has_many_citations(monkeypatch):
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced", anchor=1), dict(action="finish"))
+    r.preset = "auto"
+    other = ("other", "other-revision", "other-view")
+    r.scope = (SOURCE, other)
+    refs = [dict(EVIDENCE, locator={"page": i}) for i in (1, 1, 2, 3, 4)]
+    refs += [dict(EVIDENCE, revision_id="stale"), dict(EVIDENCE, **dict(zip(SOURCE_KEYS, other)))]
+    r.store.model_history.return_value = [dict(question="比较这两种费率", answer="见表", evidence=refs)]
+    qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
+                                                  retrieval=dict(mode="enhanced", status="no_results"))
+    def read(service, actor, scope, source, page):
+        return dict(zip(SOURCE_KEYS, source), blocks=[dict(locator={"page": page}, quote="费率 0.5%")])
+    pages = Mock(side_effect=read)
+    monkeypatch.setattr(qa, "read_source_page", pages)
+    r.invoke("换成周末呢？")
+    assert [call.args[-2:] for call in pages.call_args_list] == [(SOURCE, 1), (other, 4), (SOURCE, 2), (SOURCE, 3)]
+    sent = next(call.args[1] for call in r.model.invoke.call_args_list if call.args[0] == "answer")
+    assert sent["history"][-1]["referenced"] and {e["source"] for e in sent["evidence"]} == {1, 2}
+    assert qa.search_preset_in_scope.call_args.args[3] == "换成周末呢？"
+
+
 def test_old_history_yields_to_current_question_and_evidence_before_model_send():
     import json
     from types import SimpleNamespace
@@ -281,6 +357,19 @@ def test_reasoning_and_final_answer_share_the_configured_comparison_budget():
     assert error.value.code == "CHAT_MODEL_INPUT_BUDGET" and len(seen) == 2
 
 
+def test_numeric_followup_uses_only_referenced_question_for_reasoning():
+    from types import SimpleNamespace
+    client = SimpleNamespace(config=SimpleNamespace(input_token_limit=8000, max_output_tokens=1200),
+                             supports_review_reasoning=True, review_output_limit=4096,
+                             generate=Mock(return_value=SimpleNamespace(payload={}, usage={})))
+    model = qa.AnswerClientModel(client)
+    turn = dict(question="换成周末呢？", retrieval_mode="enhanced", evidence=[dict(id="E1", quote="0.5%")])
+    for referenced in (True, False):
+        history = [dict(question="两种费率有何区别？", referenced=referenced)]
+        model.invoke("answer", dict(turn, history=history), guard=lambda: None)
+        assert client.generate.call_args.kwargs.get("review_reasoning", False) is referenced
+
+
 def test_compressed_out_anchor_cannot_be_guessed():
     import json
     from types import SimpleNamespace
@@ -298,3 +387,44 @@ def test_compressed_out_anchor_cannot_be_guessed():
                                                       history=[dict(anchor=2)]),
                                          allowed_outputs=[old, latest]), guard=lambda: None)
     assert error.value.code == "CHAT_MODEL_CONTRACT"
+
+
+@pytest.mark.parametrize("budget", [1, 5])
+def test_missing_search_hit_cannot_displace_a_pending_note_check(monkeypatch, budget):
+    monkeypatch.setattr("noodlekb.workbench_agent_loop.ACTION_LIMIT", budget)
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="fast"), dict(action="find_items", mode="notes"))
+    r.binding = dict(action="inspect_notes")
+    r.preset = "auto"
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
+    qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
+                                                   retrieval=dict(mode="fast", status="no_results", complete=True))
+    result = r.invoke("请查笔记。如果没有，就准备生成。")
+    if budget == 1:
+        assert result["reason"] == "CHAT_RUNTIME_LIMIT" and r.goals == {"notes": "pending"}
+        assert not r.linked_notes.called
+    else:
+        assert {"action": "finish"} not in r.model.prompts[-1]["allowed_outputs"]
+        assert result["items"]["entries"][0]["title"] == "Case"
+        assert r.goals == {"notes": "completed"} and not r.service.read_revision.called
+    assert len(r.model.prompts) == min(2, budget)
+
+
+def test_cannot_finish_after_empty_note_list_or_turn_it_into_a_write(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="notes"), dict(action="finish"))
+    r.binding = dict(action="inspect_notes")
+    r.linked_notes = Mock(return_value=[])
+    result = r.invoke("如果没有正式笔记，准备生成一篇")
+    assert result["reason"] == "CHAT_MODEL_CONTRACT"
+    assert r.goals == {"notes": "completed", "prepare_generation": "pending"}
+    assert "finish" not in r.model.prompts[-1]["available_actions"]
+    assert not agent.run_command.called
+
+
+def test_empty_eligible_corpus_does_not_imply_subquestion_evaluation(monkeypatch):
+    from noodlekb import workbench_chat_evidence as adapter
+    monkeypatch.setattr(adapter, "check_retrieval_scope", Mock())
+    monkeypatch.setattr(adapter, "search_knowledge", Mock(return_value=(
+        {"status": "no_results"}, {"preset": "enhanced", "eligible_files": 0, "indexed_files": 0})))
+    result = adapter.search_preset_in_scope(Mock(), OWNER, (SOURCE,), "范围内有记录吗？", "enhanced", Mock())
+    assert not result["evidence"] and "coverage" not in result
+    assert result["retrieval"]["status"] == "no_results"

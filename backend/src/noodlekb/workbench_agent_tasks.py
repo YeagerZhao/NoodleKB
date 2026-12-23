@@ -50,12 +50,14 @@ def inspection_request(text, request):
         return request
     command = re.sub(r"\s+", "", text)
     if not ("笔记" in command and re.search("如果|若|否则|没有.+就|有无|有没有", command)
-            and re.search(r"(?:没有|无|否则|没(?:有)?找到).{0,16}(?:生成|制作|写)(?:一份|一篇|一个)?(?:学习)?笔记", command)):
+            and re.search(r"(?:没有|无|否则|没(?:有)?找到)[^。；;]*(?:生成|制作|写)", command)):
         return request
     if re.search(r"共享|删除|覆盖|移动|取消|直接保存|自动保存|并保存|不要生成|别生成|换一份", command):
         return TaskRequest("clarify")
     numbers = ORDINAL.findall(command)
-    if not EDIT.search(command):
+    # With no section number a conditional proposal can only check for
+    # existing notes or offer generation settings. It cannot authorize edits.
+    if not EDIT.search(command) or (not numbers and "准备" in command and not request):
         return TaskRequest("inspect_notes")
     if len(numbers) != 1 or not 1 <= _number(numbers[0]) <= 200 or re.search(r"不要改|别改|别动笔记|整篇|全部小节", command):
         return TaskRequest("clarify")

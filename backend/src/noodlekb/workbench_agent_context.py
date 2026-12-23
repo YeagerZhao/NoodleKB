@@ -46,7 +46,7 @@ class TurnContext:
                 continue
             entry = {"question": _clip(row["question"], 120 if old else 240),
                      "answer": _clip(row["answer"], 140 if old else 320)}
-            refs = []
+            first, extra = {}, []
             for e in row.get("evidence") or ():
                 ref = tuple(e.get(k) for k in SOURCE_KEYS)
                 loc = e.get("locator", {})
@@ -59,10 +59,15 @@ class TurnContext:
                     anchor = (ref, start, end)
                 else:
                     continue
-                if anchor not in refs:
-                    refs.append(anchor)
-                if len(refs) >= 4:
+                # Reserve one position per cited source before filling with
+                # additional pages. Preserve the original four-read limit.
+                if ref not in first:
+                    first[ref] = anchor
+                elif anchor != first[ref] and anchor not in extra and len(extra) < 3:
+                    extra.append(anchor)
+                if len(first) >= 4:
                     break
+            refs = [*first.values(), *extra][:4]
             if refs:
                 # Opaque, turn-local numbers. No source IDs, paths or previous quotes in the menu.
                 key = len(anchors) + 1

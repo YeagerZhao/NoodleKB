@@ -74,22 +74,50 @@ def test_status_uses_the_committed_job_and_cannot_start_another_task(course, dat
         query = body(key, [source], "刚才生成的笔记保存成功了吗？", first["thread_id"])
         return ask(client, query | {"allow_generation_cloud": True}, SAME)
 
-    # A model insisting on generation cannot use a status question as consent.
-    assert status("new-job")["result"]["reason"] == "CHAT_MODEL_CONTRACT"
-    model.choose = lambda _: {"action": "get_task_status"}
+    # Even a model insisting on generation is never consulted for a bound receipt.
     pending = status("progress")
-    assert actions(pending) == [("get_task_status", "model")]
+    assert actions(pending) == [("get_task_status", "runtime")]
+    assert pending["result"]["task_status"]["job_id"] == job["job_id"]
     assert pending["result"]["task_status"]["state"] == "queued"
     assert counts(database) == (1, 0, 0)
     completed = client.app.state.generation.run(job["job_id"])
     final = status("result")
     receipt = final["result"]["task_status"]
-    assert actions(final) == [("get_task_status", "model")]
+    assert actions(final) == [("get_task_status", "runtime")]
+    for turn in (pending, final):
+        trace = turn["result"]["trace"]
+        assert trace["model_steps"] == trace["model_sends"] == 0
+        assert "generation" not in turn["result"]
     assert receipt["state"] == "saved" and receipt["job_id"] == job["job_id"]
     assert receipt["revision_id"] == completed["result"]["revision_id"]
     assert job["job_id"] not in str(model.steps)
     assert status("result") == final
-    assert len(model.steps) == 4 and counts(database) == (1, 1, 1)
+    assert len(model.steps) == 1 and counts(database) == (1, 1, 1)
+
+
+def test_project_status_reads_this_threads_receipts_without_model(course, database):
+    client, _, model = course
+    project = client.post("/v1/workbench/projects", headers=SAME,
+                          json={"workspace": "课程", "name": "A"}).json()
+    scope = {"project_id": project["id"]}
+    initial = ask(client, body("preview", [], "先盘点项目，不要移动，不要上传。") | scope, SAME)
+    run = initial["result"]["project_run"]
+    model.choose = lambda _: {"action": "prepare_project"}
+
+    def check(key, question):
+        query = body(key, [], question, initial["thread_id"]) | scope | {"allow_generation_cloud": True}
+        turn = ask(client, query, SAME)
+        assert actions(turn) == [("get_task_status", "runtime")]
+        result = turn["result"]
+        assert result["trace"]["model_steps"] == result["trace"]["model_sends"] == 0
+        return result
+
+    result = check("project", "这个项目进度怎么样？")
+    assert result["project_run"]["id"] == run["id"]
+    assert result["trace"]["termination"] == {"running": "waiting", "completed": "completed"}[
+        result["project_run"]["state"]]
+    assert "没有批量笔记记录" in check("batch", "笔记保存了吗？")["project_message"]
+    assert not model.steps and counts(database) == (0, 0, 0)
 
 
 @windows
@@ -285,13 +313,17 @@ def test_organize_then_read_only_completed_moves_and_finish(database, roots):
         turn = ask(client, request, SAME)
         assert turn["status"] == "partial", turn
         assert actions(turn) == [("plan_organization", "model"), ("read_content", "model")]
-        assert [len(step["observations"]) for step in model.steps] == [0, 1, 2]
+        assert [len(step["observations"]) for step in model.steps] == [0, 1]
+        trace = turn["result"]["trace"]
+        assert trace["goals"] == [dict(action="plan_organization", status="partial"),
+                                  dict(action="overview", status="partial")]
+        assert trace["termination"] == "partial"
         assert {e["file_id"] for e in turn["result"]["evidence"]} == {docs[0]["file_id"]}
         assert "Excluded" not in str(model.reader.calls)
         assert (root / "sources/courses/课程-01.md").is_file()
         assert (root / "00_inbox/03.md").is_file()
         assert ask(client, request, SAME)["turn_id"] == turn["turn_id"]
-        assert len(model.steps) == 3 and len(model.reader.calls) == 1
+        assert len(model.steps) == 2 and len(model.reader.calls) == 1
 
 
 BATCH = "按规则整理收件箱，再找出其中涉及 Orchid 的课件，如果还没有正式笔记，就准备生成一篇笔记"

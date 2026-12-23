@@ -98,6 +98,34 @@ def _read_task(store, generation, notes, actor, binding, scope):
     return dict(kind=binding["kind"], origin_turn_id=origin, source=source, **info)
 
 
+def _termination(outcome, runtime):
+    """Describe the verified stopping point separately from the retrieval verdict."""
+    reason, status = outcome.get("reason", ""), outcome["status"]
+    if reason in {"CHAT_RUNTIME_LIMIT", "CHAT_MODEL_INPUT_BUDGET", "evidence_budget"}:
+        return "budget_exhausted"
+    if status in {"failed", "forbidden", "unsupported"} or reason == "CHAT_MODEL_CONTRACT":
+        return "blocked"
+    if runtime and runtime.termination:
+        return runtime.termination
+    if status == "needs_clarification":
+        return "clarification"
+    if status == "task_status":
+        # A project turn returns a live report reference, a file picker or a
+        # batch preview. It does not carry a single-note job's task_status.
+        if outcome.get("project_run") or outcome.get("batch_sources") or outcome.get("manage_project_files"):
+            return "waiting"
+        state = outcome.get("task_status", {}).get("state")
+        if state in {"prepared", "queued", "running", "pending", "candidate", "receipt_pending"}:
+            return "waiting"
+        if state in {"failed", "expired", "draft", "unknown", "save_failed"}:
+            return "blocked"
+    if status in {"generation_ready", "edit_preview"}:
+        return "waiting"
+    if status == "partial" or (runtime and any(s in {"partial", "pending"} for s in runtime.goals.values())):
+        return "partial"
+    return "no_progress" if status == "insufficient" else "completed"
+
+
 def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False,
                  notes=None, edit_target=None, authorized_preset=None, *, folder=None, following=False,
                  allow_cloud=False, session_guard=None, expected_plan=None, generation=None, project=None, project_turn=None):
@@ -155,7 +183,10 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         if task and not task.get("reason"):
             edit_target = Target(note_id=task["note_id"], revision_id=task["revision_id"])
             guard()
-        if project_turn and not enabled(model, actor, allow_cloud):
+        # Bound receipts have a single authoritative read. A model cannot
+        # improve that answer or turn a status check into a new operation.
+        if project_turn and (project_turn.intent in {"status", "notes_status"}
+                             or not enabled(model, actor, allow_cloud)):
             from types import SimpleNamespace
             if project_turn.intent == "batch":
                 outcome = project_turn.message("请启用模型并选择资料，或在项目文件列表中手动选择。")["outcome"]
@@ -164,7 +195,7 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                     guard=guard, turn_id=turn_id, allow_cloud=False))["outcome"]
             decisions.append(dict(action=project_turn.tool, selected_by="runtime", result=outcome["status"]))
             tools.extend(decisions)
-        elif action == "cancel" or (action == "task_status" and not enabled(model, actor, allow_cloud)):
+        elif action in {"cancel", "task_status"}:
             entry = dict(action="get_task_status" if action == "task_status" else "cancel_continuation",
                          selected_by="runtime", result="failed")
             tools.append(entry)
@@ -181,8 +212,6 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                                   following=following, allow_cloud=allow_cloud, expected_plan=expected_plan)
                 runtime.project = project
                 runtime.project_turn = project_turn
-                if action == "task_status":
-                    runtime.read_receipt = lambda: _read_task(store, generation, notes, actor, binding, scope)
                 outcome = runtime.invoke(question if action else binding.get("instruction", question),
                                          prepare_generation=action == "prepare")
                 if runtime.task:
@@ -222,7 +251,9 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                         "decisions": decisions + getattr(runtime, "decisions", []),
                         "edit_limit": MAX_TOOLS if edit_target else None,
                         "scope": "chat", "model_steps": len(calls), "model_sends": sends,
-                        "stop": outcome.get("reason", status)}
+                        "stop": outcome.get("reason", status), "termination": _termination(outcome, runtime)}
+    if runtime and runtime.goals and status != "forbidden":
+        outcome["trace"]["goals"] = [dict(action=key, status=value) for key, value in runtime.goals.items()]
     if runtime and runtime.context and status != "forbidden":
         context = runtime.context
         outcome["trace"]["context"] = dict(scanned=context.scanned, recent=len(context.recent),
@@ -256,7 +287,11 @@ def install_workbench_chat(app, require_actor, model):
         run = (turn.get("result") or {}).get("project_run")
         if actor.is_owner and run:
             from .projects import get_run
-            turn["result"]["project_run"] = get_run(app.state.service, run["project_id"], run["id"])
+            report = get_run(app.state.service, run["project_id"], run["id"])
+            turn["result"]["project_run"] = report
+            if trace := turn["result"].get("trace"):
+                trace["termination"] = {"running": "waiting", "completed": "completed",
+                                        "interrupted": "blocked", "partial": "partial"}.get(report["state"], "blocked")
         # Resolve a live plan on GET only. Persist a reference, never a stale executable copy.
         info = (turn.get("result") or {}).get("organization")
         if actor.is_owner and info and info.get("plan_id") and turn["status"] != ACTIVE:

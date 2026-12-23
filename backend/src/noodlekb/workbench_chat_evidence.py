@@ -125,9 +125,16 @@ def search_preset_in_scope(service, actor, selected_sources, query, preset, guar
     result, audit = search_knowledge(service, query, actor=scoped, preset=preset,
                                      allow_evidence_cloud=preset == "enhanced", guard=live)
     live()
-    return {"evidence": _evidence(selected_units(audit), scope), "budget_limited": False,
-            "retrieval": {"mode": preset, "status": result["status"],
-                          "complete": audit["indexed_files"] == audit["eligible_files"]}}
+    found = {"evidence": _evidence(selected_units(audit), scope), "budget_limited": False,
+             "retrieval": {"mode": preset, "status": result["status"],
+                           "complete": audit["indexed_files"] == audit["eligible_files"]}}
+    # Keep G2's own three-way judgement. A Fast hit has no semantic verdict.
+    if preset == "enhanced" and audit["eligible_files"]:
+        found["coverage"] = [
+            dict(id=i, question=p["question"], status=p["status"])
+            for i, p in enumerate(audit["selection"]["parts"], 1)
+        ]
+    return found
 
 
 def search_in_scope(service, actor, selected_sources, query, *, top_k=5,
