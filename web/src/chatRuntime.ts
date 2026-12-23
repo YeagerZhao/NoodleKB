@@ -1,4 +1,4 @@
-import type { ChatInput, ChatPreset, ChatTurn, LibraryEntry, RetrievalReceipt, TaskStatus } from './workbenchChatTransport'
+import type { ChatInput, ChatPreset, ChatTurn, LibraryEntry, RetrievalReceipt, TaskStatus, Termination, ToolStep, TraceGoal } from './workbenchChatTransport'
 import type { Evidence } from './discoveryTransport'
 import type { FixedSource } from './readerModel'
 import type { Generation } from './api'
@@ -23,6 +23,46 @@ export function retrievalLabel({mode,status,complete,reason}:RetrievalReceipt, h
   }
   return [mode==='fast' ? 'Fast · 纯向量检索' : 'Enhanced · 双语混合检索与证据筛选',
     status && evidence[status],complete===false && '部分资料缺少向量索引'].filter(Boolean).join(' · ')
+}
+
+export const goalStates:Record<TraceGoal['status'],string> = {
+  completed:'已完成',pending:'未执行',waiting:'等待确认或结果',partial:'部分完成',blocked:'受阻',
+}
+const terminationReasons:Record<Termination,string> = {
+  completed:'本轮已完成',waiting:'等待确认或任务结果',partial:'仅完成部分请求',blocked:'暂时无法继续',
+  clarification:'需要补充信息',budget_exhausted:'已达到本轮预算上限',no_progress:'未获得新信息，停止重复尝试',
+}
+
+type Trace = NonNullable<NonNullable<ChatTurn['result']>['trace']>
+export function traceEnding({control,termination}:Trace, fallback:string) {
+  const parts=control?.map(({action,selected_by})=>(selected_by==='model'?'模型':'程序')+
+    {retain:'保留已有回答',clarify:'请求澄清',finish:'选择结束'}[action]) || []
+  const reason=termination && terminationReasons[termination]
+  if (!(termination==='clarification' && control?.at(-1)?.action==='clarify')) parts.push(reason || fallback)
+  return parts.join(' · ')
+}
+
+// A search can miss while a page read still supplies evidence for the answer.
+export function decisionResult({observation,mode,result}:ToolStep, fallback:string) {
+  const {retrieval,citations,sources}=observation || {}
+  const parts:string[]=[]
+  if (retrieval) {
+    const questions=retrieval.questions || []
+    const hits={matched:'命中',partial:'部分命中',no_match:'未命中'}
+    if (questions.length>1 || (questions.length===1 && mode!=='fast')) {
+      parts.push(questions.map(q=>'子问 '+q.id+' '+hits[q.status]).join('，'))
+    } else {
+      parts.push({matched:mode==='enhanced'?'检索有据':'命中相关片段',partial:'检索部分命中',no_results:'检索未命中'}[retrieval.status])
+    }
+    const missed=questions.length ? questions.every(q=>q.status==='no_match') : retrieval.status==='no_results'
+    if (missed && (citations || sources)) parts.push('原文回读有据')
+    if (retrieval.index_complete===false) parts.push('索引不完整')
+  }
+  if (mode==='gap' && result==='no_matches') parts.push('未补充新证据')
+  else if (!(result==='insufficient' && retrieval?.status==='no_results')) parts.push(fallback)
+  if (citations!=null) parts.push(citations+' 条依据')
+  if (sources!=null) parts.push(sources+' 份来源')
+  return parts.join(' · ')
 }
 
 // MinerU can return a table and plain text in one excerpt. Render as text only.

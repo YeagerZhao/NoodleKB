@@ -1,8 +1,8 @@
 // node --test web/tests/chatRuntime.test.mjs (Node 24+)
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, entryLink, expectedPlanId, lastPlanTurn,
-  resumeReadiness, retrievalLabel, statusNoteLink, upsertChatTurn } from '../src/chatRuntime.ts'
+import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, decisionResult, entryLink, expectedPlanId,
+  goalStates, lastPlanTurn, resumeReadiness, retrievalLabel, statusNoteLink, traceEnding, upsertChatTurn } from '../src/chatRuntime.ts'
 
 test('only authorized chat queries send a preference and Fast never grants reranking', () => {
   for (const preset of ['auto','fast','enhanced']) {
@@ -19,6 +19,38 @@ test('retrieval receipts distinguish vector hits, evidence support and incomplet
   assert.doesNotMatch(retrievalLabel({mode:'enhanced',status:'no_results'}), /原文引用/)
   assert.match(retrievalLabel({mode:'enhanced',status:'no_results'},true), /^Enhanced.*未命中.*原文引用/)
   assert.doesNotMatch(retrievalLabel({mode:'enhanced'}), /支持|命中/)
+})
+
+test('decision coverage keeps question numbers and counts final sources separately from citations', () => {
+  const observation={citations:4,sources:2,retrieval:{status:'partial',index_complete:false,
+    questions:[{id:2,status:'matched'},{id:3,status:'partial'},{id:4,status:'no_match'}]}}
+  const display=decisionResult({mode:'enhanced',observation,result:'partial'},'部分有据')
+  assert.match(display,/子问 2 命中.*子问 3 部分命中.*子问 4 未命中.*索引不完整/)
+  assert.match(display,/4 条依据.*2 份来源/)
+  assert.equal(decisionResult({observation:{citations:1}},'已回答'),'已回答 · 1 条依据')
+})
+
+test('gap reads distinguish no new evidence from empty inventory and original page citations', () => {
+  const empty='未找到资料'
+  assert.equal(decisionResult({mode:'gap',result:'no_matches'},empty),'未补充新证据')
+  assert.equal(decisionResult({mode:'notes',result:'no_matches'},empty),empty)
+  const retrieval={status:'no_results',index_complete:true,questions:[1,2].map(id=>({id,status:'no_match'}))}
+  const step={mode:'enhanced',result:'answered',observation:{retrieval,citations:2,sources:1}}
+  assert.match(decisionResult(step,'已回答'),/子问 1 未命中.*子问 2 未命中.*原文回读有据.*2 条依据.*1 份来源/)
+  assert.doesNotMatch(decisionResult({...step,observation:{retrieval,citations:0,sources:0}},'未找到依据'),/原文回读有据/)
+})
+
+test('a missed search is distinct from a failed answer, and unfinished goals do not imply publication', () => {
+  const observation={retrieval:{status:'no_results',index_complete:true}}
+  assert.equal(decisionResult({observation,result:'insufficient'},'没有足够证据'),'检索未命中')
+  assert.match(decisionResult({observation,result:'answered'},'已回答'),/检索未命中.*已回答/)
+  assert.match(goalStates.pending,/未执行/)
+  assert.match(goalStates.waiting,/等待/)
+  assert.doesNotMatch(traceEnding({termination:'waiting'},'已保存'),/已保存|完成/)
+  assert.match(traceEnding({termination:'no_progress',control:[{selected_by:'runtime',action:'retain'}]},'已回答'),/程序保留已有回答.*未获得新信息/)
+  assert.match(traceEnding({termination:'budget_exhausted'},'已回答'),/预算/)
+  assert.equal(traceEnding({termination:'clarification',control:[{selected_by:'model',action:'clarify'}]},'请明确资料'),'模型请求澄清')
+  assert.equal(traceEnding({},'已回答'),'已回答')
 })
 
 test('citation cards show readable PDF table cells without interpreting HTML', () => {

@@ -41,9 +41,13 @@ export type LibraryEntry = {file_id:string;relative_path:string;kind:string;revi
   title?:string;note_id?:string;note_revision_id?:string}
 export type ToolStep = {
   action:string;remaining_before?:number;seconds?:number;result:string;selected_by?:'runtime'|'model'
-  mode?:string;choices?:number;page?:number
-  observation?:{count?:number;has_more?:boolean;moved?:number;citations?:number}
+  mode?:string;choices?:number;page?:number;question_id?:number
+  observation?:{count?:number;has_more?:boolean;moved?:number;citations?:number;sources?:number
+    retrieval?:{status:'matched'|'partial'|'no_results';index_complete:boolean
+      questions?:{id:number;status:'matched'|'partial'|'no_match'}[]}}
 }
+export type TraceGoal = {action:string;status:'completed'|'pending'|'waiting'|'partial'|'blocked'}
+export type Termination = 'completed'|'waiting'|'partial'|'blocked'|'clarification'|'budget_exhausted'|'no_progress'
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number
@@ -61,6 +65,7 @@ export type ChatTurn = {
       truncated?:boolean;locator?:Locator}
     trace?: {model_steps:number;model_sends:number;tool_limit:number;stop:string;scope?:string
       outer_steps?:number;outer_limit?:number;edit_limit?:number|null
+      goals?:TraceGoal[];termination?:Termination
       organization?:{model_steps:number;model_sends:number;usage:Record<string,number>|'unknown';seconds:number}
       decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain';selected_by:'model'|'runtime'}[]}
     generation?: GenerationIntent

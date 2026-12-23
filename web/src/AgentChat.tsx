@@ -10,8 +10,8 @@ import type { Evidence } from './discoveryTransport'
 import { canOpen, fileName } from './LibraryHome'
 import type { Organization } from './organization'
 import { inbox } from './organization'
-import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, entryLink, expectedPlanId, lastPlanTurn,
-  resumeReadiness, retrievalLabel, statusNoteLink, upsertChatTurn } from './chatRuntime'
+import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, decisionResult, entryLink, expectedPlanId,
+  goalStates, lastPlanTurn, resumeReadiness, retrievalLabel, statusNoteLink, traceEnding, upsertChatTurn } from './chatRuntime'
 import type { ReactNode } from 'react'
 import { OrganizationPanel } from './OrganizationPanel'
 import { Icon, Status } from './ui'
@@ -87,7 +87,7 @@ const labels: Record<string,string> = {read_note_section:'读笔记小节',read_
   organize_files:'规划整理',get_organization_plan:'查询整理计划',execute_organization:'执行归位',
   prepare_project:'准备项目资料',change_project_files:'管理项目文件',
   select_sources:'选择资料',read_sources:'读取开头摘录',search_knowledge:'检索资料',generate_note:'提出笔记生成请求',
-  fast:'检索资料 · Fast',enhanced:'检索资料 · Enhanced',
+  fast:'检索资料 · Fast',enhanced:'检索资料 · Enhanced',gap:'补读原文',
   summarize:'概述资料',search:'检索',unsupported:'暂不支持',plan_route:'判断计划追问',edit_step:'选择编辑动作',
   answer:'组织回答',validate:'核实引用',route:'判断意图',edit_note:'编辑笔记',organization:'已处理整理请求',empty:'未找到',
   preview:'已预览',execute:'已执行',assign:'已指定目标',reject:'已取消',status:'已查回',
@@ -158,13 +158,13 @@ function RecentConversations({current,choose,rail,disabled}:{current?:string;cho
 type RecordAnswer = (draft:{title:string;markdown:string})=>void
 
 function ToolSteps({steps}:{steps:ToolStep[]}) {
-  return <ol>{steps.map((tool,i)=><li key={i}>{tool.selected_by==='model'?'模型选择':'程序选择'} · {labels[tool.mode || tool.action] || tool.action}
+  return <ol>{steps.map((tool,i)=><li key={i}>{tool.selected_by==='model'?'模型选择':'程序选择'} · {labels[tool.mode || tool.action] || labels[tool.action] || '工具操作'}
+    {tool.mode==='gap' && tool.question_id!=null && '（子问 '+tool.question_id+'）'}
     {tool.page!=null && ' 第 '+tool.page+' 页'}
     {tool.choices!=null && '（可选 '+tool.choices+' 项操作）'}
-    {' · '}{labels[tool.result] || issues[tool.result] || states[tool.result] || tool.result}
+    {' · '}{decisionResult(tool,labels[tool.result] || issues[tool.result] || states[tool.result] || tool.result)}
     {tool.observation?.count!=null && ' · '+tool.observation.count+(tool.observation.has_more?' 份以上':' 份')}
     {tool.observation?.moved!=null && '，已归位 '+tool.observation.moved+' 份'}
-    {tool.observation?.citations!=null && ' · '+tool.observation.citations+' 条依据'}
     {tool.seconds!=null && <time> · {tool.seconds.toFixed(2)} 秒</time>}
     {tool.remaining_before!=null && '（执行前剩 '+tool.remaining_before+' 步）'}</li>)}</ol>
 }
@@ -323,16 +323,18 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       </section>}
       {value?.retrieval && value.retrieval.mode!=='overview' && <p className="discover-hint retrieval-label">
         {retrievalLabel(value.retrieval,evidence.length>0)}</p>}
-      {value?.timing && (value.timing.stages.length>0 || value.trace) &&
+      {(value?.trace || !!value?.timing?.stages.length) &&
       <details className="answer-sources run-details">
-        <summary>{value.trace?'本轮执行记录':value.timing.stages.map(s=>stepNames[s.stage]||s.stage).join(' → ')}</summary>
-        <ul>{value.timing.stages.map((step,i)=><li key={i}>{stepNames[step.stage] || step.stage} <time>{step.seconds.toFixed(2)} 秒</time></li>)}</ul>
+        <summary>{value.trace?'本轮执行记录':value.timing?.stages.map(s=>stepNames[s.stage]||s.stage).join(' → ')}</summary>
+        {value.timing && <ul>{value.timing.stages.map((step,i)=><li key={i}>{stepNames[step.stage] || step.stage} <time>{step.seconds.toFixed(2)} 秒</time></li>)}</ul>}
         {value.trace && <>
+        {!!value.trace.goals?.length && <p>任务进度 · {value.trace.goals.map((goal,i)=>
+          (labels[goal.action] || '目标 '+(i+1))+'（'+goalStates[goal.status]+'）').join('、')}</p>}
         {value.trace.outer_limit!=null && <p>主流程已执行 {value.trace.outer_steps}/{value.trace.outer_limit} 步
           {value.trace.edit_limit && ' · 单节编辑最多 '+value.trace.edit_limit+' 个动作'}</p>}
         <p>{value.trace.scope==='chat'?'对话层':''}模型调用 {value.trace.model_steps} 次 · 实际发送 {value.trace.model_sends} 次
           {value.trace.scope==='chat' && '（不含检索与整理）'}</p>
-        {value.timing.model_calls?.map((call,i)=><p key={i}>{labels[call.task] || call.task} · {call.seconds.toFixed(2)} 秒 · 用量 {call.usage==='unknown'?'未知':
+        {value.timing?.model_calls?.map((call,i)=><p key={i}>{labels[call.task] || call.task} · {call.seconds.toFixed(2)} 秒 · 用量 {call.usage==='unknown'?'未知':
           Object.entries(call.usage).map(([key,n])=>key+' '+n).join(' · ') || '未知'}</p>)}
         {value.trace.organization && <p>整理模型调用 {value.trace.organization.model_steps} 次 · 发送 {value.trace.organization.model_sends} 次
           · {value.trace.organization.seconds.toFixed(2)} 秒 · 用量 {value.trace.organization.usage==='unknown'?'未知':
@@ -342,17 +344,18 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
           {value.trace.tools.some((step,i)=>step.action!==value.trace?.decisions?.[i]?.action) &&
             <details><summary>内部步骤</summary><ToolSteps steps={value.trace.tools}/></details>}
         </> : <ToolSteps steps={value.trace.tools}/>}
-        {value.trace.control?.map(({action,selected_by},i)=><p key={i}>{selected_by==='model'
-          ? '模型选择 · '+labels[action] : '程序已拦截重复调用，保留已核验的回答。'}</p>)}
-        <p>结束原因 · {labels[value.trace.stop] || issues[value.trace.stop] || states[value.trace.stop] || value.trace.stop}</p>
-        <div style={{overflowWrap:'anywhere'}}>本轮 {turn.turn_id}
-          {value.organization?.plan_id && <div>整理计划 {value.organization.plan_id}</div>}
-          {value.task?.from_turn_id && <div>接续自 {value.task.from_turn_id}</div>}
-          {value.task?.job_id && <div>生成任务 {value.task.job_id}</div>}
-          {value.task_status?.origin_turn_id && <div>原轮次 {value.task_status.origin_turn_id}</div>}
-          {value.task_status?.job_id && <div>查询任务 {value.task_status.job_id}</div>}
-          {proposal?.receipt?.operation_id && <div>保存操作 {proposal.receipt.operation_id}</div>}
-        </div>
+        <p>结束原因 · {traceEnding(value.trace,
+          labels[value.trace.stop] || issues[value.trace.stop] || states[value.trace.stop] || value.trace.stop)}</p>
+        <details><summary>回执编号</summary>
+          <div style={{overflowWrap:'anywhere'}}>本轮 {turn.turn_id}
+            {value.organization?.plan_id && <div>整理计划 {value.organization.plan_id}</div>}
+            {value.task?.from_turn_id && <div>接续自 {value.task.from_turn_id}</div>}
+            {value.task?.job_id && <div>生成任务 {value.task.job_id}</div>}
+            {value.task_status?.origin_turn_id && <div>原轮次 {value.task_status.origin_turn_id}</div>}
+            {value.task_status?.job_id && <div>查询任务 {value.task_status.job_id}</div>}
+            {proposal?.receipt?.operation_id && <div>保存操作 {proposal.receipt.operation_id}</div>}
+          </div>
+        </details>
         </>}
       </details>}
     </div>
