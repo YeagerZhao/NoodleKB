@@ -54,11 +54,13 @@ uv run --no-sync --env-file ../.env uvicorn noodlekb.api:create_app --factory --
 
 打开 [健康检查](http://127.0.0.1:8000/health) 确认服务已响应。若使用浏览器，请在另一个终端按[工作台说明](../web/README.md)启动 Web，然后通过仓库根目录的 [Open-NoodleKB.cmd](../Open-NoodleKB.cmd) 登录。该入口只负责登录，要求 API 和 Web 已启动。
 
-当前 [Alembic 迁移目录](alembic/versions) 的唯一头版本是 `0018_note_concepts`。0013、0014 支持独立笔记和共享导航，0015、0016 引入项目及项目对话，0017 保存外部项目整理计划，0018 保存项目笔记概念。升级请按[备份与升级](../docs/WORKFLOWS.md#备份与升级)操作。迁移不会解析原件、向量化或发送旧笔记。
+当前 [Alembic 迁移目录](alembic/versions) 的唯一头版本是 `0021_agent_checkpoints`。0013、0014 支持独立笔记和共享导航，0015、0016 引入项目及项目对话，0017 保存外部项目整理计划，0018 保存项目笔记概念，0019 增加 MCP 专用凭证、授权策略、审批和调用记录，0020 保存项目根目录、身份和移动权限，0021 增加 Agent 轮次恢复字段和 PostgreSQL 检查点。升级请按[备份与升级](../docs/WORKFLOWS.md#备份与升级)操作。迁移不会解析原件、向量化或发送旧笔记。
 
 ### 项目与图谱
 
-工作区给同一资料库中的项目分组。[项目](src/noodlekb/project_scope.py)各自绑定 `sources` 下互不重叠的一层或两层目录。本人从 `GET /v1/workbench/projects` 查看项目，向同一路径 POST `workspace`、`name` 和可选 `prefix` 创建或绑定目录。项目相关路径以下均相对 `/v1/workbench/projects/{project_id}`。
+[项目](src/noodlekb/project_scope.py)可绑定不重叠的本机普通目录。本人在 `GET /v1/workbench/projects` 查看位置，向同一路径 POST 仅含 `directory`（本机完整文件夹地址）的 JSON 对象 即可打开或创建目录。路径相同时复用原项目并校验绑定身份。新项目用文件夹名作为显示名，同名时自动加序号。工作区仅作为历史分组字段保留。旧的显式 `bind` 和 `create` 调用仍各自保留原有语义。旧接口的 `prefix` 仍限于资料库的 `sources` 下。Windows 版通过 `POST /v1/workbench/projects/pick-folder` 调用同机原生窗口，未安装 Tk 时可粘贴地址。通过 `PUT /v1/workbench/projects/{project_id}/permissions` 传布尔值 `allow_moves` 修改整理权限。
+
+外部目录按稳定的 `sources/项目名-短标识` 逻辑路径接入，实际绝对路径只提供给本人工作台。MCP 目录授权使用工作台列出的逻辑路径。普通资料库同步不扫描外部目录，新增资料后在项目里重新准备。外部原件的移出与恢复在该目录的 `.noodle/withdrawn` 内同卷进行。生成的笔记、配图和快照沿用原资料库与数据目录。项目相关路径以下均相对 `/v1/workbench/projects/{project_id}`。
 
 | 路径 | 使用与恢复 |
 | --- | --- |
@@ -180,17 +182,17 @@ uv run --no-sync pytest -q tests/test_hybrid.py tests/test_embeddings.py tests/t
 
 ## 7. 客户端授权和 MCP
 
-MCP 通过 Streamable HTTP 连接同一后端，默认地址为 `http://127.0.0.1:8000/mcp/`。请求使用客户端 Bearer 凭证，身份由程序验证。原文需先同步、解析并显式建索引。正式笔记可单独按标题和正文在本地查找。
+MCP 通过 Streamable HTTP 连接同一后端，默认地址为 `http://127.0.0.1:8000/mcp/`。请求使用专属 MCP Bearer 凭证。浏览器 Cookie、本人密钥和普通 HTTP 客户端凭证均不适用。原文需先同步、解析并显式建索引。正式笔记可单独按标题和正文在本地查找。
 
 | 本人管理接口 | 请求 |
 | --- | --- |
-| POST /v1/clients | client_id；只返回一次客户端凭证，服务保存摘要 |
+| POST /v1/clients | client_id，返回 HTTP token。显式传 `issue_mcp=true` 时另签发独立 `mcp_token`，来源笔记另须 `allow_mcp_notes=true` |
 | PUT /v1/clients/{client_id}/grants | file_id、revision_id、view_id及allowed，授予/撤销精确组合 |
 | PUT /v1/clients/{client_id}/enabled | enabled，整体启用/停用客户端 |
 
 凭证仅存本地私密配置。首次授权前在原目录成功同步确认身份；授权旧修订不自动开放新修订或其他视图，移动后授权指向原ID，旧路径新文件不继承。HTTP `GET /v1/files` 保留prefix/limit/offset分页；`GET /v1/files/{file_id}/read` 保留固定修订、视图及页/行读取，并继续实时授权。
 
-默认只注册一个工具 [NoodleKB_Search](src/noodlekb/mcp_server.py)。`query` 必填，长度为 1～512 字符。`prefix` 可按资料根相对路径限制来源目录或文件，例如 `courses/ml` 或 `courses/ml/SVM.pdf`。它不会扩大权限，也不会触发扫描或建索引。
+静态配置的基础工具为 [NoodleKB_Search](src/noodlekb/mcp_server.py)。`query` 必填，长度为 1～512 字符。`prefix` 可按资料根相对路径限制来源目录或文件，例如 `courses/ml` 或 `courses/ml/SVM.pdf`。它不会扩大权限，也不会触发扫描或建索引。
 
 | target | preset | 返回内容 |
 | --- | --- | --- |
@@ -209,7 +211,23 @@ MCP 未注册 `read_source`。宿主可将 `source_path` 映射到自己的资�
 
 ### 配置MCP客户端
 
-本地可信配置 `NOODLE_MCP_CLIENT_PROFILES` 以 `client_id` 为键，本人使用 `$owner`。MCP 原文检索只接受 `fast` 和 `enhanced`。未配置时默认 Fast。下面的示例保留默认关闭的正文外发许可。
+升级前先备份并执行数据库迁移，确认到达 `0021_agent_checkpoints`。原 HTTP 令牌保持原 HTTP 用途。迁移不会自动签发 MCP 凭证。建议在工作台用新编号重新授权，停用不再需要的旧客户端。
+
+1. 本人在对话首页左下打开「外部授权」，选择「新建客户端」。每个宿主使用不同的编号。只选需要的能力、项目及资料版本。将一次性令牌保存到宿主的私有环境变量。轮换会立即使旧令牌失效，撤销会停止访问并使待办失效。重新启用时保留授权清单，签发新令牌。
+2. 在宿主添加 Streamable HTTP 地址和环境变量名。以下为本机 Codex 配置示例，勿把密钥写入项目或聊天。
+
+```toml
+[mcp_servers.noodlekb]
+url = "http://127.0.0.1:8000/mcp/"
+bearer_token_env_var = "NOODLE_MCP_TOKEN"
+```
+
+3. 刷新宿主工具列表。服务逐请求检查身份及具体操作。变更工作台授权无需重启。检索前固定本次允许的资料，已开始的请求仍可在原快照内完成。宿主另有的文件系统权限不受 MCP 管理。只向可信宿主开放原文和图片。
+4. 允许目录包含其所有子目录，排除目录优先。允许列表为空时采用全部已勾选资料。目录条件与文件、修订、解析视图取交集。来源笔记沿用原件的目录范围，还须开启来源笔记查询。文件管理另须委托项目。默认 `apply` 返回待确认申请，本人批准后立即执行。显式预授权自动执行时才免确认。移动目标也应在授权目录内。
+5. `NoodleKB_RequestAccess` 可申请单项能力，不能扩大目录或新增资料。只有本人能批准。授权变化会使旧计划和未处理的申请失效。审计页显示最近 100 条调用与管理操作，记录操作名、结果和耗时，不存参数、令牌或文档正文。审批提案另行保存待核对内容。
+6. `NoodleKB_EditNote` 支持 `read → propose → status`。从笔记搜索取得 `note_id`，读取当前修订。提案需提供 `note_id`、`base_revision_id`、`request_key` 和唯一匹配的单行正文 `before`、`after`。本人批准后复用原笔记的版本保存。通过 `approval_id` 查回执，以新修订为准。不能修改独立笔记、链接或图片。
+
+**静态接入**。以下名单适用于通过本人 API 配置的静态客户端。工作台新建的客户端由工作台单独管理。静态 MCP 与 HTTP 凭证各自限定入口，同一客户端共享资料范围。已单独授权的静态文件管理沿用原先的直接执行方式。本地可信配置 `NOODLE_MCP_CLIENT_PROFILES` 以 `client_id` 为键。MCP 原文检索只接受 `fast` 和 `enhanced`。未配置时默认 Fast。下面的示例保留默认关闭的正文外发许可。
 
 ~~~dotenv
 NOODLE_MCP_CLIENT_PROFILES={"codex-reader":{"allowed_presets":["fast"],"default_preset":"fast","allow_evidence_cloud":false}}
@@ -621,7 +639,19 @@ GET返回身份、当前或指定revision_id、version、title、markdown、来�
 
 用户确认后向 `POST /v1/note-generation` 提交原有文件、相对路径、文档类型、预览哈希和图像许可，另传 `chat_turn_id=turn_id`、`idempotency_key=key` 和 `allow_text_cloud=true`。服务保留 `chat-gen:` 前缀用于此入口。新任务校验原文修订和解析视图，预览过期或路径占用时拒绝。未受理可改正设置。受理后，同键同参数返回原任务，换参数返回 409。丢失回执可用原键查询，或重读轮次取得任务 ID。只有已完成且同时有 `note_id`、`revision_id` 才能打开正式笔记。
 
+多篇 PDF 由工作台在核对预览后一次提交到 `POST /v1/note-generation/batch`。服务端按清单顺序复用单篇受理与去重逻辑。每份的键为 `batch:<批次标识>:<文件 ID>`。202 表示已返回逐项结果，调用方须核对每个任务或拒绝原因。服务在中间退出时已入队项仍可查回，未受理项需重新确认。
+
 ### 在同一对话接着修改笔记
+
+[模型主图](src/noodlekb/workbench_agent_execution.py)每轮在 `decide` 和 `run` 之间循环。收到“生成后把第二节改短”时，第一轮返回生成设置，并在对话记录中保留待办指令。底栏确认后才提交生成任务。正式发布后，[后台回调](src/noodlekb/workbench_chat_api.py)和浏览器自动接续共用 `resume-<原轮次>`，重复请求返回同一轮。若用户要求先等确认，只有本人主动继续才能请求预览。
+
+[接续绑定](src/noodlekb/workbench_agent_tasks.py)在会话锁内比对用户、原件修订、解析视图、任务回执和已保存的笔记版本。校验通过后，新一轮使用原修改要求和正式回执生成预览，执行记录标记 `rebind_saved`。已保存的笔记只有经本人确认才会产生新修订。取消接续不取消已受理的生成任务。退出或重启会清除旧登录的接续许可，重新授权后可从原对话继续。
+
+短请求中断后先查原回执。若预览请求已中断且原任务仍在等待，可从原对话继续。确认写入沿用原操作编号去重。生成工作流仍使用自身的阶段进度和恢复机制。
+
+- [工作台接口](src/noodlekb/workbench_chat_api.py)只接受本人对原轮次的恢复。中断且有恢复记录时会返回 `resumable=true`。重新授权后向 `POST /v1/workbench/chat/turns/{turn_id}/resume` 发空请求。轮次不变，执行尝试号更新。服务端按 `workbench:{turn_id}` 查图，复核当前授权、范围和版本。并发尝试受会话锁、执行租约与图线程锁约束。
+- 准备资料后接续生成时，`POST /v1/workbench/chat/turns/{turn_id}/continue-project` 只核对原盘点范围和版本。确认的批次不能借重试增加资料。受理后复用既有生成队列和逐项幂等键。[批次回执](src/noodlekb/workbench_agent_batch.py)区分已受理与全部正式保存。
+- 修改提案、归属确认和批量任务由原业务接口验证，服务端根据实际回执恢复图。客户端不能上传状态、任意恢复值或检查点 ID。图在已完成节点间续跑。未记入检查点的模型调用可能重发。统计累计已记录的对话调用，耗时不含停机等待。数据库备份包含私有任务状态，请按资料库同等权限管理。
 
 使用同一 `thread_id` 和新的 `client_turn_id`，本人授权模型后发送“第二节改短”。`selected_sources` 可为空或仅含对应的同版来源。显式 `edit_target` 优先。没有显式目标时只看本对话最近 50 轮的生成完成回执和已确认保存回执，按笔记身份合并。多个候选、目录、全库或多选均需澄清。草稿和待确认提案不能作为新版本。确认后可说“继续精简这一节”。也可在请求生成时安排保存后准备单节修改预览，最终写入仍须确认。
 
