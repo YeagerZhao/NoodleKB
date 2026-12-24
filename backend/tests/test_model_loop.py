@@ -48,6 +48,49 @@ def no_tracing():
         yield
 
 
+@pytest.mark.parametrize("choice", [
+    dict(action="find_items", mode="notes", then="search_knowledge"),
+    dict(action="find_items", mode="notes"),
+])
+def test_answer_preserves_formal_note_list_and_source_evidence(monkeypatch, choice):
+    r = runtime(monkeypatch, choice, dict(action="search_knowledge"))
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
+    result = r.invoke("列出这份课件的正式笔记，同时从原文查证初始化方式。")
+    assert result["status"] == "answered" and result["evidence"] == [EVIDENCE]
+    assert result["items"]["entries"][0]["note_revision_id"] == "b"
+    assert r.decisions[-1]["observation"]["citations"] == 1
+    assert r.model.prompts[1]["observations"][0]["count"] == 1
+    assert len(r.model.prompts) == 2
+
+
+def test_compound_search_can_stop_after_empty_fast_and_keep_real_note_list(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="notes", then="search_knowledge"),
+                dict(action="search_knowledge", mode="fast"), dict(action="finish"))
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
+    r.preset = "auto"
+    qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
+                                                  retrieval=dict(mode="fast", status="no_results", complete=True))
+    result = r.invoke("列出已有笔记，并查证课件是否介绍了初始化。")
+    assert result["status"] == "insufficient" and len(result["items"]["entries"]) == 1
+    assert qa.search_preset_in_scope.call_count == 1 and r.goals["search_knowledge"] == "partial"
+
+
+def test_deferred_search_keeps_formal_notes_through_an_empty_fast_then_enhanced(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="notes"),
+                dict(action="search_knowledge", mode="fast"), dict(action="search_knowledge", mode="enhanced"))
+    r.linked_notes = Mock(return_value=[dict(note_id="private-note", revision_id="revision", title="Case")])
+    r.preset = "auto"
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    qa.search_preset_in_scope.side_effect = [
+        dict(evidence=[], budget_limited=False, retrieval=dict(mode="fast", status="no_results")),
+        dict(evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="matched")),
+    ]
+    result = r.invoke("列出这份课件的正式笔记，再根据原文解释初始化。")
+    assert result["status"] == "answered" and result["evidence"] == [EVIDENCE]
+    assert result["items"]["entries"][0]["note_id"] == "private-note"
+    assert "private-note" not in str(r.model.prompts)
+
+
 def test_model_can_choose_evidence_over_lexical_lookup_using_scoped_history(monkeypatch):
     r = runtime(monkeypatch, {"action": "search_knowledge"}, {"action": "finish"})
     question = "找出之前的例子"

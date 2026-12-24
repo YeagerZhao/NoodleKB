@@ -3,7 +3,7 @@
 from sqlalchemy import and_, func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
-from .access import OWNER
+from .access import grant_conditions, OWNER
 from .errors import KnowledgeError
 from .indexing import INDEX_PROFILE_HASH, SIMPLE_CONFIG, index_documents, normalize_prefix, prefix_filter
 from .lexical import query_expression
@@ -54,7 +54,7 @@ def check_retrieval_scope(service, actor, *, need_index=True):
             SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None))
         if not actor.is_owner:
             files = files.where(select(ClientGrant.file_id).join(ReadClient).where(
-                ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
+                ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True), *grant_conditions(actor),
                 ClientGrant.file_id == SourceFile.file_id,
                 ClientGrant.revision_id == SourceFile.observed_revision_id,
             ).exists())
@@ -83,7 +83,7 @@ def _current_conditions(actor, prefix, kind, profile_hash=INDEX_PROFILE_HASH):
         conditions.append(select(ClientGrant.client_id).join(
             ReadClient, ReadClient.client_id == ClientGrant.client_id,
         ).where(
-            ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
+            ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True), *grant_conditions(actor),
             ClientGrant.file_id == SourceFile.file_id,
             ClientGrant.revision_id == FileRevision.revision_id,
             ClientGrant.view_id == ParsedView.view_id,

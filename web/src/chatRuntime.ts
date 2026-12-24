@@ -36,7 +36,7 @@ const terminationReasons:Record<Termination,string> = {
 type Trace = NonNullable<NonNullable<ChatTurn['result']>['trace']>
 export function traceEnding({control,termination}:Trace, fallback:string) {
   const parts=control?.map(({action,selected_by})=>(selected_by==='model'?'模型':'程序')+
-    {retain:'保留已有回答',clarify:'请求澄清',finish:'选择结束'}[action]) || []
+    {resume:'从保存回执恢复',rebind_saved:'按已保存版本重新接续',retain:'保留已有回答',clarify:'请求澄清',finish:'选择结束'}[action]) || []
   const reason=termination && terminationReasons[termination]
   if (!(termination==='clarification' && control?.at(-1)?.action==='clarify')) parts.push(reason || fallback)
   return parts.join(' · ')

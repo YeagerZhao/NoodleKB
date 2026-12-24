@@ -17,6 +17,7 @@ from .models import Base, ClientGrant, FileRevision, SourceFile
 from .note_models import Note
 from .organization_operations import _assert_file, _rename, _safe_part
 from .parsing.pdf import inspect_pdf
+from .project_paths import source_parts
 from .project_scope import get_project, within
 from .projects import start_run
 from .service import check_unlinked_path, MAX_MARKDOWN_BYTES
@@ -84,8 +85,9 @@ def _ledger(session, body, project, digest):
 def _intake(service, project, body, digest):
     data = _decode(body)
     path = project["prefix"] + "/待整理/" + body.filename
-    target = service.knowledge_root / path
-    check_unlinked_path(service.knowledge_root, Path(path))
+    root, local = source_parts(service, path)
+    target = root / local
+    check_unlinked_path(root, local)
     with service.job_transaction() as db:
         prior = _ledger(db, body, project, digest)
         if prior and prior.state == "imported":
@@ -97,7 +99,7 @@ def _intake(service, project, body, digest):
             db.execute(ops.insert().values(request_id=body.request_id, project_id=project["id"],
                 digest=digest, state="importing", data={"path": path}))
     target.parent.mkdir(exist_ok=True)
-    check_unlinked_path(service.knowledge_root, Path(path))
+    check_unlinked_path(root, local)
     if prior and target.exists():
         if target.stat().st_size != len(data) or target.read_bytes() != data:
             _fail("上次投递内容已变化，请核对磁盘文件。")
@@ -121,6 +123,8 @@ def _move(service, project, body, digest):
         prior = _ledger(db, body, project, digest)
         if prior and prior.state != "moving":
             return prior.data
+        if not restoring and not project["allow_moves"]:
+            _fail("该项目未允许移动原件，请先在项目中开启。", "PROJECT_MOVES_DISABLED")
         file = db.get(SourceFile, body.file_id) if body.file_id else None
         if (not file or not within(file.relative_path, project["prefix"])
                 or file.observed_revision_id != body.revision_id or file.observation_error
@@ -156,16 +160,20 @@ def _move(service, project, body, digest):
                     .where(ClientGrant.file_id == file.file_id).limit(1))):
             _fail("原件状态已改变。")
         revision = db.get(FileRevision, body.revision_id)
+        # Keep the recovery file on the source volume, outside the scan set.
+        root, local = source_parts(service, path)
         trash = Path(".noodle") / "withdrawn" / (str(file.file_id) + ".bin")
-        check_unlinked_path(service.knowledge_root, trash)
-        check_unlinked_path(service.knowledge_root, Path(path))
-        source, dest = service.knowledge_root/path, service.knowledge_root/trash
+        check_unlinked_path(root, trash)
+        check_unlinked_path(root, local)
+        source, dest = root / local, root / trash
         if restoring:
             source, dest = dest, source
             if service._active_file(db, file.path_key):
                 _fail("原位置已有资料，不能覆盖。")
         else:
-            dest.parent.mkdir(exist_ok=True, parents=True)
+            for folder in (trash.parent.parent, trash.parent):
+                (root / folder).mkdir(exist_ok=True)
+                check_unlinked_path(root, folder)
         if prior and dest.exists() and not source.exists():
             _assert_file(dest, file.fs_identity, revision)
         else:
@@ -197,10 +205,10 @@ def install_project_files(app, require_owner):
         if body.allow_cloud and body.action == "import":
             require_model_permission(request)
         service = app.state.service
-        project = get_project(service, project_id)
         digest = canonical_hash(body.model_dump() | {"project": project_id})
         try:
             with service._inventory_lock:
+                project = get_project(service, project_id)
                 if body.action != "import":
                     return _move(service, project, body, digest)
                 result = _intake(service, project, body, digest)

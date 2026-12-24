@@ -6,8 +6,9 @@ from ..errors import KnowledgeError
 
 
 class NoteGenerationWorker:
-    def __init__(self, generation):
+    def __init__(self, generation, *, on_published=None):
         self.generation = generation
+        self.on_published = on_published
         self._shutdown = threading.Event()
         self.generation.stop_requested = self._shutdown.is_set
         self._thread = None
@@ -32,7 +33,7 @@ class NoteGenerationWorker:
         if job_id is None:
             return False
         try:
-            self.generation.run(job_id)
+            job = self.generation.run(job_id)
         except KnowledgeError as error:
             if error.code == "GENERATION_BUSY":
                 # The active consumer owns the task; yield using the normal wait.
@@ -46,6 +47,13 @@ class NoteGenerationWorker:
         except Exception:
             self.generation.jobs.change(job_id, state="FAILED", error_code="GENERATION_EXECUTION_UNKNOWN")
             logging.getLogger(__name__).warning("Note job failed (GENERATION_EXECUTION_UNKNOWN)")
+        else:
+            if self.on_published and job and job["state"] == "COMPLETED" and not self._shutdown.is_set():
+                try:
+                    self.on_published(job)
+                except Exception:
+                    # Failure to propose an edit must never undo publication.
+                    logging.getLogger(__name__).warning("Note saved; follow-up needs confirmation in chat.")
         return True
 
     def _loop(self):

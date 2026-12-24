@@ -39,6 +39,7 @@ turns = Table(
     Column("sequence", Integer, nullable=False),
     Column("events", JSONB, nullable=False),
     Column("result", JSONB),
+    Column("agent", JSONB),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 turns.append_constraint(UniqueConstraint("owner_id", "client_turn_id", name="uq_workbench_chat_owner_turn"))
@@ -94,6 +95,13 @@ def authorize_turn(session, actor, row):
                 raise KnowledgeError("PROJECT_SCOPE", "资料已移出当前项目。", 403) from None
 
 
+def _superseded(session, row):
+    return session.scalar(select(turns.c.turn_id).where(
+        turns.c.thread_id == row.thread_id, turns.c.turn_id != row.turn_id,
+        turns.c.created_at >= row.created_at,
+    ).limit(1)) is not None
+
+
 def project(session, actor, row):
     data = {key: row[key] for key in ("thread_id", "turn_id", "status", "stage", "sequence")}
     try:
@@ -107,12 +115,21 @@ def project(session, actor, row):
         plan_id = result.get("organization", {}).get("plan_id")
         if plan_id and not session.scalar(_PUBLISHED_PLANS.where(plans.c.plan_id == plan_id)):
             result = {key: value for key, value in result.items() if key != "organization"} or None
+    if result and result.get("batch_sources") and (row.get("agent") or {}).get("batch"):
+        selected = row["agent"]["batch"]
+        result = dict(result, batch_sources=[
+            dict(s, confirmed_path=selected[s["file_id"]]["relative_path"],
+                 confirmed_kind=selected[s["file_id"]]["document_kind"])
+            for s in result["batch_sources"] if s["file_id"] in selected
+        ])
     if row["status"] == "generation_ready":
         # The durable job key is the link. No second write after accepting a job.
         key = CHAT_GENERATION_PREFIX + row["turn_id"]
         job_id = session.scalar(select(GenerationJob.job_id).where(GenerationJob.idempotency_key == key))
         result = {**result, "generation": {**result["generation"], "turn_id": row["turn_id"],
                                           "key": key, "job_id": job_id}}
+    if row["status"] == "interrupted" and (row.get("agent") or {}).get("spec") and actor.is_owner:
+        data["resumable"] = not _superseded(session, row)
     return {**data, "question": row["question"], "result": result, "source_count": len(row["scope"])}
 
 
@@ -218,6 +235,38 @@ class ChatStore:
             ).returning(turns)).mappings().one()
             return project(session, actor, row), execution_id
 
+
+    def claim(self, actor, turn_id):
+        """A recovery is explicit. A duplicate submit or refresh only reads."""
+        if not actor.is_owner:
+            raise missing()
+        with Session(self.engine) as session, session.begin():
+            key = (turns.c.turn_id == turn_id) & (turns.c.owner_id == owner(actor))
+            original = _one(session, key)
+            if original is None:
+                raise missing()
+            thread = session.execute(select(threads).where(
+                threads.c.thread_id == original.thread_id, threads.c.owner_id == owner(actor)
+            ).with_for_update()).mappings().one()
+            in_thread = turns.c.thread_id == original.thread_id
+            _expire(session, in_thread)
+            row = _one(session, key)
+            authorize_turn(session, actor, row)
+            if row.status != "interrupted":
+                return project(session, actor, row), None, None
+            spec = (row.agent or {}).get("spec")
+            if not spec:
+                raise KnowledgeError("CHAT_CONTINUE_MISSING", "没有可恢复的执行记录。", 409)
+            if _superseded(session, row):
+                raise KnowledgeError("CHAT_RETRY_CONFLICT", "会话已有新指令，请核实原任务后再操作。", 409)
+            execution = str(uuid4())
+            new = session.execute(update(turns).where(key, turns.c.status == "interrupted").values(
+                status=ACTIVE, stage="resolving", execution_id=execution, sequence=row.sequence + 1,
+                lease_expires_at=func.clock_timestamp() + func.make_interval(0, 0, 0, 0, 0, 0, LEASE_SECONDS),
+                events=row.events + [_event(row.sequence + 1, "resolving")],
+            ).returning(turns)).mappings().one()
+            return project(session, actor, new), execution, dict(spec, project_id=thread.project_id)
+
     def history(self, actor, thread_id):
         with Session(self.engine) as session, session.begin():
             if not session.scalar(select(threads.c.thread_id).where(
@@ -250,6 +299,18 @@ class ChatStore:
             if row is None:
                 raise missing()
             return project(session, actor, row)
+
+    def followup_target(self, actor, origin):
+        with Session(self.engine) as session:
+            row = _one(session, (turns.c.owner_id == owner(actor)) & (turns.c.turn_id == origin))
+            if not row or row["status"] != "generation_ready":
+                return None
+            target = row["result"].get("continuation", {})
+            if target.get("state") != "waiting" or not target.get("auto"):
+                return None
+            authorize_turn(session, actor, row)
+            project_id = session.scalar(select(threads.c.project_id).where(threads.c.thread_id == row["thread_id"]))
+            return row["thread_id"], tuple(map(tuple, row["scope"])), project_id
 
     def execution_scope(self, actor, turn_id):
         with Session(self.engine) as session:
@@ -348,9 +409,15 @@ class ChatStore:
             seq = row["sequence"] + 1
             terminal = stage in TERMINAL
             fields = {"timing": timing} if timing is not None else {}
+            if terminal and row["agent"]:
+                # The published result now owns the content. Keep only the
+                # interrupt kind so HTTP approvals can find their graph.
+                fields_to_clear = {"agent": {"waiting": row["agent"].get("waiting")}}
+            else:
+                fields_to_clear = {}
             change = session.execute(update(turns).where(
                 lease, turns.c.sequence == row["sequence"], turns.c.lease_expires_at > func.clock_timestamp(),
-            ).values(stage=stage, sequence=seq, status=stage if terminal else ACTIVE,
+            ).values(**fields_to_clear, stage=stage, sequence=seq, status=stage if terminal else ACTIVE,
                      result=result if terminal else row["result"], events=row["events"] + [_event(seq, stage, **fields)]))
             # Consume the original request atomically with its child result. A lost
             # reply must never leave an apparently runnable second preview.

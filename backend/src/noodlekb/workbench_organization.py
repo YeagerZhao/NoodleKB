@@ -80,6 +80,26 @@ def get_plan(service, actor, plan_id):
     return _public(service, read_plan(service, str(plan_id)))
 
 
+def needs_classification(plan):
+    """Only human decisions about destination, not files awaiting parsing or a model retry."""
+    return not plan["rejected"] and any(
+        not item.get("operation") and (
+            item["status"] == "suggested"
+            or item["status"] == "clarify" and item["code"] in {"no_rule", "rule_conflict", "model_clarify"}
+        ) for item in plan["items"]
+    )
+
+
+def _classification_receipt(service, plan):
+    from .workbench_agent_execution import complete_pending
+
+    if not needs_classification(plan):
+        # A chat plan uses its creating turn's ID. Assignment resolves the destination only.
+        plan_id = plan["plan_id"]
+        complete_pending(service.engine, plan_id, "classification", plan_id,
+                         status="rejected" if plan["rejected"] else "assigned")
+
+
 def _check_plan(service, plan):
     if plan["rejected"]:
         _fail("REJECTED", "该计划已取消，请重新预览。")
@@ -203,6 +223,7 @@ def _assigned(service, plan_id, body):
     # confirmation must not remain usable in another tab.
     if result["items"][0].get("share_client_id"):
         reject_plan(service, plan_id)
+    _classification_receipt(service, get_plan(service, OWNER, plan_id))
     return result
 
 
@@ -254,7 +275,9 @@ def _reject(service, plan_id):
     if any(i.get("operation", {}).get("state") in ("PREPARED", "NEEDS_REVIEW") for i in plan["items"]):
         _fail("PENDING", "有操作已受理，需先核对原操作结果。")
     reject_plan(service, plan_id)
-    return {**plan, "rejected": True}
+    plan["rejected"] = True
+    _classification_receipt(service, plan)
+    return plan
 
 
 def _answer(action, message, plan=None):

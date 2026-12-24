@@ -73,6 +73,8 @@ class PdfImageRequest(BaseModel):
 
 
 class ClientCreateRequest(BaseModel):
+    issue_mcp: StrictBool = False
+    allow_mcp_notes: StrictBool = False
     model_config = ConfigDict(extra="forbid")
     client_id: str = Field(min_length=1, max_length=64)
 
@@ -139,6 +141,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
         app.state.mcp_host_candidate_clients = settings.mcp_host_candidate_clients
         app.state.mcp_host_publish_clients = settings.mcp_host_publish_clients
         app.state.mcp_file_projects = settings.mcp_file_projects
+        from .mcp_control import load_policies
         service.mcp_host_publish_policy = lambda: app.state.mcp_host_publish_clients
         service.mcp_host_approval_policy = lambda: (app.state.mcp_host_vision_clients,app.state.mcp_host_candidate_clients)
         app.state.access = AccessService(service, settings.owner_key)
@@ -160,6 +163,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
         try:
             # 迁移需要事先执行；应用只启动服务，不悄悄创建数据库表。
             service.start()
+            load_policies(app, settings)
             app.state.notes = NoteService(service)
             app.state.generation = GenerationService(service,
                 GenerationModel(note_answer, plan_version=SECTION_PLAN_VERSION, workflow_v4=True)
@@ -168,7 +172,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
                 vision_concurrency=settings.vision_concurrency,
                 default_delivery_policy=settings.generation_delivery_policy)
             if answer is not None and service.allow_generation_cloud:
-                note_worker = NoteGenerationWorker(app.state.generation)
+                note_worker = NoteGenerationWorker(app.state.generation, on_published=app.state.on_note_published)
                 note_worker.start()
             if worker is not None:
                 worker.start()
@@ -327,7 +331,7 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
 
     @private.post("/clients", dependencies=[Depends(require_owner)], status_code=201)
     def create_client(body: ClientCreateRequest):
-        return JSONResponse(app.state.access.create_client(body.client_id), status_code=201, headers={"Cache-Control": "no-store"})
+        return JSONResponse(app.state.access.create_client(**body.model_dump()), status_code=201, headers={"Cache-Control": "no-store"})
 
     @private.put("/clients/{client_id}/enabled", dependencies=[Depends(require_owner)])
     def set_client_enabled(client_id: str, body: ClientEnabledRequest):
@@ -356,9 +360,9 @@ def create_app(settings: Settings | None = None, *, workbench_chat_model=None) -
     install_workbench_chat(app, require_actor, workbench_chat_model)
     from .host_activity import install_host_activity
     install_host_activity(app, require_owner)
-    mcp, mcp_app = create_mcp_app(app, enable_manage_files=bool(settings.mcp_file_projects),
-                                 enable_host_vision=bool(settings.mcp_host_vision_clients),
-                                 enable_host_candidate=bool(settings.mcp_host_candidate_clients),
-                                 enable_host_publish=bool(settings.mcp_host_publish_clients))
+    from .mcp_control import install_mcp_control
+    install_mcp_control(app, require_owner)
+    mcp, mcp_app = create_mcp_app(app, managed=True, enable_manage_files=True,
+                                 enable_host_vision=True, enable_host_candidate=True, enable_host_publish=True)
     app.mount("/mcp", mcp_app)
     return app

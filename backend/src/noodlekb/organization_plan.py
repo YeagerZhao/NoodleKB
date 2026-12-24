@@ -15,6 +15,7 @@ from .note_files import _DEVICE_NAMES
 from .note_models import Note
 from .notes import managed_note_inventory
 from .organization_operations import TARGET_FOLDERS, category_identity, check_move, valid_category
+from .project_paths import source_parts
 from .service import INTERNAL_PARTS, check_unlinked_path
 
 
@@ -126,10 +127,11 @@ def _prefix(service, prefix):
     prefix = prefix.replace("\\", "/").removesuffix("/")
     if not _allowed(prefix):
         raise KnowledgeError("ORGANIZATION_SCOPE", "请限定在收件箱或资料目录内。", 422)
+    root, local = source_parts(service, prefix)
     try:
-        check_unlinked_path(service.knowledge_root, Path(prefix))
-        folder = (service.knowledge_root / prefix).resolve()
-        if not folder.is_relative_to(service.knowledge_root) or folder.is_relative_to(service.data_root):
+        check_unlinked_path(root, local)
+        folder = (root / local).resolve()
+        if not folder.is_relative_to(root) or folder.is_relative_to(service.data_root):
             raise OSError
         if folder.exists() and not folder.is_dir():
             raise OSError

@@ -144,7 +144,7 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     }).catch(e=>{if(!controller.signal.aborted){setError(errorText(e));setList([])}})
     return ()=>controller.abort()
   },[owner,retry])
-  if(!list)return <p className="status" role="status">正在读取工作区…</p>
+  if(!list)return <p className="status" role="status">正在读取项目…</p>
   if(error&&resume)return <section className="project-restore" role="alert">
     <h2>无法恢复上次项目</h2><p>{error}</p>
     <div className="project-flex">
@@ -153,13 +153,18 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
     </div>
   </section>
   function choose(project?:Project){
-    if(project)setList(prev=>prev?.some(item=>item.id===project.id)?prev:[...(prev||[]),project])
+    if(project)setList(prev=>prev?.some(item=>item.id===project.id)
+      ?prev.map(item=>item.id===project.id?project:item):[...(prev||[]),project])
     rememberProject(project?.id)
     setLibrary(!project)
     setCurrent(project)
   }
+  function update(project:Project){
+    setList(prev=>prev?.map(item=>item.id===project.id?project:item))
+    setCurrent(prev=>prev?.id===project.id?project:prev)
+  }
   // Remount on project change so the old chat, scope and job receipts never cross projects.
-  return <Desktop key={current?.id||'library'} projects={{list,current,choose,error}} initialLibrary={library}
+  return <Desktop key={current?.id||'library'} projects={{list,current,choose,update,error}} initialLibrary={library}
     session={session} onEnd={onEnd}/>
 }
 
@@ -401,9 +406,10 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
   }
 
   return <div className={'workbench-app'+(discovery&&!chatHome?' with-discovery':'')+(chatHome?' chat-home':'')+(rail?' rail-open':'')}>
-  {chatHome&&rail&&<>
-    {railCompact&&<button className="rail-scrim" aria-label="关闭侧栏" onClick={()=>setRail(false)}/>}
-    <SpaceRail projects={projects} show={show} slot={setThreadSlot} cloud={cloud} open={openEvidence}
+  {/* Keep external dialogs and their one-time token mounted when the rail collapses on resize. */}
+  {chatHome&&<>
+    {railCompact&&rail&&<button className="rail-scrim" aria-label="关闭侧栏" onClick={()=>setRail(false)}/>}
+    <SpaceRail hidden={!rail} projects={projects} show={show} slot={setThreadSlot} cloud={cloud} open={openEvidence} refresh={refresh}
       library={()=>project?projects.choose():setTalk(false)} signOut={()=>void signOut()} disabled={signingOut||!!organization.hold}
       collapse={()=>setRail(false)}/>
   </>}
@@ -524,8 +530,8 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
     onClick={event=>{if(!chatHome && compact && event.target===event.currentTarget)setDiscovery(false)}}>
   <aside className="discover" id="workbench-discovery" aria-label="资料助手">
     {chatHome?<header className="project-toolbar">
-      {!rail&&<button className="quiet-button" aria-label="展开项目栏" aria-controls="space-rail" onClick={()=>setRail(true)}><Icon name="panel"/></button>}
-      <h2 title={project?.prefix}>{project?.name||'资料助手'}</h2>
+      {!rail&&<button className="quiet-button" title="展开项目栏" aria-label="展开项目栏" aria-controls="space-rail" onClick={()=>setRail(true)}><Icon name="panel"/></button>}
+      <h2 title={project?.path||project?.prefix}>{project?.name||'资料助手'}</h2>
       {project?<><button onClick={()=>show('files')}><Icon name="folder" size={16}/>项目文件</button>
         <button onClick={()=>show('runs')}>资料准备</button><button onClick={()=>show('graph')}>图谱</button></>:
         <button onClick={()=>show('create')}><Icon name="plus" size={16}/>新建项目</button>}
@@ -535,7 +541,7 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
       <button type="button" className="quiet-button discover-close" aria-label="收起资料助手" title="收起资料助手 (Ctrl+Shift+L)" aria-expanded={true} aria-controls="workbench-discovery" onClick={toggleDiscovery}><Icon name="chevronRight"/></button>
     </header>}
     <AgentChat organization={organization} visible={chatHome||discovery} project={project} refresh={refresh}
-      home={chatHome} historySlot={chatHome?threadSlot:null} show={show} collapseRail={()=>{if(railCompact)setRail(false)}}
+      home={chatHome} historySlot={chatHome&&rail?threadSlot:null} show={show} collapseRail={()=>{if(railCompact)setRail(false)}}
       files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
       compare={item=>openEvidence(item,false,true)} record={owner&&!project ? setNotesPanel : undefined}
       source={reading || (!page ? selected : undefined)} fixed={readSource ?? undefined} readFailed={readSource===null}

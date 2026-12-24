@@ -15,7 +15,7 @@ from noodlekb.query_translation import TranslationClient, TranslationConfig
 from noodlekb.vector_retrieval import merged_query_vector
 from test_hybrid_search import hybrid_service
 from test_qa import FakeAnswers
-from test_read_access import OWNER, create_client, grant, rpc
+from test_read_access import OWNER, create_client, create_mcp_client, grant, rpc
 from test_rerank_search import prepare
 from test_search_api import structured
 
@@ -196,24 +196,25 @@ def test_translation_configuration_change_after_generation_refuses_delivery(hybr
 
 
 def test_legacy_search_top6_remains_valid_but_preset_context_and_ask_reject_it(hybrid_service):
-    client, service, embeddings, _, translations, reranks = prepared(hybrid_service)
+    client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
+    reader = create_mcp_client(client, "legacy-reader", docs.values())
     legacy = {"query": "needle", "mode": "lexical", "top_k": 6}
     assert len(client.get("/v1/search", headers=OWNER, params=legacy).json()["matches"]) == 6
-    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": legacy}).json()["result"]
+    result = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": legacy}).json()["result"]
     assert result.get("isError") is True  # MCP no longer accepts legacy mode/top_k.
     for args in ({"query": "needle", "preset": "fast", "top_k": 6},
                  {"query": "needle", "preset": "fast", "mode": "vector"}):
         assert client.get("/v1/search", headers=OWNER, params=args).status_code == 422
-        assert rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": args}).json()["result"]["isError"]
+        assert rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": args}).json()["result"]["isError"]
     for name in ("retrieve_context", "ask_knowledge"):
         args = {"query": "needle", "top_k": 6}
         assert client.post("/v1/" + name.replace("_", "-"), headers=OWNER, json=args).status_code == 422
-        assert rpc(client, OWNER, "tools/call", {"name": name, "arguments": args}).json()["result"]["isError"]
+        assert rpc(client, reader, "tools/call", {"name": name, "arguments": args}).json()["result"]["isError"]
     assert embeddings.calls == translations == reranks == service.answer_client.calls == []
 
 
 def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hybrid_service):
-    client, service, _, _, _, _ = prepared(hybrid_service,
+    client, service, _, docs, _, _ = prepared(hybrid_service,
         documents={"public.md": "# Needle\n\nneedle public condition.\n"})
     search_args = {"query": "needle", "preset": "enhanced", "top_k": 1,
                    "allow_cloud": True, "allow_rerank_cloud": True}
@@ -229,9 +230,10 @@ def test_http_mcp_sse_and_service_wrappers_preserve_preset_and_fixed_evidence(hy
             return super().generate(messages, before_send=before_send)
     original_answers, original_planning = service.answer_client, getattr(service, "planning_client", None)
     service.answer_client, service.planning_client = PartSelection(), FakePlanning()
-    client.app.state.mcp_profiles = parse_profiles({"$owner": {
+    reader = create_mcp_client(client, "preset-reader", docs.values())
+    client.app.state.mcp_profiles = parse_profiles({"preset-reader": {
         "allowed_presets": ["fast", "enhanced"], "default_preset": "fast", "allow_evidence_cloud": True}})
-    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": {
+    result = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": {
         "query": "needle", "preset": "enhanced"}}).json()["result"]
     assert not result.get("isError")
     evidence = structured(result)

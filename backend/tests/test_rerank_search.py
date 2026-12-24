@@ -10,7 +10,7 @@ from noodlekb.hybrid import rrf_merge
 from noodlekb.reranking import RerankClient, RerankConfig, RerankError
 from test_hybrid_search import hybrid_service, indexed_documents
 from test_qa import FakeAnswers
-from test_read_access import OWNER, create_client, grant, rpc
+from test_read_access import OWNER, create_client, create_mcp_client, grant, rpc
 from test_search_api import structured
 
 
@@ -98,11 +98,12 @@ def test_independent_policy_and_bad_mode_reject_before_query_or_rerank(hybrid_se
 
 
 def test_http_mcp_and_qa_pass_explicit_rerank_permission(hybrid_service):
-    client, service, _, _, calls = prepare(hybrid_service)
+    client, service, _, docs, calls = prepare(hybrid_service)
+    reader = create_mcp_client(client, "rerank-http-reader", docs.values())
     args = {"query": "needle", "mode": "hybrid", "allow_cloud": True, "allow_rerank_cloud": True}
     http = client.get("/v1/search", headers=OWNER, params=args)
     assert http.status_code == 200 and http.json()["rerank"]["actual"]
-    mcp = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": args}).json()["result"]
+    mcp = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": args}).json()["result"]
     assert mcp.get("isError") is True  # Fine-grained controls remain on HTTP only.
     service.answer_client, service.allow_generation_cloud = FakeAnswers(), True
     body = client.post("/v1/ask-knowledge", headers=OWNER, json={"query": "needle", "mode": "hybrid",

@@ -200,7 +200,8 @@ def bind_task(session, actor, thread_id, selected, request, *, permitted, browse
             turns.c.result["proposal"]["state"].astext == "pending").limit(1)):
         return stop("CHAT_CONTINUE_PENDING")
     return refs, {"from_turn_id": origin, "job_id": job.job_id, "number": target["number"],
-                  "instruction": target["instruction"], "resume": True, "previous_line": None,
+                  "instruction": target["instruction"], "resume": True, "manual_continue": not automatic,
+                  "previous_line": None,
                   "note_id": job.result["note_id"], "revision_id": job.result["revision_id"]}
 
 

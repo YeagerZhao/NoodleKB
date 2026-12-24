@@ -13,6 +13,7 @@ from .workbench_agent import _PLAN_REF, stop
 from .workbench_agent_plan import (
     RequestPlan, _NEXT, _NUMBER, _PLACE, _number, batch_condition, parse_request, read_action,
 )
+from .workbench_agent_tools import ToolResult, adapt_result
 from .workbench_chat_edit import Target, check_current_source
 from .workbench_chat_evidence import search_in_scope
 from .workbench_chat_graph import Contract, PAGE_REQUEST
@@ -93,6 +94,7 @@ class Step(Contract):
     page: int | None = Field(default=None, ge=1, le=1_000_000)
     anchor: int | None = Field(default=None, ge=1)
     question_id: int | None = Field(default=None, ge=1, le=3)
+    then: Literal["search_knowledge", "overview"] | None = None
 
 
 def _page(text):
@@ -127,10 +129,13 @@ class ModelLoop:
         self.page = _page(question)
         self.note_refs = None
         self.batch = None
+        self.choices = 0  # Trace only. A count never grants the right to execute a tool.
         self.project_turn = getattr(runtime, "project_turn", None)
         # Track only already bound obligations. A goal cannot grant a tool or
         # authorize a write. Conditional branches are resolved by real receipts.
-        if self.term:
+        if runtime.binding.get("resume"):
+            runtime.goals.update(prepare_generation="completed", propose_note_edit="pending")
+        elif self.term:
             runtime.goals.update(plan_organization="pending", filter="pending", notes="pending")
         elif self.inspect:
             runtime.goals["notes"] = "pending"
@@ -195,6 +200,9 @@ class ModelLoop:
             options["finish"] = []
         if r.steps >= r.limit:
             return options
+        if state.get("related_notes") is not None:
+            # Keep the remaining choice inside the originally selected read scope.
+            return options | ({"read_content": ["overview"]} if "overview" in r.goals else {"search_knowledge": []})
         if self.project_turn:
             return options | {self.project_turn.tool: []}
         if r.edit_target:
@@ -257,23 +265,13 @@ class ModelLoop:
             options["read_content"] = reads
         return options
 
-    def decide(self, state):
+    def _remaining_options(self, state):
+        """Prune the menu before the model sees it. Only an empty Fast search can escalate."""
         r = self.rt
-        if "outcome" in state:
-            return {}
-        r.guard()
-        if not r.steps:
-            if blocked := self.bind():
-                return blocked
-        pending = "pending" in r.goals.values()
-        if pending and r.steps >= r.limit:
-            return stop("CHAT_RUNTIME_LIMIT")
         options = self.available(state)
         if "search_knowledge" in options and ("plan" not in state or self.batch.action == "refer"):
             options["search_knowledge"] = self.auto_modes()
-        if not pending and state.get("last", {}).get("status") == "insufficient":
-            # Only a successful empty Fast response may hand control back for
-            # one optional escalation. No provider failure or new scope here.
+        if "pending" not in r.goals.values() and state.get("last", {}).get("status") == "insufficient":
             options = {"finish": [], "clarify": []}
             if r.steps < r.limit and "enhanced" in self.auto_modes():
                 options["search_knowledge"] = ["enhanced"]
@@ -288,8 +286,15 @@ class ModelLoop:
                 options[name].remove(mode)
             if not options[name]:
                 del options[name]
-        if len(options) == 1:
-            return stop("select_sources" if not r.scope else "CHAT_PLAN_SCOPE")
+        return options
+
+    def offers_compound_read(self, options):
+        r = self.rt
+        return (not r.steps and not r.goals and "notes" in options.get("find_items", [])
+                and "search_knowledge" in options and len(r.scope) == 1)
+
+    def _decision_payload(self, state, options):
+        r = self.rt
         # Exact task bindings already carry their own receipt. Never feed unrelated
         # QA into a write proposal, project operation or a status check.
         if r.edit_target or self.project_turn or self.binding:
@@ -325,24 +330,57 @@ class ModelLoop:
              **({"page": self.page} if mode == "page" else {})}
             for name, modes in options.items() for mode in (modes or [None])
         ]
+        # The model may commit to two independent read goals in one decision.
+        # A single source, no writes, no new search text, no inherited authority.
+        if self.offers_compound_read(options):
+            context["compound"] = ("明确同时要求列出已有笔记和依据原文查证时，先选 find_items/notes，"
+                                   "带 then=search_knowledge；同时要求原文概述用 then=overview。"
+                                   "只问一项时不带 then。笔记是否存在不影响另一项。")
+            followups = ["search_knowledge"]
+            if "overview" in options.get("read_content", []):
+                followups.append("overview")
+            payload["allowed_outputs"].extend(
+                dict(action="find_items", mode="notes", then=goal) for goal in followups)
         if ("enhanced" in options.get("search_knowledge", []) and r.context
                 and "plan" not in state and not self.binding):
             payload["allowed_outputs"].extend(
                 dict(action="search_knowledge", mode="enhanced", anchor=i) for i in r.context.anchors)
+        return payload
+
+    def decide(self, state):
+        """Choose one admitted action, or terminate with an existing receipt."""
+        r = self.rt
+        if "outcome" in state:
+            return {}
+        r.guard()
+        if not r.steps:
+            if blocked := self.bind():
+                return blocked
+        if "pending" in r.goals.values() and r.steps >= r.limit:
+            return stop("CHAT_RUNTIME_LIMIT")
+        if "plan" in state and self.batch is None:
+            return stop("CHAT_PLAN_MISSING")
+        options = self._remaining_options(state)
+        if len(options) == 1:
+            return stop("select_sources" if not r.scope else "CHAT_PLAN_SCOPE")
+        payload = self._decision_payload(state, options)
         step = self._choose(payload)
         if step is None:
             return stop("CHAT_MODEL_CONTRACT")
         if step.mode == "page" and step.page is None and self.page:
             step = step.model_copy(update={"page": self.page})
+        selected = step.model_dump(exclude_none=True)
         # Never discard a cited result when the model repeats the very same lookup.
         if (state.get("last", {}).get("status") in ("answered", "partial")
                 and not self.inspect and not self.term and state["last"].get("evidence")
-                and step.model_dump(exclude_none=True) == state["step"]):
+                and selected == state["step"]):
             r.control.append({"action": "retain", "selected_by": "runtime"})
             r.termination = "no_progress"
             return {"outcome": state["last"]}
-        if step.model_dump(exclude_none=True) not in payload["allowed_outputs"]:
+        if selected not in payload["allowed_outputs"]:
             return stop("CHAT_RUNTIME_LIMIT" if r.steps >= r.limit else "CHAT_MODEL_CONTRACT")
+        if step.then:
+            r.goals.update({"notes": "pending", step.then: "pending"})
         if step.action in ("finish", "clarify"):
             r.control.append({"action": step.action, "selected_by": "model"})
             if step.action == "finish":
@@ -353,8 +391,8 @@ class ModelLoop:
                 return {"outcome": {**state["last"], "status": "partial"}}
             return stop("CHAT_CONTINUE_AMBIGUOUS" if self.note_refs and len(self.note_refs) > 1
                         else "ambiguous_request")
-        return {"step": step.model_dump(exclude_none=True),
-                "choices": sum(max(1, len(m)) for name, m in options.items() if name not in ("clarify", "finish"))}
+        self.choices = sum(max(1, len(m)) for name, m in options.items() if name not in ("clarify", "finish"))
+        return {"step": selected}
 
     def _choose(self, payload):
         r = self.rt
@@ -446,6 +484,30 @@ class ModelLoop:
                 r.task = dict(note_id=note, revision_id=revision, previous_line=None,
                               number=r.binding["number"], conditional=True)
 
+    def _content_args(self, state, step):
+        """Bind reads and proposals to eligible revisions from this exact plan."""
+        r = self.rt
+        action, mode = step["action"], step.get("mode")
+        args = dict(question=self.goal, request=self.request, selected_by="model", agent_action=action)
+        if action == "search_knowledge" and mode:
+            args.update(search_mode=mode, anchor=step.get("anchor"))
+            if mode == "enhanced":
+                args["review_search"] = self.review_search
+        if "plan" not in state:
+            return args
+        if self.batch is None:
+            return stop("CHAT_PLAN_MISSING")
+        args.update(plan=state["plan"], request=self.batch)
+        if not state.get("bound") or mode == "filter":
+            reading = {"overview": "summarize", "filter": "find"}.get(mode, "search")
+            result = r.select_sources({**args, "read_action": reading, "term": self.term})
+            r.tools.append(dict(action="select_sources", selected_by="runtime",
+                                result=result.get("outcome", {}).get("status", "ok")))
+            if "outcome" in result:
+                return result
+        args["question"] = self.batch.after or self.goal
+        return args
+
     def _dispatch(self, state, step):
         r, req = self.rt, self.request
         action, mode = step["action"], step.get("mode")
@@ -460,22 +522,9 @@ class ModelLoop:
             self.batch = RequestPlan("refer", after=self.goal, position=req.position)
             return r.status({"request": self.batch})
 
-        # Narrow once to completed, readable revisions. Never use an unbound list as a capability.
-        args = dict(question=self.goal, request=req, selected_by="model", agent_action=action)
-        if action == "search_knowledge" and mode:
-            args.update(search_mode=mode, anchor=step.get("anchor"))
-            if mode == "enhanced":
-                args["review_search"] = self.review_search
-        if "plan" in state:
-            args.update(plan=state["plan"], request=self.batch)
-            if not state.get("bound") or mode == "filter":
-                reading = {"overview": "summarize", "filter": "find"}.get(mode, "search")
-                result = r.select_sources({**args, "read_action": reading, "term": self.term})
-                r.tools.append(dict(action="select_sources", selected_by="runtime",
-                                    result=result.get("outcome", {}).get("status", "ok")))
-                if "outcome" in result:
-                    return result
-            args["question"] = self.batch.after or self.goal
+        args = self._content_args(state, step)
+        if "outcome" in args:
+            return args
         if mode in ("files", "notes"):
             location = _PLACE.search(self.text)
             name = location[0] if location else ""
@@ -490,13 +539,79 @@ class ModelLoop:
             if blocked := self._inspect_target(action):
                 return blocked
         if action == "propose_note_edit":
-            args["question"] = r.binding.get("instruction") or self.goal
+            if self.inspect:
+                args["question"] = r.binding.get("instruction") or self.goal
             return r.edit(args)
         if mode == "page":
             args["selected_page"] = step["page"]
         args["read_action"] = ("generate" if action == "prepare_generation" else
                                "summarize" if mode == "overview" else "search")
         return r.ask(args)
+
+    def _related_notes(self, state):
+        # A second read can be chosen before or after seeing the note count.
+        # A Fast miss carries the same attachment into an optional Enhanced read.
+        if state.get("related_notes") is not None:
+            return state["related_notes"]
+        if not self.inspect and state["observations"]:
+            previous = state["observations"][-1]
+            if previous.get("mode") == "notes" or previous["action"] == "search_knowledge":
+                return state["last"].get("items")
+
+    def _apply_result(self, state, goal, result: ToolResult):
+        """Update obligations from the receipt. Terminal results do not need a model echo."""
+        r = self.rt
+        outcome, observation = result.outcome, result.observation
+        action, mode, status = observation["action"], observation.get("mode"), observation["status"]
+        escalate = (status == "insufficient" and mode == "fast"
+                    and outcome.get("reason") == "no_evidence"
+                    and observation.get("retrieval", {}).get("status") == "no_results"
+                    and r.steps < r.limit and "enhanced" in self.auto_modes())
+        if goal in r.goals and not escalate:
+            r.goals[goal] = ("waiting" if status in {"generation_ready", "edit_preview"}
+                             else "blocked" if status in BLOCKING
+                             else "partial" if status == "partial" else "completed")
+        # Only a formal note list can establish absence. An optional search miss
+        # cannot discharge the obligation to check for notes.
+        optional_miss = (status == "insufficient" and action not in r.goals
+                         and "pending" in r.goals.values() and outcome.get("reason") == "no_evidence")
+        if status in BLOCKING and not (escalate or optional_miss):
+            return {"outcome": outcome}
+        delta = {}
+        if escalate:
+            observation["reason"] = "no_results"
+            if "related_notes" in state:
+                r.goals[goal] = "partial"
+        if result.plan is not None:
+            delta["plan"] = result.plan
+            if action == "plan_organization" and observation["moved"] < observation["count"]:
+                if goal in r.goals:
+                    r.goals[goal] = "partial"
+                else:
+                    r.termination = "partial"
+        elif mode == "filter" and self.term:
+            if observation["count"] != 1:
+                r.goals["filter"] = "blocked"
+                return stop("select_generation_pdf")
+            self.inspect = True
+        elif action == "find_items" and "items" in outcome:
+            if observation.get("then"):
+                delta["related_notes"] = outcome["items"]
+            if self.inspect and goal == "notes":
+                if not self.note_refs:
+                    r.goals["prepare_generation"] = "pending"
+                elif r.binding.get("number"):
+                    r.goals["propose_note_edit"] = "pending"
+                else:
+                    return {"outcome": outcome}
+        if "plan" in state:
+            delta["bound"] = True
+        if "pending" not in r.goals.values() and not self.inspect and not escalate:
+            if (goal in r.goals or (action == "search_knowledge" and status in {"answered", "partial"})
+                    or (action == "plan_organization" and not self.request.after)
+                    or (action == "get_task_status" and self.request.action == "status")):
+                return {"outcome": outcome}
+        return dict(last=outcome, observations=[*state["observations"], observation], **delta)
 
     def run(self, state):
         r, step = self.rt, state["step"]
@@ -506,87 +621,14 @@ class ModelLoop:
         r.admitted.add(key)
         r.steps += 1
         started = monotonic()
-        record = dict(**step, selected_by="model", choices=state["choices"], result="failed")
+        record = dict(**step, selected_by="model", choices=self.choices, result="failed")
         r.decisions.append(record)
-        action = step["action"]
-        goal = step["mode"] if step.get("mode") in r.goals else action
+        goal = step["mode"] if step.get("mode") in r.goals else step["action"]
         try:
-            result = self._dispatch(state, step)
-            outcome = result.get("outcome", {"status": "organization"})
-            status = outcome["status"]
-            record["result"] = status
-            may_change_mode = (status == "insufficient" and step.get("mode") == "fast"
-                               and outcome.get("reason") == "no_evidence"
-                               and outcome.get("retrieval", {}).get("status") == "no_results"
-                               and r.steps < r.limit and "enhanced" in self.auto_modes())
-            observation = dict(**step, status=status)
-            retrieval = outcome.get("retrieval", {})
-            if "status" in retrieval:
-                receipt = dict(status=retrieval["status"], index_complete=retrieval.get("complete", False))
-                if result.get("coverage"):
-                    receipt["questions"] = [dict(id=q["id"], status=q["status"]) for q in result["coverage"]]
-                observation["retrieval"] = receipt
-            record["observation"] = observation
-            if goal in r.goals and not may_change_mode:
-                r.goals[goal] = ("waiting" if status in {"generation_ready", "edit_preview"}
-                                 else "blocked" if status in BLOCKING
-                                 else "partial" if status == "partial" else "completed")
-            # A failed evidence lookup does not answer a pending association
-            # check. Only the formal note list can establish absence.
-            optional_miss = (status == "insufficient" and action not in r.goals
-                             and "pending" in r.goals.values() and outcome.get("reason") == "no_evidence")
-            if status in BLOCKING and not (may_change_mode or optional_miss):
-                return {"outcome": outcome}
-            if may_change_mode:
-                observation["reason"] = "no_results"
-            delta = {}
-            if "plan" in result:
-                plan = result["plan"]
-                items = plan["items"]
-                observation.update(count=len(items), moved=sum(
-                    item.get("operation", {}).get("state") == "COMPLETED" for item in items))
-                if action == "plan_organization" and observation["moved"] < len(items):
-                    if goal in r.goals:
-                        r.goals[goal] = "partial"
-                    else:
-                        r.termination = "partial"
-                delta["plan"] = plan
-            elif step.get("mode") == "filter":
-                observation["count"] = len(r.scope)
-                if self.term:
-                    if len(r.scope) != 1:
-                        r.goals["filter"] = "blocked"
-                        return stop("select_generation_pdf")
-                    self.inspect = True
-            elif "items" in outcome:
-                items = outcome["items"]
-                observation.update(count=len(items["entries"]), has_more=items["has_more"])
-                if self.inspect and goal == "notes":
-                    if not self.note_refs:
-                        r.goals["prepare_generation"] = "pending"
-                    elif r.binding.get("number"):
-                        r.goals["propose_note_edit"] = "pending"
-                    else:
-                        # The condition is satisfied by the list itself. Do not
-                        # read the existing note body or prepare a duplicate.
-                        return {"outcome": outcome}
-            elif "note_content" in outcome:
-                note = outcome["note_content"]
-                observation.update(version=note["version"], truncated=note["truncated"])
-            elif "matches" in outcome:
-                observation["count"] = len(outcome["matches"])
-            elif "evidence" in outcome:
-                observation["citations"] = len(outcome["evidence"])
-                observation["sources"] = len({e["file_id"] for e in outcome["evidence"]})
-            if "plan" in state:
-                delta["bound"] = True
-            # No model call solely to echo finish after a terminal receipt.
-            if "pending" not in r.goals.values() and not self.inspect:
-                if (goal in r.goals or (action == "search_knowledge" and status in {"answered", "partial"})
-                        or (action == "plan_organization" and not self.request.after)
-                        or (action == "get_task_status" and self.request.action == "status")):
-                    return {"outcome": outcome}
-            return dict(last=outcome, observations=[*state["observations"], observation], **delta)
+            raw = self._dispatch(state, step)
+            result = adapt_result(step, raw, scope_size=len(r.scope), related_notes=self._related_notes(state))
+            record.update(result=result.outcome["status"], observation=result.observation)
+            return self._apply_result(state, goal, result)
         finally:
             if record["result"] == "failed" and goal in r.goals:
                 r.goals[goal] = "blocked"

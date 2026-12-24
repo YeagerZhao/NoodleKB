@@ -15,6 +15,7 @@ from .file_lifecycle import _path_info, file_identity
 from .models import SourceFile
 from .organization_operations import valid_category, category_identity
 from .organization_plan import check_destination, current_rule_digest, organization_policy, require_organizer
+from .project_paths import source_parts
 from .service import check_unlinked_path
 
 # Numbers are local to this plan. Only the service can resolve them into paths.
@@ -163,21 +164,25 @@ def _folders(service, autonomous, root_folder="sources"):
     """Discover an existing hierarchy without reading any unselected document."""
     found = {}
     ids = {v: k for k, v in FOLDERS.items()}
-    root = service.knowledge_root
     pending = [root_folder]
     while pending and len(found) < 64:
         parent = pending.pop(0)
+        root, local = source_parts(service, parent)
         try:
-            check_unlinked_path(root, Path(parent))
-            if not (root / parent).is_dir() or (root / parent).resolve().is_relative_to(service.data_root):
+            check_unlinked_path(root, local)
+            directory = root / local
+            if not directory.is_dir() or directory.resolve().is_relative_to(service.data_root):
                 continue
             if parent == root_folder and autonomous:
                 found[0] = parent
-            children = sorted((root / parent).iterdir(), key=lambda p: p.name.casefold())
+            children = sorted(directory.iterdir(), key=lambda p: p.name.casefold())
         except (OSError, RuntimeError, KnowledgeError):
             continue
         for child in children:
-            folder = child.relative_to(root).as_posix()
+            # Only logical names may appear in the planner prompt or persisted receipts.
+            folder = parent + "/" + child.name
+            if root_folder == "sources" and folder.casefold() in service._project_roots:
+                continue
             if root_folder != "sources" and child.name.casefold() in {"待整理", "00_inbox"}:
                 continue
             if not valid_category(folder) or (not autonomous and folder not in ids):
@@ -520,7 +525,7 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
     graph.add_edge("read_excerpt", "classify")
     graph.add_conditional_edges("classify", next_step)
     graph.add_conditional_edges("verify", lambda state: END if "result" in state else "classify")
-    workflow = graph.compile()
+    workflow = graph.compile(checkpointer=False)
     with tracing_context(enabled=False):
         for index, item in enumerate(pending):
             if not available or trace["model_calls"] >= max_calls or trace["model_sends"] >= max_calls:

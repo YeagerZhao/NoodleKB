@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api, ApiError } from './api'
 import type { Generation, NoteDigest, SourceFile } from './api'
-import { asEvidence, chatTracking, recentChats, decideEdit, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
+import { asEvidence, chatTracking, recentChats, decideEdit, resumeAgent, status as getAgentTurn, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
 import type { ChatInput, ChatPreset, ChatTurn, GenerationIntent, EditDecision, EditProposal, ToolStep } from './workbenchChatTransport'
 import { generationStages } from './GenerateBar'
 import type { FixedSource } from './readerModel'
@@ -49,7 +49,7 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
   CHAT_CONTINUE_PERMISSION:'仅本人启用模型后可接着修改笔记。',
   CHAT_TASK_CONFLICT:'任务条件不明确，请说明要生成、修改还是只查进度。',
   CHAT_EDIT_FORMULA:'未能保留公式，请手动检查该节。原稿未改动。',
-  CHAT_EDIT_LENGTH:'改写没有满足指定句数。原稿未改动，请重新提出修改要求。',
+  CHAT_EDIT_LENGTH:'改写未满足篇幅或句数要求。原稿未改动，请重新提出修改要求。',
   CHAT_CONTINUE_SCOPE:'请清除目录、全库或多选范围，再指定一份原文。',
   CHAT_CONTINUE_UNSAVED:'上次生成还没有保存回执，请先在底栏检查任务。',
   CHAT_CONTINUE_PENDING:'请先确认或拒绝上一次修改预览。',
@@ -243,7 +243,10 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       markdown:['> 资料助手回答摘录',...paragraphs,...lines].join('\n\n')})
   }
   return <article className="discover-result" aria-label="一轮资料对话">
-    <header className="discover-turn-head"><div className="discover-question">{turn.question ?? '这轮内容不可见'}</div>
+    <header className="discover-turn-head">
+      {turn.question==='继续' && value?.task?.from_turn_id && value.task.job_id
+        ? <div className="discover-attribution">接续任务 · 保存后准备修改预览</div>
+        : <div className="discover-question">{turn.question ?? '这轮内容不可见'}</div>}
       {!!turn.source_count && !value?.organization && <div className="discover-attribution">{turn.source_count} 份固定资料</div>}
     </header>
     <div className="discover-reply">
@@ -256,6 +259,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       {states[turn.status] && !(value?.retrieval?.mode==='overview' && turn.status==='partial') &&
         <p role="status">{value?.reason==='no_evidence' && value.retrieval?.mode==='fast'
           ? 'Fast 没有找到足够相关的片段。可切换到 Enhanced 双语混合检索后再问一次。'
+          : turn.resumable ? '本轮已中断。可从上个保存点继续，已完成的操作会先核对回执。'
           : issues[value?.reason || ''] || states[turn.status]}</p>}
       {value?.retrieval?.mode==='overview' && <p className="discover-hint retrieval-label">{retrievalLabel(value.retrieval)}</p>}
       {intent && <div>
@@ -328,7 +332,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
         <summary>{value.trace?'本轮执行记录':value.timing?.stages.map(s=>stepNames[s.stage]||s.stage).join(' → ')}</summary>
         {value.timing && <ul>{value.timing.stages.map((step,i)=><li key={i}>{stepNames[step.stage] || step.stage} <time>{step.seconds.toFixed(2)} 秒</time></li>)}</ul>}
         {value.trace && <>
-        {!!value.trace.goals?.length && <p>任务进度 · {value.trace.goals.map((goal,i)=>
+        {!!value.trace.goals?.length && <p>{proposal?'生成预览时的进度':'本轮结束时的进度'} · {value.trace.goals.map((goal,i)=>
           (labels[goal.action] || '目标 '+(i+1))+'（'+goalStates[goal.status]+'）').join('、')}</p>}
         {value.trace.outer_limit!=null && <p>主流程已执行 {value.trace.outer_steps}/{value.trace.outer_limit} 步
           {value.trace.edit_limit && ' · 单节编辑最多 '+value.trace.edit_limit+' 个动作'}</p>}
@@ -344,7 +348,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
           {value.trace.tools.some((step,i)=>step.action!==value.trace?.decisions?.[i]?.action) &&
             <details><summary>内部步骤</summary><ToolSteps steps={value.trace.tools}/></details>}
         </> : <ToolSteps steps={value.trace.tools}/>}
-        <p>结束原因 · {traceEnding(value.trace,
+        <p>{proposal?'预览阶段结束原因':'结束原因'} · {traceEnding(value.trace,
           labels[value.trace.stop] || issues[value.trace.stop] || states[value.trace.stop] || value.trace.stop)}</p>
         <details><summary>回执编号</summary>
           <div style={{overflowWrap:'anywhere'}}>本轮 {turn.turn_id}
@@ -666,7 +670,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   }
   const historyDisabled=locked||!!organization.hold||!!organization.unknown
   function recent(rail:boolean){
-    return project ? <ProjectThreads project={project} thread={tracking.current.thread} epoch={turns.length} choose={switchThread} disabled={historyDisabled}/>
+    return owner ? <ProjectThreads project={project} thread={tracking.current.thread} epoch={turns.length} choose={switchThread} disabled={historyDisabled}/>
       : <RecentConversations key={turns.length} rail={rail} current={tracking.current.thread} choose={switchThread} disabled={historyDisabled}/>
   }
   function suggest(text:string){
@@ -674,7 +678,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     form.current?.querySelector('textarea')?.focus()
   }
   return <>
-    {historySlot&&createPortal(<><div className="rail-heading">{project?'项目对话':'本页对话'}</div>{recent(true)}</>,historySlot)}
+    {historySlot&&createPortal(<><div className="rail-heading">{project?'项目对话':owner?'最近对话':'本页对话'}</div>{recent(true)}</>,historySlot)}
     <section ref={context} onKeyDown={e=>{
       if(e.key==='Escape' && panel) {
         e.preventDefault()
@@ -694,7 +698,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
           onClick={()=>setPanel(panel==='recent'?undefined:'recent')}>最近对话</button>}
         <button type="button" className="quiet-button" disabled={busy||selecting||!!organization.busy||!!organization.hold||!!organization.unknown} onClick={newThread}><Icon name="plus" size={14}/>新对话</button>
       </div>
-      {panel==='recent' && (project?<div className="scope-menu">{recent(false)}</div>:recent(false))}
+      {panel==='recent' && (owner?<div className="scope-menu">{recent(false)}</div>:recent(false))}
       {editTarget ? <div className="edit-subject"><span>{editTarget.note.title} · 修订 {editTarget.note.revision_id.slice(0,8)}</span>
         <button disabled={busy} onClick={clearEdit}>取消修改</button></div> :
       <ul className="agent-scope-list">
@@ -769,7 +773,17 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             const receipt=updated.result?.proposal?.receipt
             if (receipt) onSaved?.({note_id:receipt.note_id,revision_id:receipt.revision_id,title:proposal.title})
           })}>{planCard(turn)}{continuationCard(turn)}
+            {turn.resumable && owner && <button type="button" disabled={locked || editing || !cloud}
+              title={cloud ? undefined : '请先允许使用模型'}
+              onClick={()=>void operate(async signal=>{
+                const next=await resumeAgent(turn.turn_id,'resume',signal)
+                show(next)
+                await watchChat(next,signal,show)
+              })}>恢复任务</button>}
             {turn.result?.project_message&&<p>{turn.result.project_message}</p>}
+            {project && turn.result?.after_project==='batch' && <button type="button" disabled={locked || editing}
+              onClick={()=>void operate(async signal=>show(await resumeAgent(turn.turn_id,'continue-project',signal)))}>
+              核对待生成的课件</button>}
             {project&&turn.result?.manage_project_files===true&&
               <button type="button" disabled={editing} onClick={()=>showPanel('files')}>管理项目文件</button>}
             {project&&turn.result?.saved_notes?.map(note=><div className="project-flex project-saved" key={note.note_id}>
@@ -778,8 +792,12 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             </div>)}
             {project&&turn.result?.project_run&&<ProjectReport key={turn.result.project_run.id} initial={turn.result.project_run}
               project={project} cloud={cloud} refresh={refresh} compact/>}
-            {project&&!!turn.result?.batch_sources?.length&&<button type="button" disabled={editing}
-              onClick={()=>showPanel({turn:turn.turn_id,sources:turn.result!.batch_sources!})}>预览 {turn.result.batch_sources.length} 份笔记</button>}
+            {project&&!!turn.result?.batch_sources?.length&&<button type="button" disabled={locked||editing}
+              onClick={()=>void operate(async signal=>{
+                const fresh=await getAgentTurn(turn.turn_id,signal)
+                show(fresh)
+                if(fresh.result?.batch_sources?.length)showPanel({turn:turn.turn_id,sources:fresh.result.batch_sources})
+              })}>预览 {turn.result.batch_sources.length} 份笔记</button>}
           </Reply>)}
         {owner && organization.prefix && !active && <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing}/>}
       </div>

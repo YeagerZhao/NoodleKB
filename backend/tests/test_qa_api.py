@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from noodlekb.models import SourceFile
 from test_qa import FakeAnswers
-from test_read_access import OWNER, app_for, create_client, grant, rpc
+from test_read_access import OWNER, app_for, create_mcp_client, rpc
 from test_search_api import structured
 
 
@@ -17,8 +17,7 @@ def setup(client, roots):
     service = client.app.state.service
     document = service.sync_markdown("public.md")
     service.index_documents()
-    reader = create_client(client, "answer-reader")
-    grant(client, "answer-reader", document)
+    reader = create_mcp_client(client, "answer-reader", [document])
     service.answer_client = FakeAnswers()
     service.allow_generation_cloud = True
     return service, document, reader

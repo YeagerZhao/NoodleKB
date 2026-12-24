@@ -12,7 +12,7 @@ from noodlekb.source_refs import parse_source_ref
 
 from fastapi.testclient import TestClient
 
-from test_read_access import OWNER, app_for, create_client, grant, rpc
+from test_read_access import OWNER, app_for, create_mcp_client, grant, rpc
 from test_hybrid_search import SyntheticEmbeddings
 from test_rag_search import FakeSelection
 
@@ -51,9 +51,8 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
     (knowledge / "courses/svm.md").write_text("# SVM\n\n软间隔使用松弛变量，参数 C 控制误分类惩罚。\n", encoding="utf-8")
     with TestClient(app_for(database, roots)) as client:
         doc = client.app.state.service.sync_markdown("courses/svm.md")
-        a = create_client(client, "codex")
-        b = create_client(client, "other")
-        grant(client, "codex", doc)
+        a = create_mcp_client(client, "codex", [doc])
+        b = create_mcp_client(client, "other")
         assert client.get("/v1/search", params={"query": "软间隔"}).status_code == 401
         assert client.post("/v1/index", headers=a, json={}).status_code == 403
         assert client.get("/v1/search", headers=a, params={"query": "软间隔"}).json()["matches"] == []
@@ -88,9 +87,10 @@ def test_http_mcp_search_and_fixed_read_share_authorization(database, roots):
 
 def test_search_request_limits_are_consistent(database, roots):
     with TestClient(app_for(database, roots)) as client:
+        reader = create_mcp_client(client, "limits-reader")
         for params in ({"query": " "}, {"query": "x" * 513}, {"query": "SVM", "top_k": 21}, {"query": "SVM", "prefix": "../"}):
             assert client.get("/v1/search", headers=OWNER, params=params).status_code in (403, 422)
-            result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": params}).json()["result"]
+            result = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": params}).json()["result"]
             assert result["isError"] is True
 
 
@@ -107,9 +107,8 @@ def test_http_mcp_evidence_errors_are_explicit_and_do_not_leak(database, roots, 
     with TestClient(app_for(database, roots)) as client:
         service = client.app.state.service
         saved = service.sync_markdown("private-guide.md")
-        authorized = create_client(client, "allowed")
-        denied = create_client(client, "denied")
-        grant(client, "allowed", saved)
+        authorized = create_mcp_client(client, "allowed", [saved])
+        denied = create_mcp_client(client, "denied")
         assert client.post("/v1/index", headers=OWNER, json={}).status_code == 200
         _, selector = configure_fast_mcp(client, "allowed", "denied")
         with Session(service.engine) as session:

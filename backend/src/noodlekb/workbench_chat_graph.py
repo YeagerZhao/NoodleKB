@@ -100,7 +100,7 @@ ANSWER_PROMPT = (
     "流程或规则按来源核对导语和各条原文，分别说明对象、属性、保留条件、允许的变化及例外，不遗漏独立限定。"
     '只输出 JSON {"status":"answered|partial|insufficient","paragraphs":'
     '[{"text":"中文段落","evidence_ids":["evidence_id"]}]}。'
-    "每段至少引用一个实际支持该段的证据 id。部分有据时返回 partial，只写有依据的部分，"
+    "每段只引用实际支持该段的证据 id，至少一个。声称某页含有某项内容时须逐页核对，勿合并不同页的归属。部分有据时返回 partial，只写有依据的部分，"
     "不要把缺证说明放进 paragraphs。完全缺证返回 insufficient 和空数组。"
 )
 
@@ -480,4 +480,4 @@ def build_graph(service, actor, model, stage, guard, observe, *, authorized_pres
     graph.add_conditional_edges("answer", lambda s: END if "outcome" in s else "validate",
                                 {END: END, "validate": "validate"})
     graph.add_edge("validate", END)
-    return graph.compile()
+    return graph.compile(checkpointer=False)

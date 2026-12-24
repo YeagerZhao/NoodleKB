@@ -1,5 +1,5 @@
 """Loopback-only browser sessions. Existing bearer and MCP auth are independent."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from secrets import compare_digest, token_hex, token_urlsafe
 from threading import Lock
@@ -19,9 +19,17 @@ TTL_SECONDS = 8 * 60 * 60
 MAX_SESSIONS = 128
 LAUNCH_SECONDS = 60
 COOKIE_ROUTES = frozenset({
+    ("GET", "/v1/workbench/mcp/clients"),
+    ("POST", "/v1/workbench/mcp/clients"),
+    ("PUT", "/v1/workbench/mcp/clients/{client_id}"),
+    ("POST", "/v1/workbench/mcp/clients/{client_id}/revoke"),
+    ("POST", "/v1/workbench/mcp/clients/{client_id}/rotate"),
+    ("POST", "/v1/workbench/mcp/decisions/{approval_id}"),
     ("GET", "/v1/workbench/chat/threads"),
     ("GET", "/v1/workbench/projects"),
     ("POST", "/v1/workbench/projects"),
+    ("POST", "/v1/workbench/projects/pick-folder"),
+    ("PUT", "/v1/workbench/projects/{project_id}/permissions"),
     ("GET", "/v1/workbench/projects/{project_id}/runs"),
     ("POST", "/v1/workbench/projects/{project_id}/runs"),
     ("GET", "/v1/workbench/projects/{project_id}/runs/{run_id}"),
@@ -55,6 +63,8 @@ COOKIE_ROUTES = frozenset({
     ("GET", "/v1/workbench/generation-history"),
     ("POST", "/v1/workbench/ask"),
     ("POST", "/v1/workbench/chat/turns"),
+    ("POST", "/v1/workbench/chat/turns/{turn_id}/resume"),
+    ("POST", "/v1/workbench/chat/turns/{turn_id}/continue-project"),
     ("POST", "/v1/workbench/chat/turns/{turn_id}/edit-decision"),
     ("GET", "/v1/workbench/chat/threads/{thread_id}"),
     ("GET", "/v1/workbench/chat/turns/{turn_id}"),
@@ -66,6 +76,7 @@ COOKIE_ROUTES = frozenset({
     ("GET", "/v1/workbench/sources/{file_id}/notes"),
     ("GET", "/v1/workbench/notes/{note_id}/revisions/{note_revision_id}/image"),
     ("POST", "/v1/note-generation/preview"),
+    ("POST", "/v1/note-generation/batch"),
     ("POST", "/v1/note-generation"),
     ("POST", "/v1/note-generation/book"),
     ("GET", "/v1/note-generation"),
@@ -126,6 +137,7 @@ class BrowserSession:
     expires: float
     client_digest: str | None
     cloud: bool | None = None
+    followups: set[str] = field(default_factory=set, compare=False, repr=False)
 
 
 class BrowserSessions:
@@ -175,6 +187,19 @@ class BrowserSessions:
         with self._lock:
             if (existing := self._sessions.get(key)) and existing.origin == origin:
                 self._sessions.pop(key)
+
+    def watch_publication(self, request, turn_id):
+        # The grant dies with the original session. No cookie is stored on disk.
+        key = self._key(request.cookies.get(COOKIE))
+        with self._lock:
+            session = self._sessions.get(key)
+            if session and session.cloud and session.client_digest is None and session.expires > monotonic():
+                session.followups.add(turn_id)
+
+    def permits_followup(self, turn_id):
+        with self._lock:
+            return any(turn_id in s.followups and s.cloud and s.client_digest is None
+                       and s.expires > monotonic() for s in self._sessions.values())
 
     def choose_models(self, request, cloud):
         origin = _origin(request)

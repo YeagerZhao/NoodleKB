@@ -3,7 +3,7 @@ import json
 from noodlekb.mcp_policy import parse_profiles
 from noodlekb.source_refs import parse_source_ref
 from test_hybrid_search import hybrid_service
-from test_read_access import OWNER, create_client, grant, rpc
+from test_read_access import OWNER, create_client, create_mcp_client, grant, rpc
 from test_search_api import structured
 from test_search_presets import prepared
 from test_rag_search import FakeSelection, FakePlanning
@@ -33,13 +33,13 @@ def call(client, headers, **kwargs):
 def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_service):
     client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
     service.answer_client = FakeSelection()
-    a, b = create_client(client, "reader"), create_client(client, "other")
+    a, b = create_mcp_client(client, "reader"), create_mcp_client(client, "other")
     profile(client)
     doc = next(iter(docs.values()))
     grant(client, "reader", doc)
-    for headers in (OWNER, b):
-        result = call(client, headers, preset="enhanced")
-        assert result.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(result)
+    assert rpc(client, OWNER, "tools/list").status_code == 401
+    result = call(client, b, preset="enhanced")
+    assert result.get("isError") and "MCP_PRESET_NOT_ALLOWED" in str(result)
     service.allow_query_cloud = False
     denied = call(client, a)
     assert denied.get("isError") and "EMBEDDING_NOT_AUTHORIZED" in str(denied)
@@ -64,9 +64,7 @@ def test_mcp_profile_never_bypasses_global_policy_or_source_grants(hybrid_servic
 def test_profile_changes_apply_to_next_request_without_shared_hook_mutation(hybrid_service):
     client, service, embeddings, docs, _, _ = prepared(hybrid_service)
     enhanced_providers(service)
-    a = create_client(client, "reader")
-    for doc in docs.values():
-        grant(client, "reader", doc)
+    a = create_mcp_client(client, "reader", docs.values())
     profile(client)
     def change_profile(*args):
         client.app.state.mcp_profiles = parse_profiles({})
@@ -82,9 +80,8 @@ def test_profile_changes_apply_to_next_request_without_shared_hook_mutation(hybr
 def test_revocation_after_scope_capture_affects_next_request(hybrid_service):
     client, service, embeddings, docs, _, _ = prepared(hybrid_service)
     service.answer_client = FakeSelection()
-    a = create_client(client, "reader")
     doc = next(iter(docs.values()))
-    grant(client, "reader", doc)
+    a = create_mcp_client(client, "reader", [doc])
     profile(client)
     def revoke(*args):
         grant(client, "reader", doc, allowed=False)
@@ -100,8 +97,7 @@ def test_revocation_after_scope_capture_affects_next_request(hybrid_service):
 def test_evidence_body_egress_requires_explicit_client_and_global_permission(hybrid_service):
     client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
     enhanced_providers(service)
-    a = create_client(client, "reader")
-    grant(client, "reader", next(iter(docs.values())))
+    a = create_mcp_client(client, "reader", [next(iter(docs.values()))])
     for configured, globally in ((False, True), (True, False)):
         profile(client, evidence=configured)
         service.allow_generation_cloud = globally
@@ -136,8 +132,7 @@ def test_fixed_historical_reads_remain_http_only_and_respect_grants(hybrid_servi
 def test_mcp_provider_failure_reports_stage_and_attempts_without_fallback(hybrid_service):
     client, service, embeddings, docs, translations, reranks = prepared(hybrid_service)
     service.answer_client = FakeSelection()
-    actor = create_client(client, "reader")
-    grant(client, "reader", next(iter(docs.values())))
+    actor = create_mcp_client(client, "reader", [next(iter(docs.values()))])
     profile(client)
     embeddings.fail = True
     result = call(client, actor)

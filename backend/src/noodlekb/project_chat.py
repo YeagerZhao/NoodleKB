@@ -3,7 +3,7 @@ from time import monotonic
 import re
 
 from pydantic import Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
@@ -14,18 +14,21 @@ from .project_scope import get_project, within
 from .retrieval import _scope_conditions
 from .workbench_chat_evidence import MAX_SCOPE_SNAPSHOT
 from .workbench_chat_graph import Contract
-from .workbench_chat_store import threads, turns, owner
+from .workbench_chat_store import authorized, threads, turns, owner
 
 
 class Selection(Contract):
     selected: list[int] = Field(max_length=20)
 
 
-def batch_scope(service, selector):
+def batch_scope(service, selector, *, file_ids=None):
     """Generation needs a fixed parsed PDF. It must not depend on embedding progress."""
+    conditions = _scope_conditions(selector)
+    if file_ids is not None:
+        conditions.append(SourceFile.file_id.in_(file_ids))
     with Session(service.engine) as db:
         files = db.scalars(select(SourceFile).where(
-            *_scope_conditions(selector), SourceFile.kind == "PDF", SourceFile.withdrawn_at.is_(None),
+            *conditions, SourceFile.kind == "PDF", SourceFile.withdrawn_at.is_(None),
             SourceFile.observation_error.is_(None), SourceFile.status.in_(("PARSED", "READY")),
         ).order_by(SourceFile.file_id).limit(MAX_SCOPE_SNAPSHOT + 1)).all()
         if len(files) > MAX_SCOPE_SNAPSHOT:
@@ -38,13 +41,68 @@ def batch_scope(service, selector):
         return tuple(result)
 
 
+def _batch_outcome(service, selected):
+    with Session(service.engine) as db:
+        existing = set(db.scalars(select(Note.source_file_id).where(
+            Note.source_file_id.in_([x["file_id"] for x in selected]))))
+    offered = [x for x in selected if x["file_id"] not in existing]
+    message = (f"选中 {len(selected)} 份，跳过已有正式笔记的 {len(existing)} 份。"
+               + ("请核对待生成的资料后提交。" if offered else "无需重复生成。"))
+    return dict(status="task_status", project_message=message, batch_sources=offered)
+
+
+def batch_after_project(service, actor, turn_id, project_id, run_id):
+    """Resume only from this turn's completed project run. Never opt in later additions."""
+    from .projects import get_run, requests
+    from .workbench_discovery import Scope
+
+    if not actor.is_owner:
+        raise KnowledgeError("OWNER_REQUIRED", "项目对话仅本人可用。", 403)
+    project = get_project(service, project_id)
+    with service.engine.connect() as db:
+        origin = db.scalar(select(requests.c.run_id).where(requests.c.request_id == f"chat-{turn_id}"))
+    if origin != str(run_id):
+        raise KnowledgeError("PROJECT_SCOPE", "请从本次项目准备的原对话继续。", 409)
+    run = get_run(service, project_id, run_id)
+    if run["state"] != "completed" or run["action"] not in {"prepare", "resume"}:
+        raise KnowledgeError("PROJECT_NOT_READY", "项目准备尚未完成，请先查看并处理原任务。", 409)
+
+    expected = {(row["file_id"], row["revision_id"], row["view_id"]) for row in run["items"]
+                if row["path"].lower().endswith(".pdf")}
+    selector = Scope(kind="folder", folder=project["prefix"]).checked_actor(actor)
+    scope = batch_scope(service, selector, file_ids=[ref[0] for ref in expected])
+    if set(scope) != expected:
+        raise KnowledgeError("PROJECT_SOURCE_CHANGED", "原件或解析版本已变化，请重新盘点。", 409)
+    with Session(service.engine) as db:
+        authorized(db, actor, scope)
+    choices = _pdf_choices(service, project["prefix"], scope)
+    if len(choices) != len(expected):
+        raise KnowledgeError("PROJECT_SOURCE_CHANGED", "原件或解析版本已变化，请重新盘点。", 409)
+    outcome = _batch_outcome(service, choices)
+    outcome["project_run"] = dict(id=run["id"], project_id=project["id"])
+    return outcome, scope
+
+
+def _pdf_choices(service, prefix, scope):
+    with Session(service.engine) as db:
+        check_project_scope(db, prefix, scope)
+        files = {f.file_id: f for f in db.scalars(select(SourceFile).where(
+            SourceFile.file_id.in_([s[0] for s in scope]), SourceFile.kind == "PDF"))}
+        return [dict(file_id=k, revision_id=rev, view_id=v, relative_path=files[k].relative_path,
+                     kind="PDF") for k, rev, v in scope if k in files and files[k].observed_revision_id == rev]
+
+
 def project_threads(service, actor, project_id):
     if not actor.is_owner:
         raise KnowledgeError("OWNER_REQUIRED", "项目对话仅本人可见。", 403)
     if project_id is not None:
         get_project(service, project_id)
     with service.engine.connect() as db:
-        recent = select(turns.c.thread_id, turns.c.question, turns.c.created_at).join(threads).where(
+        # A continuation is often just “继续”. Name by the original request
+        # while keeping recently resumed conversations at the top.
+        first = func.first_value(turns.c.question).over(
+            partition_by=turns.c.thread_id, order_by=(turns.c.created_at, turns.c.turn_id))
+        recent = select(turns.c.thread_id, first.label("question"), turns.c.created_at).join(threads).where(
             threads.c.project_id == project_id, threads.c.owner_id == owner(actor)
         ).distinct(turns.c.thread_id).order_by(turns.c.thread_id, turns.c.created_at.desc()).subquery()
         return [dict(thread_id=row.thread_id, title=row.question[:80], updated_at=row.created_at.isoformat())
@@ -120,6 +178,9 @@ class ProjectTurn:
         self.project = project
         self.intent = intent
         self.question = question
+        q = re.sub(r"\s+", "", question)
+        self.then_batch = bool(intent == "prepare" and re.search(r"(生成|写|制作|做).{0,8}笔记", q)
+                               and not re.search(r"(不要|暂不|别|不|禁止|无需|取消)(生成|写|制作|做)", q))
         self.tool = {"batch": "prepare_generation", "status": "get_task_status", "notes_status": "get_task_status",
                      "change_project_files": "change_project_files"}.get(intent, "prepare_project")
 
@@ -146,10 +207,16 @@ class ProjectTurn:
         if self.intent == "status":
             run = get_run(r.service, pid, run_id)
         else:
+            organize = r.allow_cloud and bool(re.search("整理|分类|归位|初始化", self.question))
+            if self.intent == "prepare" and organize and not self.project["allow_moves"]:
+                return self.message("项目未允许移动原件。请在「资料准备」开启整理权限，或只要求建立索引。")
             run = start_run(self.app, pid, request_id="chat-" + r.turn_id, action=self.intent,
                             run_id=run_id, allow_cloud=r.allow_cloud,
-                            organize=r.allow_cloud and bool(re.search("整理|分类|归位|初始化", self.question)))
+                            organize=organize)
         # Only persist a reference. Report and partial failures are resolved live on read.
+        if self.then_batch and r.allow_cloud:
+            return self.message("项目准备完成后，可核对缺少正式笔记的 PDF。确认前不会提交生成。",
+                                project_run={"id": run["id"], "project_id": pid}, after_project="batch")
         return self.message("请查看项目任务的实时明细。", project_run={"id": run["id"], "project_id": pid})
 
     def message(self, message, **values):
@@ -184,20 +251,16 @@ class ProjectTurn:
     def batch(self, r):
         if not r.scope:
             return self.message("项目里还没有可以选择的 PDF，请先完成资料准备。")
-        with Session(r.service.engine) as db:
-            check_project_scope(db, self.project["prefix"], r.scope)
-            files = {f.file_id: f for f in db.scalars(select(SourceFile).where(
-                SourceFile.file_id.in_([s[0] for s in r.scope]), SourceFile.kind == "PDF"))}
-            choices = [dict(file_id=k, revision_id=rev, view_id=v, relative_path=files[k].relative_path,
-                            kind="PDF") for k, rev, v in r.scope if k in files and files[k].observed_revision_id == rev]
-            labels = [dict(number=i+1, name=x["relative_path"].split("/")[-1],
-                           title=(db.get(ParsedView, x["view_id"]).title or "")[:120])
-                      for i, x in enumerate(choices)]
+        choices = _pdf_choices(r.service, self.project["prefix"], r.scope)
         if not choices:
             return self.message("请先选择项目里的 PDF。")
         if not r.browse and not re.search("只给|仅给|其中的|只为|只做", self.question):
             selected = choices
         elif r.allow_cloud and r.model:
+            with Session(r.service.engine) as db:
+                labels = [dict(number=i+1, name=x["relative_path"].split("/")[-1],
+                               title=(db.get(ParsedView, x["view_id"]).title or "")[:120])
+                          for i, x in enumerate(choices)]
             start = monotonic()
             result, usage = r.model.invoke("project_select", {"question": self.question, "documents": labels}, guard=r.guard)
             r.observe("project_select", monotonic()-start, usage)
@@ -211,10 +274,4 @@ class ProjectTurn:
         else:
             return self.message("请明确勾选要生成笔记的 PDF。")
         r.guard()
-        with Session(r.service.engine) as db:
-            existing = set(db.scalars(select(Note.source_file_id).where(
-                Note.source_file_id.in_([x["file_id"] for x in selected]))))
-        offered = [x for x in selected if x["file_id"] not in existing]
-        return self.message(f"选中 {len(selected)} 份，跳过已有正式笔记的 {len(existing)} 份。"
-                            + ("请核对待生成的资料后提交。" if offered else "无需重复生成。"),
-                            batch_sources=offered)
+        return {"outcome": _batch_outcome(r.service, selected)}

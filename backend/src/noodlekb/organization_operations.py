@@ -16,6 +16,7 @@ from .models import ClientGrant, FileRevision, OrganizationOperation, ParsedView
 from .note_files import _DEVICE_NAMES, _windows_stream
 from .note_models import Note, NoteRevision
 from .notes import managed_note_inventory, require_unmanaged_note_path
+from .project_paths import require_move, source_parts
 from .service import INTERNAL_PARTS
 
 TARGET_FOLDERS = frozenset({"sources/courses", "sources/papers", "sources/books", "sources/projects"})
@@ -77,9 +78,15 @@ def _validate_names(from_path, to_path, requested_name=None):
         _unsafe()
 
 
+def _source_path(service, relative):
+    root, local = source_parts(service, relative)
+    return root / local
+
+
 def _directory(service, relative):
-    parent = service.knowledge_root
-    for part in ("", *Path(relative).parent.parts):
+    root, local = source_parts(service, relative)
+    parent = root
+    for part in ("", *local.parent.parts):
         parent /= part
         info = parent.lstat()
         attrs = getattr(info, "st_file_attributes", 0)
@@ -87,7 +94,7 @@ def _directory(service, relative):
                 or part and attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)):
             _unsafe()
     canonical = parent.resolve(strict=True)
-    if (not canonical.is_relative_to(service.knowledge_root) or canonical.is_relative_to(service.data_root)
+    if (not canonical.is_relative_to(root) or canonical.is_relative_to(service.data_root)
             or canonical.parts != parent.parts):
         _unsafe()
     return info
@@ -102,7 +109,8 @@ def _exists(path):
 def _category(service, relative, create, expected=None):
     """Bind an existing target or the direct parent of one planned child."""
     folder = Path(relative).parent
-    if (service.knowledge_root / folder).is_relative_to(service.data_root):
+    target = _source_path(service, folder)
+    if target.is_relative_to(service.data_root):
         _unsafe()
     try:
         actual = _directory(service, relative)
@@ -114,7 +122,7 @@ def _category(service, relative, create, expected=None):
     # In that case the plan still pins its parent. Check both for links.
     parent_bound = actual is None or (create and isinstance(expected, str) and expected.startswith("parent:"))
     bound = _directory(service, folder.as_posix()) if parent_bound else actual
-    if actual is None and _exists(service.knowledge_root / folder):
+    if actual is None and _exists(target):
         _occupied()
     if actual is not None and actual.st_dev != bound.st_dev:
         _fail("CROSS_VOLUME", "仅支持同一卷内的移动。")
@@ -159,6 +167,7 @@ def _pending(session, exclude=None):
 def _check(service, session, item, *, basic=False, operation_id=None, arrived=False):
     old, new = item["from_path"], item["to_path"]
     _validate_names(old, new, item.get("requested_name"))
+    require_move(service, old, new)
     file = session.get(SourceFile, item["file_id"])
     if (not file or not file.fs_identity or file.withdrawn_at or file.observation_error
             or file.relative_path != old or file.path_key != path_key(old)
@@ -182,8 +191,8 @@ def _check(service, session, item, *, basic=False, operation_id=None, arrived=Fa
     require_unmanaged_note_path(service, path_key(new), inventory=managed)
     if service._active_file(session, path_key(new)) is not None:
         _occupied()
-    source, target = service.knowledge_root / old, service.knowledge_root / new
     try:
+        source, target = _source_path(service, old), _source_path(service, new)
         src_dir = _directory(service, old)
         dst_dir, missing = _category(service, new, item.get("create_folder") is True, item.get("target_identity"))
         if src_dir.st_dev != dst_dir.st_dev:
@@ -234,6 +243,8 @@ def _impact(session, file_id, revision_id, view_id, client_id):
         client = session.get(ReadClient, client_id)
         if not client or not client.enabled:
             _fail("CLIENT_UNAVAILABLE", "共享对象不存在或已停用。")
+        from .access import _require_manual
+        _require_manual(client)
     grants = sorted(tuple(row) for row in session.execute(
         select(ClientGrant.client_id, ClientGrant.revision_id, ClientGrant.view_id, ReadClient.enabled)
         .join(ReadClient, ReadClient.client_id == ClientGrant.client_id).where(ClientGrant.file_id == file_id)))
@@ -298,11 +309,12 @@ def _verify_impact(service, session, item):
     from .organization_plan import current_rule_digest
     if actor_id := item.get("mcp_client"):
         # Every delegated write has an immutable, live, version-specific reader.
-        from .access import Actor, require_read
+        from .access import Actor, check_path, require_read
         client = session.get(ReadClient, actor_id)
         if (not client or not client.enabled or item.get("share_client_id") is not None
                 or client.revocation_version != item["revocation_version"]):
             _fail("PERMISSIONS_CHANGED", "客户端授权已变化，请重新预览。")
+        check_path(session, Actor(client_id=actor_id), item["to_path"])
         require_read(session, Actor(client_id=actor_id), item["file_id"], item["revision_id"], item["view_id"])
     if current_rule_digest(service) != item["rule_digest"]:
         _fail("RULE_CHANGED", "整理规则已变化，请重新预览。")
@@ -399,8 +411,8 @@ def _apply(service, operation_id, recovering):
         item = op.payload
         arrived = False
         try:
-            source = service.knowledge_root / item["from_path"]
-            target = service.knowledge_root / item["to_path"]
+            source = _source_path(service, item["from_path"])
+            target = _source_path(service, item["to_path"])
             create = item.get("create_folder") is True
             if recovering:
                 # Never infer success from the destination name alone.

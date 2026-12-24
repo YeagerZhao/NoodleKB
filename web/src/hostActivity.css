@@ -1,3 +1,5 @@
+.host-links { display:grid; grid-template-columns:1fr 1fr; gap:6px }
+.host-links button { padding-inline:4px }
 .host-dialog {
   color: var(--ink); width: min(42rem,94vw); max-height: min(52rem,90dvh);
   padding: 0; border: 1px solid var(--line); border-radius: var(--radius-pane);
@@ -5,7 +7,7 @@
 }
 .host-dialog[open] { display:flex; flex-direction:column }
 .host-dialog::backdrop { background:#172c4266 }
-.host-dialog > header,.host-dialog > footer { display:flex; align-items:center; gap:.6rem; padding:1rem 1.25rem }
+.host-dialog > header,.host-dialog > footer { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; padding:1rem 1.25rem }
 .host-dialog > header { border-bottom:1px solid var(--line) }
 .host-dialog > footer { border-top:1px solid var(--line); justify-content:space-between }
 .host-dialog h2 { font-size:1.1rem; margin:0 auto 0 0 }

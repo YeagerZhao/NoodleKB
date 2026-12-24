@@ -27,12 +27,8 @@ _PLAN_REF = re.compile(
 )
 
 
-class State(TypedDict, total=False):
-    observations: list
-    bound: bool
-    choices: int
-    last: dict
-    step: dict
+class RoutingState(TypedDict, total=False):
+    """Local/limited routing uses no model-loop action or observation list."""
     prepare_generation: bool
     request: RequestPlan
     plan: dict
@@ -86,7 +82,7 @@ def _source_paths(service, scope):
 
 
 class Runtime:
-    """Per-invocation resources stay outside model input and graph checkpoints."""
+    """Keep service objects and credentials outside graph state and model input."""
 
     def __init__(self, service, actor, store, handle, execution_id, scope, model, stage, guard, observe,
                  *, notes, edit_target, task, tools, followup, browse, preset, folder, following, allow_cloud,
@@ -101,6 +97,8 @@ class Runtime:
         self.organization = self.org_trace = None
         self.previous = None
         self.expected_plan = expected_plan
+        self.recovering = False
+        self.project_turn = None
         self.steps = 0
         self.decisions = []
         self.semantic = True
@@ -587,8 +585,13 @@ class Runtime:
 
     def invoke(self, question, *, prepare_generation=False):
         from langgraph.graph import END, START, StateGraph
+        from .workbench_agent_loop import ModelLoop, enabled
+        from .workbench_agent_execution import invoke_model
 
         self.original = question
+        if enabled(self.model, self.actor, self.allow_cloud):
+            return invoke_model(ModelLoop(self, question))
+
         tools = {"plan_organization": self.organize, "get_task_status": self.status,
                  "propose_note_edit": self.edit,
                  "find_items": lambda s: self.ask(s) if s["next_tool"] == "ask" else self.find_items(s),
@@ -629,18 +632,13 @@ class Runtime:
                 entry["seconds"] = round(monotonic() - start, 4)
                 decision.update(result=entry["result"], seconds=entry["seconds"])
 
-        from .workbench_agent_loop import ModelLoop, enabled
-        graph = StateGraph(State)
-        if enabled(self.model, self.actor, self.allow_cloud):
-            controller = ModelLoop(self, question)
-            graph.add_node("decide", controller.decide)
-            graph.add_node("run", controller.run)
-        else:
-            graph.add_node("decide", self.decide)
-            graph.add_node("run", run)
+        graph = StateGraph(RoutingState)
+        graph.add_node("decide", self.decide)
+        graph.add_node("run", run)
         graph.add_edge(START, "decide")
-        graph.add_conditional_edges("decide", lambda s: END if "outcome" in s else "run")
-        graph.add_edge("run", "decide")
-        return graph.compile().invoke({"question": question, "prepare_generation": prepare_generation,
-                                       "observations": []},
-                                      config={"recursion_limit": 2 * self.limit + 2})["outcome"]
+        for node, following in (("decide", "run"), ("run", "decide")):
+            graph.add_conditional_edges(node, lambda s, dest=following: END if "outcome" in s else dest)
+        return graph.compile().invoke(
+            {"question": question, "prepare_generation": prepare_generation},
+            config={"recursion_limit": 2 * self.limit + 2},
+        )["outcome"]

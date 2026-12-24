@@ -50,6 +50,8 @@ test('a missed search is distinct from a failed answer, and unfinished goals do 
   assert.match(traceEnding({termination:'no_progress',control:[{selected_by:'runtime',action:'retain'}]},'已回答'),/程序保留已有回答.*未获得新信息/)
   assert.match(traceEnding({termination:'budget_exhausted'},'已回答'),/预算/)
   assert.equal(traceEnding({termination:'clarification',control:[{selected_by:'model',action:'clarify'}]},'请明确资料'),'模型请求澄清')
+  assert.match(traceEnding({termination:'waiting',control:[{selected_by:'runtime',action:'resume'}]},'预览'),/程序从保存回执恢复/)
+  assert.match(traceEnding({termination:'waiting',control:[{selected_by:'runtime',action:'rebind_saved'}]},'预览'),/按已保存版本重新接续.*等待确认/)
   assert.equal(traceEnding({},'已回答'),'已回答')
 })
 

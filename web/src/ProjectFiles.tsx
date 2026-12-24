@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {api,type SourceFile} from './api'
 import {failureText, projectsApi,type Project,type ProjectRun,type Removed} from './projectService'
+import {folderPath,projectLocation} from './projectLocations'
 import {fileName,canOpen,isPdf} from './LibraryHome'
 import {Icon} from './ui'
 import {ProjectReport} from './ProjectRuns'
@@ -79,7 +80,7 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
       if(result.state!=='completed')throw new Error('操作状态待核对，请刷新清单。')
       setPending(undefined);setFile(undefined);setChecked(new Set())
       setRun(result.run)
-      setMessage(({import:'已导入',restore:'已恢复',remove:'已移出项目'})[action]+' '+result.path)
+      setMessage(({import:'已导入',restore:'已恢复',remove:'已移出项目'})[action]+' '+projectLocation(project,result.path))
       refreshList();refresh()
     })
   }
@@ -99,15 +100,15 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
     </div>
     {file && <section className="project-options">
       <strong>添加 {file.name}</strong>
-      <p>导入至 {project.prefix}，未占用的路径才会写入。</p>
+      <p>导入至 {folderPath(project.path||project.prefix,'待整理')}，未占用的路径才会写入。</p>
       {cloud&&<label><input type="checkbox" checked={useCloud} disabled={working} onChange={e=>{retry.current=undefined;setUseCloud(e.target.checked)}}/> 允许解析 PDF 并将标题和正文切片发给向量服务</label>}
       <div className="project-flex"><button disabled={!idle} onClick={()=>change('import')} className="primary">确认添加</button>
         <button disabled={working} onClick={()=>setFile(undefined)}>取消</button></div>
     </section>}
     {pending&&<section className="project-options">
-      <strong>移出 {pending.path}？</strong>
+      <strong>移出 {projectLocation(project,pending.path)}？</strong>
       <p>关联 {pending.notes} 篇笔记。移出后，原件及关联笔记不再出现在当前项目的检索和图谱中。可以恢复，历史版本保留。</p>
-      <div className="project-flex"><button disabled={!idle} onClick={()=>change('remove',pending,true)} className="primary">确认移出</button>
+      <div className="project-flex"><button disabled={!idle||!project.allow_moves} onClick={()=>change('remove',pending,true)} className="primary">确认移出</button>
         <button disabled={working} onClick={()=>setPending(undefined)}>取消</button></div>
     </section>}
     {working && <p role="status">正在处理，请不要重复提交。</p>}
@@ -128,17 +129,18 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
               else next.delete(row.file_id)
               setChecked(next)
             }}/>}
-          <button type="button" className="file-open" disabled={!readable||working} title={row.relative_path} onClick={()=>read(row)}>
+          <button type="button" className="file-open" disabled={!readable||working} title={projectLocation(project,row.relative_path)} onClick={()=>read(row)}>
             <Icon name="file"/><span>{fileName(path)}<small>{path.includes('/')?path.slice(0,path.lastIndexOf('/')):'项目根目录'}{!readable && ' · 待准备'}</small></span>
           </button>
-          <button className="quiet-button" disabled={!idle||!row.observed_revision_id||!!pending||!!file}
+          <button className="quiet-button" disabled={!idle||!project.allow_moves||!row.observed_revision_id||!!pending||!!file}
+            title={project.allow_moves?undefined:'请先在上方开启整理和移出权限'}
             onClick={()=>change('remove',{path:row.relative_path,file_id:row.file_id,revision_id:row.observed_revision_id!})}>移出</button>
         </li>
       })}
     </ul>
     {more && <button disabled={!idle} onClick={loadMore}>加载更多</button>}
     {removed.length>0&&<details><summary>已移出的资料（{removed.length}）</summary><ul className="project-files">
-      {removed.map(row=><li key={row.file_id}><span>{row.path}</span><button disabled={!idle||!!pending||!!file} onClick={()=>change('restore',row)}>恢复</button></li>)}
+      {removed.map(row=><li key={row.file_id}><span>{projectLocation(project,row.path)}</span><button disabled={!idle||!!pending||!!file} onClick={()=>change('restore',row)}>恢复</button></li>)}
     </ul></details>}
   </>
 }

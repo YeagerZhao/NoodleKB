@@ -3,7 +3,7 @@
 from fastapi.testclient import TestClient
 
 from test_hybrid_search import SyntheticEmbeddings
-from test_read_access import OWNER, app_for, create_client, grant, rpc
+from test_read_access import OWNER, app_for, create_client, create_mcp_client, grant, rpc
 from test_search_api import structured
 from noodlekb.source_refs import make_source_ref, parse_source_ref
 
@@ -29,8 +29,7 @@ def test_http_mcp_modes_and_fixed_reads_have_the_same_semantics(database, roots)
         provider = SyntheticEmbeddings(service)
         provider.install()
         document = service.sync_markdown("courses/guide.md")
-        reader = create_client(client, "hybrid-reader")
-        grant(client, "hybrid-reader", document)
+        reader = create_mcp_client(client, "hybrid-reader", [document])
         assert client.post("/v1/index", headers=OWNER, json={}).status_code == 200
         built = client.post("/v1/index/embeddings", headers=OWNER,
                             json={"prefix": "courses", "allow_cloud": True})

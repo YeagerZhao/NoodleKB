@@ -2,6 +2,7 @@ import {useEffect,useEffectEvent,useRef,useState} from 'react'
 import { Icon, Status } from './ui'
 import { ApiError } from './api'
 import {failureText, projectsApi, type Project, type ProjectRun} from './projectService'
+import {projectLocation} from './projectLocations'
 
 const states:Record<string,string>={running:'执行中',completed:'已结束',partial:'部分完成',interrupted:'已中断',failed:'失败'}
 const stages:Record<string,string>={queued:'排队',scan:'扫描目录',parse:'解析',organize:'整理',index:'建立索引',finished:'完成'}
@@ -70,13 +71,13 @@ export function ProjectReport({project,cloud,refresh,initial,compact=false}:{ini
       {run.withdrawn.map(row=><p key={row.file_id}>{row.relative_path}</p>)}</details>}
     {run.errors.map((err,i)=><p className="error" key={i}>{err.relative_path&&err.relative_path+' · '}{err.message || err.code}</p>)}
     {run.items.length>0 && <details open={compact?undefined:true}>
-      <summary>逐份查看 · {project.prefix}</summary>
+      <summary>逐份查看 · {project.name}</summary>
       <ul className="project-inventory">
         {run.items.map((item,i)=><li key={item.path+i}>
-          <div>{item.from_path && item.from_path!==item.path && <small>{item.from_path} → </small>}{item.path}</div>
+          <div>{item.from_path && item.from_path!==item.path && <small>{projectLocation(project,item.from_path)} → </small>}{projectLocation(project,item.path)}</div>
           {!preview && <small>{disposition[item.organization]||item.organization} · {item.parse==='parsed'?'已解析':'待解析'}
             {' · '}{item.indexed?'切片 '+item.chunks+'，向量 '+item.vectors:'待建本地索引'}</small>}
-          {item.suggestion&&<small>建议目录 · {item.suggestion}</small>}
+          {item.suggestion&&<small>建议目录 · {projectLocation(project,item.suggestion)}</small>}
           {item.reason&&<small>{item.reason}</small>}
           {(item.code||item.message) && <small className="project-warning"> {item.message||item.code}</small>}
         </li>)}
@@ -93,7 +94,9 @@ export function ProjectRuns({project,cloud,refresh}:Props) {
   const [history,setHistory]=useState<ProjectRun[]>()
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
-  const [organize,setOrganize]=useState(true)
+  const [organize,setOrganize]=useState(false)
+  const canOrganize=cloud&&!!project.allow_moves
+  useEffect(()=>{if(!canOrganize)setOrganize(false)},[canOrganize])
   const pending=useRef<Parameters<typeof projectsApi.prepare>[1] | undefined>(undefined)
   useEffect(()=>{
     const controller=new AbortController()
@@ -105,7 +108,7 @@ export function ProjectRuns({project,cloud,refresh}:Props) {
   async function submit(action:'preview'|'prepare'){
     if(busy)return
     setBusy(true);setError('')
-    pending.current??={request_id:crypto.randomUUID(),action,allow_cloud:action==='prepare'&&cloud,organize:action==='prepare'&&organize}
+    pending.current??={request_id:crypto.randomUUID(),action,allow_cloud:action==='prepare'&&cloud,organize:action==='prepare'&&canOrganize&&organize}
     try {
       const next=await projectsApi.prepare(project.id,pending.current)
       pending.current=undefined
@@ -119,8 +122,9 @@ export function ProjectRuns({project,cloud,refresh}:Props) {
   }
   return <>
     <section className="project-options">
-      <p>仅处理 <strong>{project.prefix}</strong>。盘点只列出资料，不上传或移动原件。</p>
-      <label><input type="checkbox" checked={organize} disabled={busy||!!pending.current} onChange={e=>setOrganize(e.target.checked)}/> 按内容分类，并将确认归属的原件移动到项目内</label>
+      <p>仅盘点会列出文件名，不上传或移动原件。</p>
+      <label><input type="checkbox" checked={canOrganize&&organize} disabled={!canOrganize||busy||!!pending.current} onChange={e=>setOrganize(e.target.checked)}/> 按内容分类，并将确认归属的原件移动到项目内</label>
+      {!project.allow_moves&&cloud&&<p>要按内容分类，请先在上方开启整理权限。</p>}
       <p>{cloud?'开始准备后，PDF 可发送给解析服务，正文切片与标题可用于向量化，分类时可发送必要摘录。':'当前仅限本地处理。PDF 解析与向量化需启用模型。'}</p>
       <div className="project-flex">
         {pending.current ? <button disabled={busy} onClick={()=>void submit(pending.current!.action==='preview'?'preview':'prepare')}>{busy?'正在提交…':'按原请求重试'}</button> : <>

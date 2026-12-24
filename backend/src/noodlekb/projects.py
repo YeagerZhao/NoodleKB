@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from .errors import KnowledgeError
 from .models import Base, SourceFile
-from .project_scope import create_project, get_project, list_projects, within
+from .project_scope import create_project, for_workbench, get_project, list_projects, set_moves, within
 from .workbench_session import require_model_permission
 
 
@@ -31,11 +31,24 @@ requests = Table("project_requests", Base.metadata,
 )
 
 
+class OpenFolder(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    directory: str = Field(min_length=1, max_length=4096)
+
+
 class NewProject(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     workspace: str = Field(min_length=1, max_length=80)
     name: str = Field(min_length=1, max_length=80)
     prefix: str | None = Field(default=None, max_length=4096)
+    mode: Literal["create", "bind"] | None = None
+    directory: str | None = Field(default=None, min_length=1, max_length=4096)
+    allow_moves: bool | None = None
+
+
+class MovePermission(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    allow_moves: bool
 
 
 class RunRequest(BaseModel):
@@ -163,6 +176,8 @@ def start_run(app, project_id, *, request_id, action="prepare", run_id=None, all
                 runs.c.project_id == project_id, runs.c.state == "running")).all()
             if any(_public(service, row)["state"] == "running" for row in existing):
                 raise KnowledgeError("PROJECT_BUSY", "当前项目已有任务，请先查看进度。", 409)
+            if action == "prepare" and organize and not project["allow_moves"]:
+                raise KnowledgeError("PROJECT_MOVES_DISABLED", "请先在项目中允许整理和移出原件，或取消按内容分类。", 403)
             report = dict(action=action, allow_cloud=allow_cloud, organize=organize, items=[], errors=[],
                           generation=runner.generation, stage="queued")
             if action == "resume":
@@ -172,6 +187,8 @@ def start_run(app, project_id, *, request_id, action="prepare", run_id=None, all
                     raise KnowledgeError("PROJECT_NOT_RESUMABLE", "只可继续未完成的项目准备。", 409)
                 if previous.report["action"] == "preview":
                     raise KnowledgeError("PROJECT_NOT_RESUMABLE", "盘点不会写入，请重新盘点或明确发起准备。", 409)
+                if previous.report.get("organize") and not project["allow_moves"]:
+                    raise KnowledgeError("PROJECT_MOVES_DISABLED", "原任务包含整理，继续前请重新允许移动。", 403)
                 report.update(previous.report, generation=runner.generation, errors=[], action="resume",
                               allow_cloud=allow_cloud, stage="queued")
                 report["summary"] = _summary(report)
@@ -203,11 +220,24 @@ def install_projects(app, require_owner):
 
     @router.get("")
     def listing():
-        return {"projects": list_projects(app.state.service)}
+        service = app.state.service
+        return {"projects": [for_workbench(service, p) for p in list_projects(service)],
+                "library_path": str(service.knowledge_root)}
+
+    @router.post("/pick-folder")
+    def choose_folder():
+        from .project_picker import pick_folder
+        return {"path": pick_folder()}
+
+    @router.put("/{project_id}/permissions")
+    def permissions(project_id: str, body: MovePermission):
+        service = app.state.service
+        return for_workbench(service, set_moves(service, project_id, body.allow_moves))
 
     @router.post("")
-    def create(body: NewProject):
-        return create_project(app.state.service, **body.model_dump())
+    def create(body: OpenFolder | NewProject):
+        service = app.state.service
+        return for_workbench(service, create_project(service, **body.model_dump()))
 
     @router.post("/{project_id}/runs", status_code=202)
     def submit(request: Request, project_id: str, body: RunRequest):

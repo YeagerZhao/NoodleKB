@@ -6,6 +6,7 @@ from .chunking import chunk_markdown
 from .errors import KnowledgeError
 from .indexing import SIMPLE_CONFIG, normalize_prefix, prefix_filter
 from .lexical import lexical_tokens, query_expression
+from .access import grant_conditions
 from .models import ClientGrant, FileRevision, ParsedView, ReadClient, SourceFile
 from .note_contracts import require_owner
 from .note_models import ACTIVE_OPERATION_STATES, Note, NoteOperation, NoteRevision, NoteSearchChunk
@@ -82,7 +83,7 @@ def find_notes(service, actor, query, *, prefix=None):
         conditions.append(prefix_filter(prefix))
     if not actor.is_owner:
         conditions.append(exists().where(
-            ReadClient.client_id == actor.client_id, ReadClient.enabled.is_(True),
+            ReadClient.client_id == actor.client_id, ReadClient.enabled.is_(True), *grant_conditions(actor),
             ClientGrant.client_id == ReadClient.client_id, ClientGrant.file_id == SourceFile.file_id,
             ClientGrant.revision_id == NoteRevision.source_revision_id,
             ClientGrant.view_id == NoteRevision.source_view_id,

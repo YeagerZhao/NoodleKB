@@ -28,14 +28,14 @@ PROMPT = (
     "read_note_section 带 headings 中明确且唯一的 section 行号；先读取目标节与证据，再 propose_note_edit，"
     "只修改核心结论时原有标签由系统保留，不要重复输出标签。原公式的 LaTeX 必须逐个原样保留。"
     "带 replacement（只含改后的段落正文，不含标题）和对应 evidence_ids。保留用户明确要求的公式和信息，"
-    "当 read_note_section 的 body 是数组时，replacement 必须是等长的字符串数组，按原顺序逐项改写正文。"
-    "每项都要保留关键条件和出处，标题由程序原样保留。"
+    "当 body 是数组时，replacement 也用数组，项数和顺序保持一致，正文长度按用户要求改写。"
+    "保留关键条件、已有出处。标题由程序保留，证据用 evidence_ids 关联，无需给每段加来源。"
     "evidence_ids 只选 1 到 6 条直接支持修改的证据，内部 ID 不写入正文。"
     "用户要求保留出处时，正文用证据的实际物理页码注明来源。"
     "区分表格、正文和冲突结论，不能编造引用。指代不明、证据不足或改动超出单节时，返回 clarify。"
     "动作必须使用完整英文名，页号和 section 用整数。已完成的工具不要重复调用。已有目标节和足够证据时直接提议修改。合法示例："
     '{"action":"read_source_page","page":12}、{"action":"search_sources","query":"检索词"}、'
-    '{"action":"read_note_section","section":3}、{"action":"clarify"}。提交形式为 '
+    '{"action":"read_note_section","section":3}、{"action":"clarify"}。单块字符串正文提交形式为 '
     '{"action":"propose_note_edit","replacement":"新的正文","evidence_ids":["从观察结果取到的实际ID"]}。'
 )
 MAX_TOOLS = 4
@@ -135,13 +135,24 @@ def replacement_text(value, separator, *, keep_math_from=None, question=""):
     return value.replace("\n", separator)
 
 
+def _sentence_target(question):
+    count = re.search(r"(?:压缩|改写|精简|缩短|改|写)(?:成|为)([一二两三四五六七八九十]|\d{1,2})句话(?!以内|左右|以上|以下)",
+                      "".join(question.split()))
+    return _number(count[1]) if count else None
+
+
 def _check_sentences(value, question):
-    count = re.search(r"(?:压缩|改写|精简|缩短|改|写)(?:成|为)([一二两三四五六七八九十]|\d{1,2})句话(?!以内|左右|以上|以下)", question)
-    if count:
-        plain = _MATH.sub("公式", value)
-        sentences = [s for s in re.split(r"[。！？!?]+|(?<!\d)\.(?=\s|$)", plain) if s.strip(" \n\t*”’\"")]
-        if len(sentences) != _number(count[1]):
-            raise _fail("CHAT_EDIT_LENGTH", "改写未满足指定句数，原稿未改动。")
+    target = _sentence_target(question)
+    if target is None:
+        return
+    blocks = [value] if isinstance(value, str) else value
+    counts = []
+    for block in blocks:
+        plain = _MATH.sub("公式", block)
+        parts = re.split(r"[。！？!?]+|(?<!\d)\.(?=\s|$)", plain)
+        counts.append(sum(bool(s.strip(" \n\t*”’\"")) for s in parts))
+    if sum(counts) != target:
+        raise _fail("CHAT_EDIT_LENGTH", f"要求合计 {target} 句，上次各块句数为 {counts}，合计 {sum(counts)} 句。原稿未改动。")
 
 
 def _protected_prose(body):
@@ -194,7 +205,7 @@ def _rewrite(body, replacement, separator, question, preserve):
         raise _fail("CHAT_EDIT_PATCH", "改写未与原小节逐项对应，原稿未改动。")
     # Check sentence counts across the whole request, but validate each block
     # independently so that a formula cannot jump to a different subsection.
-    _check_sentences("\n\n".join(replacement), question)
+    _check_sentences(replacement, question)
     result = body
     for (start, end, _), value in reversed(list(zip(slots, replacement))):
         patch = replacement_text(value, separator, keep_math_from=body[start:end])
@@ -256,6 +267,8 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
     if note["revision_id"] != target.revision_id:
         raise _fail("NOTE_VERSION_CONFLICT", "笔记已更新，请重新打开。", 409)
     check_source(note, scope)
+    shorten = bool(re.search(r"改短|缩短|精简|压缩(?:到|至|成|为)", question)
+                   and not re.search(r"(?:不要|不用|无需|别|禁止).{0,4}(?:改短|缩短|精简|压缩)", question))
     conclusion = "核心结论" in question and bool(re.search(r"(只改|仅改|改写|修改|改成|改为|精简|缩短|压缩)", question))
     heads = _headings(note["markdown"])
     initial_steps = []
@@ -304,6 +317,8 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
                 available.remove("read_note_section")
             if not (state.get("section") and state["evidence"]):
                 available.remove("propose_note_edit")
+            if "repair" in state["admitted"]:
+                available = ["propose_note_edit", "clarify"]
             data, usage = model.invoke("edit_step", {"question": question, "headings": headings,
                 "available_actions": available, "read_section": state.get("section"),
                 "observations": state["observations"], "remaining_tools": MAX_TOOLS - len(state["admitted"])}, guard=guard)
@@ -317,6 +332,8 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
         guard()
         cmd = state["step"]
         given = {k for k, v in cmd.model_dump().items() if k != "action" and v is not None}
+        if "repair" in state["admitted"] and cmd.action not in {"propose_note_edit", "clarify"}:
+            return {"outcome": {"status": "failed", "reason": "CHAT_MODEL_CONTRACT"}}
         if FIELDS.get(cmd.action) != given:
             return {"outcome": {"status": "failed", "reason": "CHAT_MODEL_CONTRACT"}}
         if cmd.action == "clarify":
@@ -348,11 +365,26 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
             slots = _prose_slots(body)
             observation = {"tool": "read_note_section", "section": cmd.section, "title": head["title"]}
             if slots:
+                observation["replacement_format"] = (
+                    f"replacement 必须是恰好 {len(slots)} 项的字符串数组，每项对应一块正文。"
+                    "总句数按所有项合计。按每块建议句数分配，逐句用句号结束。"
+                )
                 observation["body"] = [{"title": title, "text": body[a:b]} for a, b, title in slots]
                 if _TABLE.search(body) or "$$" in body or r"\[" in body:
                     observation["preserved"] = "原有公式、对应算例和表格由程序原样保留。只改写 body 中的正文，不重复输出公式、表格、标题或列表符。"
             else:
                 observation["body"] = body
+            if shorten:
+                observation["edit_goal"] = "删掉重复、铺垫和回述，直接陈述有据的要点。可编辑正文合计必须比原文短。"
+            total = _sentence_target(question)
+            if total is not None:
+                observation["total_sentences"] = total
+                if slots and total >= len(slots):
+                    # The number of blocks is fixed. Only the total sentence
+                    # count is binding, so the model can redistribute by topic.
+                    each, extra = divmod(total, len(slots))
+                    for i, block in enumerate(observation["body"]):
+                        block["suggested_sentences"] = each + int(i < extra)
             return {"section": cmd.section, "admitted": [*state["admitted"], key],
                     "observations": [*state["observations"], observation]}
         else:
@@ -362,8 +394,12 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
             _, before, _, head = section_parts(note["markdown"], state["section"], conclusion=conclusion)
             preserve = re.search(r"(?:保留|不改|不要改|别动|不动).{0,8}公式|公式.{0,6}(?:不变|保持|保留|别|不|照旧)", question)
             after = _rewrite(before, cmd.replacement, "\r\n" if "\r\n" in note["markdown"] else "\n", question, preserve)
-            if before == after:
-                return {"outcome": {"status": "needs_clarification", "reason": "CHAT_EDIT_NO_CHANGE"}}
+            if before.split() == after.split():
+                raise _fail("CHAT_EDIT_NO_CHANGE", "返回的正文与原文相同。请按用户要求实际改写，要求改短时删去冗余，保留关键事实和原有结构。")
+            if shorten:
+                old, new = (len("".join(text.split())) for text in (before, after))
+                if new >= old:
+                    raise _fail("CHAT_EDIT_LENGTH", f"用户明确要求改短。原文 {old} 字，本次 {new} 字，请精简正文并保留核心事实。")
             evidence = [state["evidence"][k] for k in dict.fromkeys(cmd.evidence_ids)]
             payload = dict(turn_id=turn_id, note_id=target.note_id, base_revision=target.revision_id,
                            source_sha=note["content_sha256"], section=state["section"], title=note["title"],
@@ -398,6 +434,17 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
             result = perform(state)
         except KnowledgeError as error:
             entry["result"] = error.code
+            # Reuse the same verified section and evidence. Only a rejected
+            # draft can be reformatted, at most once within the tool budget.
+            if (action == "propose_note_edit" and state.get("section") and state["evidence"]
+                    and set(state["step"].evidence_ids) <= state["evidence"].keys()
+                    and error.code in {"CHAT_EDIT_PATCH", "CHAT_EDIT_LENGTH", "CHAT_EDIT_FORMULA", "CHAT_EDIT_NO_CHANGE"}
+                    and "repair" not in state["admitted"] and len(state["admitted"]) + 1 < MAX_TOOLS):
+                feedback = {"tool": action, "rejected": error.message, "retry": "按原正文结构重新提交一次。"}
+                return {"admitted": [*state["admitted"], "repair"],
+                        "observations": [*state["observations"], feedback]}
+            if error.code == "CHAT_EDIT_NO_CHANGE":
+                return {"outcome": {"status": "needs_clarification", "reason": error.code}}
             raise
         finally:
             entry["seconds"] = round(monotonic() - started, 4)
@@ -414,7 +461,7 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
     graph.add_edge(START, "decide")
     graph.add_conditional_edges("decide", lambda s: "done" if "outcome" in s else "run", {"done": END, "run": "run"})
     graph.add_conditional_edges("run", lambda s: "done" if "outcome" in s else "decide", {"done": END, "decide": "decide"})
-    return graph.compile().invoke({"observations": [], "admitted": [], "evidence": {}},
+    return graph.compile(checkpointer=False).invoke({"observations": [], "admitted": [], "evidence": {}},
                                   config={"recursion_limit": 15})["outcome"]
 
 

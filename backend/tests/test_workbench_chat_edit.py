@@ -131,6 +131,71 @@ def test_edit_keeps_citations_from_distinct_searches(database, roots):
             assert turn["result"]["proposal"]["evidence_ids"] == [e["evidence_id"] for e in evidence]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
+@pytest.mark.parametrize("first", [["First.", "Second.", "Third."], ["First. Second.", "Third. Fourth."]])
+def test_rejected_slot_shape_uses_same_evidence_and_only_one_more_attempt(database, roots, first):
+    class Reshape(Model):
+        def invoke(self, task, data, *, guard):
+            cmd, usage = super().invoke(task, data, guard=guard)
+            obs = data["observations"]
+            if len(obs) == 2:
+                assert "2 项" in obs[1]["replacement_format"]
+                assert obs[1]["total_sentences"] == 3
+                assert [b["suggested_sentences"] for b in obs[1]["body"]] == [2, 1]
+                cmd["replacement"] = first
+            if len(obs) == 3:
+                assert "rejected" in obs[-1]
+                if len(first) == 2:
+                    assert "合计 4 句" in obs[-1]["rejected"] and "合计 3 句" in obs[-1]["rejected"]
+                assert set(data["available_actions"]) == {"propose_note_edit", "clarify"}
+                cmd["replacement"] = ["First. Second.", "Third."]
+            return cmd, usage
+
+    model = Reshape()
+    with client_for(database, roots, model) as client:
+        a, _ = library(client, roots)
+        markdown = "# Orchid\r\n\r\n## Result\r\n\r\nOld.\r\n\r\n$$x=1$$\r\n\r\nOther.\r\n"
+        original = note_body(a) | {"markdown": markdown}
+        saved = create_note(client, original)
+        target = {k: saved[k] for k in ("note_id", "revision_id")}
+        request = body("reshape", [a], "把 Result 改为三句话") | {"edit_target": target}
+        turn = public(client, client.post(BASE + "/turns", json=request, headers=OWNER).json())
+        assert turn["status"] == "edit_preview" and len(model.calls) == 4
+        after = turn["result"]["proposal"]["after"]
+        assert after.index("Second.") < after.index("$$x=1$$") < after.index("Third.")
+        assert (roots[0] / original["relative_path"]).read_bytes() == markdown.encode()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
+@pytest.mark.parametrize("first,second", [("Old result.", "Result."), ("Old result. (Source)", "Result."),
+                                           ("Old result.", "Old result.")])
+def test_shorter_edit_gets_one_correction_and_never_saves_a_noop(database, roots, first, second):
+    class Shorten(Model):
+        def invoke(self, task, data, *, guard):
+            cmd, usage = super().invoke(task, data, guard=guard)
+            obs = data["observations"]
+            if len(obs) == 2:
+                assert "edit_goal" in obs[1]
+                cmd["replacement"] = first
+            elif len(obs) == 3:
+                assert "rejected" in obs[-1]
+                cmd["replacement"] = second
+            return cmd, usage
+
+    model = Shorten()
+    with client_for(database, roots, model) as client:
+        source, _, saved, original = fixture(client, roots)
+        target = {k: saved[k] for k in ("note_id", "revision_id")}
+        request = body("shorten", [source], "把 Result 改短") | {"edit_target": target}
+        turn = public(client, client.post(BASE + "/turns", json=request, headers=OWNER).json())
+        assert len(model.calls) == 4
+        if first == second:
+            assert turn["result"]["reason"] == "CHAT_EDIT_NO_CHANGE"
+        else:
+            assert turn["result"]["proposal"]["after"] == second
+        assert (roots[0] / original["relative_path"]).read_bytes() == NOTE.encode()
+
+
 def test_prose_does_not_create_a_new_section():
     left, body_text, right, _ = section_parts(NOTE, 3)
     assert left + body_text + right == NOTE

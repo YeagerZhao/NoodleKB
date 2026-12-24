@@ -2,6 +2,8 @@
 
 import base64
 import json
+import logging
+from time import perf_counter
 from typing import Literal
 
 from fastapi import FastAPI
@@ -19,17 +21,83 @@ from .errors import KnowledgeError
 from .generation_vision_material import VisualPage
 
 
+def _allowed(name, caps):
+    if name == "NoodleKB_Search":
+        return bool({"sources", "notes"} & caps)
+    if name in {"NoodleKB_HostCandidatePrepare", "NoodleKB_HostCandidatePublish"}:
+        return "publish" in caps
+    if name.startswith("NoodleKB_HostVision"):
+        return "generate" in caps or "vision" in caps
+    if name.startswith("NoodleKB_HostCandidate"):
+        return "generate" in caps
+    return {"NoodleKB_ManageFiles": "files", "NoodleKB_EditNote": "edit",
+            "NoodleKB_RequestAccess": "request"}.get(name) in caps
+
+
+class ScopedMCP(FastMCP):
+    """Discovery is per request. Never mutate the SDK's shared tool registry."""
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        caps = self.get_context().request_context.request.state.mcp_caps
+        return [tool for tool in tools if _allowed(tool.name, caps)]
+
+    async def call_tool(self, name, arguments):
+        from .mcp_control import record_call
+        state = self.get_context().request_context.request.state
+        started = perf_counter()
+        arguments = arguments or {}
+        action = arguments.get("action", arguments.get("target", "sources" if name == "NoodleKB_Search" else ""))
+        if action not in ("read", "propose", "status", "inspect", "plan", "apply", "sources", "notes"):
+            action = ""
+        outcome = "invalid"
+        try:
+            if not _allowed(name, state.mcp_caps):
+                outcome = "denied"
+                code = "FILE_MANAGEMENT_NOT_ALLOWED" if name == "NoodleKB_ManageFiles" else "MCP_TOOL_NOT_ALLOWED"
+                raise ToolError(f"{code}: 客户端未获此工具授权。")
+            if name == "NoodleKB_Search" and arguments.get("target", "sources") not in ("sources", "notes"):
+                raise ToolError("INVALID_FILTER: 检索对象无效。")
+            if name == "NoodleKB_Search" and arguments.get("target", "sources") not in state.mcp_caps:
+                outcome = "denied"
+                raise ToolError("MCP_TARGET_NOT_ALLOWED: 客户端未获此类检索授权。")
+            value = await super().call_tool(name, arguments)
+            outcome = "ok"
+            return value
+        finally:
+            try:
+                await run_in_threadpool(record_call, self.library, state.noodle_actor.client_id,
+                    name if name in self.known_tools else "unknown", action, getattr(state, "mcp_result", outcome),
+                    round((perf_counter() - started) * 1000))
+            except Exception:
+                logging.getLogger(__name__).error("MCP audit storage unavailable")
+
+
 def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candidate=False,
-                   enable_host_publish=False, enable_manage_files=False) -> tuple[FastMCP, ASGIApp]:
+                   enable_host_publish=False, enable_manage_files=False, managed=False) -> tuple[FastMCP, ASGIApp]:
 
     async def call_service(ctx: Context, method, **kwargs):
         request = ctx.request_context.request
         actor = getattr(request.state, "noodle_actor", None) if request is not None else None
         if actor is None:
             raise ToolError("AUTH_REQUIRED: 需要有效的客户端凭证。")
+        def execute():
+            if request.state.mcp_read:
+                return method(actor=actor, **kwargs)
+            from .mcp_control import verify_version
+            with app.state.mcp_control_lock:
+                verify_version(app, actor, request.state.mcp_version)
+                return method(actor=actor, **kwargs)
         try:
-            return await run_in_threadpool(method, actor=actor, **kwargs)
+            reply = await run_in_threadpool(execute)
+            if isinstance(reply, dict):
+                for key in ("save_state", "state", "status"):
+                    if key in reply and isinstance(reply[key], str):
+                        request.state.mcp_result = reply[key][:64]
+                        break
+            return reply
         except KnowledgeError as error:
+            request.state.mcp_result = error.code[:64]
             raise ToolError(f"{error.code}: {error.message}") from None
         except Exception:
             # FastMCP includes the exception text in its tool response.
@@ -62,6 +130,7 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         requires planning, rerank and evidence-body permission. Cloud permissions
         and score thresholds are trusted configuration, never tool arguments.
         """
+        ctx.request_context.request.state.mcp_read = True
         if target == "notes":
             if preset is not None:
                 raise ToolError("INVALID_FILTER: 笔记检索是本地模式，不使用 preset。")
@@ -72,7 +141,8 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
                      for row in rows]
             return {"target": "notes", "status": "matched" if notes else "no_results", "results": notes}
         from .mcp_knowledge import search_evidence
-        return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset))
+        policy = ctx.request_context.request.state.mcp_policy
+        return await call_service(ctx, lambda *, actor: search_evidence(app, actor, query, prefix, preset, policy=policy))
 
     async def host_start(ctx: Context, source_ref: str, request_key: str,
                          pages: list[int] | None = None) -> dict:
@@ -130,6 +200,9 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         Protocol v2 is the default and only supported candidate protocol. Pass
         document_kind='lecture' or 'paper'. Then loop NoodleKB_HostCandidateClaim
         and NoodleKB_HostCandidateSubmit until Claim returns state='candidate_ready'.
+        In the plan, assign every unit_id exactly once to a task's primary_unit_ids.
+        Use omissions={} unless eligibility for omission is explicitly established.
+        Reuse the current lease to correct a rejected submission.
         Stop at candidate_ready when publish tools are not enabled; do not claim to have published.
         """
         from . import generation_host_candidate_ledger as host
@@ -191,13 +264,22 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
         stateful = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
         descriptions.extend([("NoodleKB_HostCandidatePrepare",candidate_prepare,stateful),
                              ("NoodleKB_HostCandidatePublish",candidate_publish,stateful)])
+    if managed:
+        from .mcp_control import access_tool
+        from .mcp_edit import edit_tool
+        proposal = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+        descriptions.extend([("NoodleKB_EditNote", edit_tool(app, call_service), proposal),
+                             ("NoodleKB_RequestAccess", access_tool(app, call_service), proposal)])
     for name, fn, annotation in descriptions:
         tool = Tool.from_function(fn, name=name, annotations=annotation)
         tool.fn_metadata.arg_model.model_config = tool.fn_metadata.arg_model.model_config | {"extra": "forbid"}
         tool.fn_metadata.arg_model.model_rebuild(force=True)
         tool.parameters = tool.fn_metadata.arg_model.model_json_schema(by_alias=True)
         tools.append(tool)
-    mcp = FastMCP("NoodleKB", tools=tools, stateless_http=True, json_response=True, streamable_http_path="/")
+    mcp = (ScopedMCP if managed else FastMCP)("NoodleKB", tools=tools, stateless_http=True, json_response=True, streamable_http_path="/")
+    if managed:
+        mcp.library = app
+        mcp.known_tools = {tool.name for tool in tools}
     streamable_app = mcp.streamable_http_app()
 
     async def authenticated_app(scope: Scope, receive: Receive, send: Send) -> None:
@@ -210,7 +292,7 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
             scheme, token = get_authorization_scheme_param(values[0] if len(values) == 1 else None)
             actor = None
             if scheme.lower() == "bearer" and token:
-                actor = await run_in_threadpool(app.state.access.authenticate, token)
+                actor, version, policy = await run_in_threadpool(app.state.access.authenticate_mcp, token)
             if actor is None:
                 raise KnowledgeError("AUTH_REQUIRED", "需要有效的客户端凭证。", 401)
         except KnowledgeError as error:
@@ -222,7 +304,9 @@ def create_mcp_app(app: FastAPI, *, enable_host_vision=False, enable_host_candid
             await response(scope, receive, send)
             return
 
-        scope.setdefault("state", {})["noodle_actor"] = actor
+        from .mcp_control import capabilities
+        scope.setdefault("state", {}).update(noodle_actor=actor, mcp_version=version,
+            mcp_caps=capabilities(app, actor, policy), mcp_policy=policy, mcp_read=False)
         await streamable_app(scope, receive, send)
 
     return mcp, authenticated_app

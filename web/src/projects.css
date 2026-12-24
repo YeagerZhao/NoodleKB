@@ -29,8 +29,10 @@
   color:var(--quiet); font-size:12px; font-weight:600
 }
 .space-rail .quiet-button { padding:4px; min-height:28px }
-.space-rail select { flex:none; width:100%; margin-bottom:4px; background:transparent; font-size:14px }
-.workspace-projects { max-height:26dvh; overflow:auto; flex:none }
+.rail-projects { max-height:32dvh; overflow:auto; flex:none }
+.rail-projects .rail-shortcut small {
+  display:block; font-size:12px; font-weight:400; white-space:normal; overflow-wrap:anywhere; padding:0; margin-top:2px
+}
 .space-rail .rail-shortcut,.project-threads button {
   justify-content:flex-start; width:100%; padding:8px; gap:9px; color:var(--ink); text-align:left;
   background:none; border-color:transparent; font-size:14px; min-height:37px
@@ -96,9 +98,20 @@
   min-width:0; padding:8px 10px; border:1px solid var(--line); border-radius:var(--radius-control); font:inherit; color:inherit
 }
 .project-body input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); vertical-align:middle; flex:none }
-.project-create { display:grid; gap:13px }
-.project-create input:not([type=checkbox]) { display:block; width:100%; margin-top:4px }
-.project-create p { margin:0; color:var(--quiet) }
+.project-dialog:has(.project-create) { width:min(580px,96vw) }
+.project-create { display:grid; gap:20px; grid-template-columns:minmax(0,1fr) }
+.project-picker { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin-top:6px }
+.project-picker button { color:var(--accent-strong); font-weight:600 }
+.project-create p { margin:0 }
+.project-create .project-hint { color:var(--quiet); font-size:13px; margin-top:7px }
+.project-location label { display:flex; align-items:center; gap:8px; cursor:pointer; min-height:27px; color:var(--quiet) }
+.project-location input { margin:0 }
+.project-create-actions { justify-content:flex-end }
+.project-create-actions button { min-height:36px; padding-inline:20px }
+.project-location { margin-bottom:14px; display:flex; align-items:center; flex-wrap:wrap; gap:8px 18px }
+.project-body .project-path { display:flex; align-items:baseline; gap:8px; margin:0; flex:1 1 260px; min-width:0 }
+.project-path svg { flex:none; align-self:flex-start; margin-top:2px; color:var(--accent) }
+.project-path strong { user-select:all; font-weight:600; color:var(--ink); min-width:0 }
 .project-options { background:var(--surface); padding:12px 14px; border-radius:8px; margin-bottom:10px }
 .project-options label { display:block; margin:10px 0 }
 .project-options p { color:var(--quiet) }
@@ -230,6 +243,8 @@
   .graph-group { padding-block:16px }
 }
 @media(max-width:540px) {
+  .project-create { gap:12px }
+  .project-create-actions button { flex:1 }
   .project-toolbar { padding:5px; gap:0 }
   .project-toolbar button { padding:6px; font-size:13px }
   .project-toolbar h2 { font-size:14px }

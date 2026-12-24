@@ -3,8 +3,9 @@ import {createPortal} from 'react-dom'
 import {request} from './api'
 import type {Evidence} from './discoveryTransport'
 import './hostActivity.css'
+import {McpAccess} from './McpAccess'
 
-type Props = {projectId?:string;open?:(source:Evidence)=>void}
+type Props = {projectId?:string;open?:(source:Evidence)=>void;refreshFiles:()=>void}
 type HostTask = {
   id:string; client_id:string; kind:'files'|'vision'|'note'; state:string; updated_at:string
   path?:string; target?:string; error_code?:string; source?:Evidence
@@ -80,7 +81,7 @@ function Review({task,back}:{task:HostTask;back:(note?:string)=>void}){
   </>
 }
 
-function HostDialog({projectId,open,close}:Props&{close:()=>void}){
+function HostDialog({projectId,open,close,access}:Props&{close:()=>void;access:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
   const [page,setPage]=useState<Page>()
   const [offset,setOffset]=useState(0)
@@ -109,6 +110,7 @@ function HostDialog({projectId,open,close}:Props&{close:()=>void}){
     {review?<Review task={review} back={msg=>{setReport(msg||'');setReview(undefined);setRefresh(v=>v+1)}}/>:<>
       <header>
         <h2>外部任务</h2>
+        <button onClick={access}>外部授权</button>
         <button onClick={()=>{setRefresh(v=>v+1);setReport('')}}>刷新</button>
         <button onClick={close}>关闭</button>
       </header>
@@ -140,9 +142,15 @@ function HostDialog({projectId,open,close}:Props&{close:()=>void}){
 }
 
 export function HostActivity(props:Props){
-  const [visible,setVisible]=useState(false)
+  const [visible,setVisible]=useState<'tasks'|'access'>()
   return <>
-    <button onClick={()=>setVisible(true)}>外部任务</button>
-    {visible&&createPortal(<HostDialog key={props.projectId} {...props} close={()=>setVisible(false)}/>,document.body)}
+    <div className="host-links">
+      <button onClick={()=>setVisible('tasks')}>外部任务</button>
+      <button onClick={()=>setVisible('access')}>外部授权</button>
+    </div>
+    {visible==='tasks'&&createPortal(<HostDialog key={props.projectId} {...props}
+      access={()=>setVisible('access')} close={()=>setVisible(undefined)}/>,document.body)}
+    {visible==='access'&&createPortal(<McpAccess tasks={()=>setVisible('tasks')} close={()=>setVisible(undefined)}
+      refreshFiles={props.refreshFiles}/>,document.body)}
   </>
 }

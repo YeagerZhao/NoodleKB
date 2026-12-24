@@ -59,6 +59,8 @@ class Model:
         if self.mode == "repeat" or len(obs) == 1:
             return {"action": "read_source_page", "page": 2}, {}
         replacement = "一句。二句。三句。" if "三句话" in data["question"] else f"Short {len(self.calls)}."
+        if any(block.get("body") == "Short 2." for block in obs):
+            replacement = f"S{len(self.calls)}."
         return {"action": "propose_note_edit", "replacement": replacement,
                 "evidence_ids": [obs[-1]["evidence"][0]["id"]]}, {}
 

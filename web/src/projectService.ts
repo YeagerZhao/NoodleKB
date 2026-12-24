@@ -1,6 +1,6 @@
 import { request } from './api'
 
-export type Project = {id:string;workspace:string;name:string;prefix:string}
+export type Project = {id:string;workspace:string;name:string;prefix:string;path?:string;allow_moves?:boolean}
 export type Thread = {thread_id:string;title:string;updated_at:string}
 export type RunItem = {
   path:string;file_id?:string;revision_id?:string;view_id?:string;from_path?:string
@@ -26,9 +26,13 @@ export const projectPath=(id:string)=>base+'/'+encodeURIComponent(id)
 const post=(body:unknown)=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 export const projectsApi={
   list:(signal:AbortSignal)=>request<{projects:Project[]}>(base,{signal}),
-  create:(spec:Omit<Project,'id'|'prefix'>&{prefix?:string})=>request<Project>(base,post(spec)),
-  threads:(id:string,signal:AbortSignal)=>request<{threads:Thread[]}>(
-    '/v1/workbench/chat/threads?'+new URLSearchParams({project_id:id}),{signal}),
+  open:(directory:string)=>request<Project>(base,post({directory})),
+  pickFolder:()=>request<{path:string|null}>(base+'/pick-folder',{method:'POST'}),
+  permissions:(id:string,allow_moves:boolean)=>request<Project>(projectPath(id)+'/permissions',{
+    ...post({allow_moves}),method:'PUT'
+  }),
+  threads:(id:string|undefined,signal:AbortSignal)=>request<{threads:Thread[]}>(
+    '/v1/workbench/chat/threads'+(id?'?'+new URLSearchParams({project_id:id}):''),{signal}),
   runs:(id:string,signal:AbortSignal)=>request<{runs:ProjectRun[]}>(projectPath(id)+'/runs',{signal}),
   report:(id:string,run:string,signal:AbortSignal)=>request<ProjectRun>(
     projectPath(id)+'/runs/'+encodeURIComponent(run), {signal:AbortSignal.any([signal,AbortSignal.timeout(12000)])}),

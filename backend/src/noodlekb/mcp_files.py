@@ -50,13 +50,29 @@ def file_tool(app, call_service):
         Decide categories yourself. plan takes project_id, a unique request_key and 1-20 moves
         using exact inspected IDs and a single category name. No files move during planning.
         For explicit execution only, apply with project_id, plan_id and digest from the preview.
-        It moves the entire preview, without renaming, overwriting or sharing. For a subset make
+        A pending response means wait for owner approval in Web. Only completed confirms the move.\n        The entire preview moves without renaming, overwriting or sharing. For a subset make
         a new plan. status with project_id and plan_id returns actual per-file receipts.
         """
+        if action == "apply" and "files_auto" not in ctx.request_context.request.state.mcp_caps:
+            return await call_service(ctx, lambda *, actor: request_move(
+                app, actor, project_id, offset, moves, request_key, plan_id, digest))
         return await call_service(ctx, lambda *, actor: manage_files(
             app, actor, action, project_id, offset, moves, request_key, plan_id, digest))
 
     return manage
+
+
+def request_move(app, actor, project_id, offset, moves, request_key, plan_id, digest):
+    from .mcp_control import request_approval
+    plan = manage_files(app, actor, "status", project_id, offset, moves, request_key, plan_id)
+    if digest != plan["digest"]:
+        raise KnowledgeError("FILE_PLAN_CHANGED", "文件计划摘要不符。", 409)
+    if plan["state"] == "completed":
+        return plan
+    details = "\n".join(i["from_path"] + " → " + i["to_path"] for i in plan["items"])
+    approval = request_approval(app, actor, "files", plan_id, f"移动 {len(plan['items'])} 份资料",
+                                details, dict(project_id=project_id, plan_id=plan_id, digest=digest))
+    return approval | {"plan_id": plan_id, "project_id": project_id}
 
 
 def _deny():
@@ -122,6 +138,8 @@ def _build(session, service, actor, project, moves):
             _invalid()
         folder = prefix + "/" + category
         destination = folder + "/" + PurePosixPath(file.relative_path).name
+        from .access import check_path
+        check_path(session, actor, destination)
         if path_key(destination) in used:
             _invalid()
         used.add(path_key(destination))
@@ -197,7 +215,9 @@ def manage_files(app, actor, action, project_id=None, offset=None, moves=None, r
             _invalid()
         with Session(service.engine) as session:
             _client(session, actor)
-        return {"projects": [get_project(service, key) for key in sorted(grants)]}
+        fields = ("id", "workspace", "name", "prefix", "allow_moves")
+        return {"projects": [{k: project[k] for k in fields if k in project}
+                             for project in (get_project(service, key) for key in sorted(grants))]}
     if project_id not in grants:
         _deny()
     project = get_project(service, project_id)

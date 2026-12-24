@@ -15,7 +15,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
-from .access import OWNER, readable_view, require_read
+from .access import grant_conditions, OWNER, readable_view, require_read
 from .file_lifecycle import file_identity, path_key, require_same_identity
 from .library_binding import bind_library
 from .markdown import markdown_lines, parse_markdown
@@ -77,6 +77,7 @@ class FileService:
         # A discovery snapshot must not race a managed rename. Always take
         # this before _write_lock and never reacquire it from single-file sync.
         self._inventory_lock = threading.Lock()
+        self._project_roots = {}
         self._organization_decisions = threading.Lock()
         self._organization_continuing = set()
         self.warmup_timing = {}
@@ -88,6 +89,8 @@ class FileService:
         connection = self.engine.connect()
         try:
             self._lock_key = bind_library(connection, self.knowledge_root, self.data_root)
+            from .project_scope import load_roots
+            load_roots(self, connection)
             self.data_root.mkdir(parents=True, exist_ok=True)
             (self.data_root / "snapshots").mkdir(exist_ok=True)
             connection.commit()
@@ -153,24 +156,30 @@ class FileService:
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "只允许资料目录内的相对路径。", 403)
         if any(part.casefold() in INTERNAL_PARTS for part in windows_path.parts):
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部文件不能作为资料接入。", 403)
+        from .project_paths import source_parts
+        root, local = source_parts(self, requested)
         try:
-            if folder_scan:
+            if folder_scan or root != self.knowledge_root:
                 # Recheck inside the file write lock, just before opening the discovered path.
-                check_unlinked_path(self.knowledge_root, requested)
-            source = (self.knowledge_root / requested).resolve(strict=True)
+                check_unlinked_path(root, local)
+            source = (root / local).resolve(strict=True)
         except PermissionError:
             raise KnowledgeError("FILE_UNREADABLE", "无法读取指定资料。", 403) from None
         except (OSError, RuntimeError):
             raise KnowledgeError("FILE_NOT_FOUND", "找不到指定资料。", 404) from None
-        if not source.is_relative_to(self.knowledge_root) or source.is_relative_to(self.data_root):
+        if not source.is_relative_to(root) or source.is_relative_to(self.data_root):
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "文件不在允许的资料范围。", 403)
-        if any(part.casefold() in INTERNAL_PARTS for part in source.relative_to(self.knowledge_root).parts):
+        if any(part.casefold() in INTERNAL_PARTS for part in source.relative_to(root).parts):
             raise KnowledgeError("PATH_OUT_OF_SCOPE", "内部目录的链接也不能作为资料接入。", 403)
         if not source.is_file():
             raise KnowledgeError("FILE_NOT_FOUND", "指定对象不是文件。", 404)
         if source.suffix.lower() != suffix:
             raise KnowledgeError("UNSUPPORTED_FORMAT", f"此接口只接受 {suffix} 文件。", 415)
-        displayed = source.relative_to(self.knowledge_root).as_posix()
+        displayed = source.relative_to(root).as_posix()
+        if root != self.knowledge_root:
+            if source.stat().st_nlink != 1:
+                raise KnowledgeError("PATH_OUT_OF_SCOPE", "项目不接入硬链接文件。", 403)
+            displayed = Path(*requested.parts[:len(requested.parts)-len(local.parts)], displayed).as_posix()
         return source, displayed, path_key(displayed)
 
     def _active_file(self, session, key):
@@ -383,7 +392,7 @@ class FileService:
                 query = query.where(
                     SourceFile.observation_error.is_(None),
                     select(ClientGrant.client_id).join(ReadClient).where(
-                        ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True),
+                        ClientGrant.client_id == actor.client_id, ReadClient.enabled.is_(True), *grant_conditions(actor),
                         ClientGrant.file_id == SourceFile.file_id,
                         ClientGrant.revision_id == SourceFile.observed_revision_id,
                     ).exists(),

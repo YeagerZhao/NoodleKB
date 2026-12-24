@@ -11,7 +11,7 @@ from noodlekb import generation_host_probe
 from noodlekb.settings import Settings
 from noodlekb.source_refs import make_source_ref
 from test_generation_api import source_pdf
-from test_read_access import OWNER, OWNER_KEY, create_client, grant, rpc
+from test_read_access import OWNER, OWNER_KEY, create_client, create_mcp_client, grant, rpc
 
 
 def call(client, actor, tool, args):
@@ -30,9 +30,9 @@ def test_host_png_leases_idempotence_scope_and_revocation(database,roots,monkeyp
     monkeypatch.setattr(generation_host_probe,"time",type("Clock",(),{"time":lambda:tick[0]}))
     with TestClient(create_app(replace(settings,mcp_host_vision_clients=frozenset({"vision-host","other-host"})))) as client:
         source=source_pdf(client,roots)
-        guy=create_client(client,"vision-host")
-        other=create_client(client,"other-host")
-        reader=create_client(client,"generic-read")
+        guy=create_mcp_client(client,"vision-host")
+        other=create_mcp_client(client,"other-host")
+        reader=create_mcp_client(client,"generic-read")
         for label in ("vision-host","other-host","generic-read"):
             grant(client,label,source)
         ref=make_source_ref(*(source[k] for k in ("file_id","revision_id","view_id")),{"page":1})
@@ -92,8 +92,8 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
          mcp_host_vision_clients=frozenset({"host-h2","h1-only"}),mcp_host_candidate_clients=frozenset({"host-h2"}),
          mcp_host_publish_clients=frozenset({"host-h2"} if publish_granted else ()))
     with TestClient(create_app(settings)) as c:
-        h=create_client(c,"host-h2")
-        limited=create_client(c,"h1-only")
+        h=create_mcp_client(c,"host-h2")
+        limited=create_mcp_client(c,"h1-only")
         source=source_pdf(c,roots)
         for n in ("host-h2","h1-only"): grant(c,n,source)
         ref=make_source_ref(*(source[k] for k in ("file_id","revision_id","view_id")),{"page":1})
@@ -221,7 +221,7 @@ def test_host_candidate_full_local_mcp(database,roots,protocol,publish_granted,b
             assert (root/target).exists()
             # The generating host's private receipt is not a read grant.
             # A fresh search-only client sees exactly the committed revision.
-            observer = create_client(c, "fresh-search-client")
+            observer = create_mcp_client(c, "fresh-search-client", allow_mcp_notes=True)
             reader = create_client(c, "fixed-reader")
             def find_note():
                 response = rpc(c, observer, "tools/call", {"name": "NoodleKB_Search",
@@ -300,8 +300,8 @@ def test_host_batch_partial_replay_expiry_permission_and_hash(database,roots,mon
         return json.loads(reply["content"][0]["text"])
     with TestClient(create_app(settings)) as c:
         source=source_pdf(c,roots)
-        h=create_client(c,"host-batch")
-        other=create_client(c,"other-host")
+        h=create_mcp_client(c,"host-batch")
+        other=create_mcp_client(c,"other-host")
         for name in ("host-batch","other-host"): grant(c,name,source)
         ref=make_source_ref(*(source[k] for k in ("file_id","revision_id","view_id")),{"page":1})
         jid=result(call(c,h,"Start",{"source_ref":ref,"pages":[1,2],"request_key":"batch"}))["job_id"]
@@ -398,7 +398,7 @@ def test_host_p0_table_screening_and_closeout_delivery_parity(database, roots):
         return res.get("structuredContent") or json.loads(res["content"][0]["text"])
 
     with TestClient(create_app(settings)) as c:
-        h = create_client(c, "host-p0")
+        h = create_mcp_client(c, "host-p0")
         source = complete(c.app.state.service, TableAndImageParser(), c.app.state.service.sync_pdf("p0_tables.pdf", allow_cloud=True)["job_id"])
         grant(c, "host-p0", source)
         ref = make_source_ref(*(source[k] for k in ("file_id", "revision_id", "view_id")), {"page": 1})
@@ -482,8 +482,8 @@ def test_host_vision_auto_select_four_branches(database, roots, monkeypatch):
         return res.get("structuredContent") or json.loads(res["content"][0]["text"])
 
     with TestClient(create_app(settings)) as c:
-        h = create_client(c, "host-auto")
-        probe = create_client(c, "probe-only")
+        h = create_mcp_client(c, "host-auto")
+        probe = create_mcp_client(c, "probe-only")
 
         # Branch 1: Confirmed 0-figure text-only PDF -> 0 image reads, immediate COMPLETED, enters v2 candidate!
         s_txt = complete(c.app.state.service, TextOnlyParser(), c.app.state.service.sync_pdf("text_only.pdf", allow_cloud=True)["job_id"])

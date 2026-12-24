@@ -13,7 +13,7 @@ from noodlekb.mcp_policy import parse_file_projects
 from noodlekb.models import OrganizationOperation, SourceFile
 from noodlekb.project_scope import create_project
 from noodlekb.settings import Settings
-from test_read_access import OWNER, OWNER_KEY, create_client, grant, rpc
+from test_read_access import OWNER, OWNER_KEY, create_mcp_client, grant, rpc
 from test_workbench_session import SAME, login
 
 
@@ -38,9 +38,9 @@ def delegated(database, roots):
         a = create_project(service, "lab", "A")
         b = create_project(service, "lab", "B")
         c.app.state.mcp_file_projects = {"editor": {a["id"]}, "second": {a["id"]}}
-        editor = create_client(c, "editor")
-        other = create_client(c, "second")
-        viewer = create_client(c, "viewer")
+        editor = create_mcp_client(c, "editor")
+        other = create_mcp_client(c, "second")
+        viewer = create_mcp_client(c, "viewer")
         docs = []
         for pref, name, text in [(a, "one", "Light curves"), (a, "two", "Moon"),
                                   (b, "one", "SECRET B"), (a, "three", "Not granted")]:

@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from noodlekb.note_models import NoteSearchChunk
-from test_read_access import OWNER, create_client, grant, rpc
+from test_read_access import OWNER, create_mcp_client, grant, rpc
 from test_search_api import structured
 from test_workbench_chat import client_for
 from test_workbench_chat_edit import Model, fixture, make_proposal, resolve
@@ -37,8 +37,7 @@ def test_published_body_changes_in_both_entries_and_respects_revocation(database
     model = Model()
     with client_for(database, roots, model) as client:
         source, other, saved, _ = fixture(client, roots)
-        reader = create_client(client, "shared-note-reader")
-        grant(client, "shared-note-reader", source)
+        reader = create_mcp_client(client, "shared-note-reader", [source], allow_mcp_notes=True)
         login(client, reader["Authorization"][7:])
 
         def web(query):

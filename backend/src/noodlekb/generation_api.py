@@ -17,6 +17,8 @@ from .generation_material import read_pdf_material
 from .generation_timing import public_elapsed_seconds, public_timing
 from .note_operations import now
 from .note_contracts import require_owner as require_owner_actor
+from .note_files import normalize_note_path
+from .workbench_chat_evidence import MAX_SCOPE_SNAPSHOT
 
 
 class PreviewPdfRequest(BaseModel):
@@ -38,6 +40,25 @@ class GenerateNoteRequest(BaseModel):
     verification_pages: list[StrictInt] | None = Field(default=None, max_length=32)
     atomic_concurrency: StrictInt | None = Field(default=None, ge=1, le=16)
     delivery_policy: Literal["graceful-closeout-v1"] | None = None
+
+
+class BatchPdf(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_id: UUID
+    revision_id: UUID
+    view_id: UUID
+    relative_path: str = Field(min_length=1, max_length=4096)
+    document_kind: Literal["auto", "lecture", "paper"]
+    preview_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class GenerateBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Both project selection and chat use the same per-source keys as the single-job lookup.
+    turn: str = Field(pattern=r"^(?:manual:[0-9a-f-]{36}:)?[0-9a-f-]{36}$")
+    items: list[BatchPdf] = Field(min_length=1, max_length=MAX_SCOPE_SNAPSHOT)
+    allow_text_cloud: StrictBool = False
+    allow_visual_cloud: StrictBool = False
 
 
 class BookOutput(BaseModel):
@@ -190,6 +211,41 @@ def install_generation_routes(app, require_actor, require_owner):
                                      actor=actor, allow_pending_visuals=True)
         return JSONResponse(service_document_output_preview(app.state.generation.service, material, body.document_kind),
                             headers={"Cache-Control": "no-store"})
+
+    @router.post("/batch", status_code=202)
+    def submit_batch(request: Request, body: GenerateBatchRequest, actor: Annotated[Actor, Depends(require_actor)]):
+        require_owner_actor(actor)
+        require_model_permission(request)
+        if not body.allow_text_cloud:
+            raise KnowledgeError("GENERATION_TEXT_CONSENT_REQUIRED", "请确认本批文本生成和保存。", 403)
+        paths = {normalize_note_path(app.state.service, row.relative_path).casefold() for row in body.items}
+        if len(paths) != len(body.items) or len({row.file_id for row in body.items}) != len(body.items):
+            raise KnowledgeError("BATCH_DUPLICATE", "本批原件或笔记路径重复，请重新核对。", 409)
+        from .workbench_agent_batch import confirm_batch, reconcile_batch
+        tracked = confirm_batch(app.state.service.engine, actor, body)
+        # Accept in the server request, independent of the tab. Each committed job is
+        # independently recoverable by key, including after a partial response.
+        results = []
+        for row in body.items:
+            if "authorization" not in request.headers:
+                require_owner_actor(app.state.browser_sessions.authenticate(request, app.state.access))
+                require_model_permission(request)
+            source = row.model_dump(mode="json", include={"file_id", "revision_id", "view_id"})
+            try:
+                job = app.state.generation.submit_pdf(
+                    source["file_id"], row.relative_path, f"batch:{body.turn}:{row.file_id}",
+                    actor=actor, document_kind=row.document_kind, preview_hash=row.preview_hash,
+                    allow_visual_cloud=body.allow_visual_cloud, expected_source=source,
+                )
+            except KnowledgeError as error:
+                if error.status >= 500 or error.status == 401:
+                    raise
+                results.append({"code": error.code, "message": error.message})
+            else:
+                results.append({"job": public_job(job)})
+        if tracked:
+            reconcile_batch(app.state.service.engine, body.turn)
+        return JSONResponse({"items": results}, status_code=202, headers={"Cache-Control": "no-store"})
 
     @router.post("", status_code=202)
     def submit(request: Request, body: GenerateNoteRequest, actor: Annotated[Actor, Depends(require_actor)]):

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from noodlekb.access import OWNER as OWNER_ACTOR
 from noodlekb.note_search import find_standalone_notes
 from test_notes import assert_error, note_request, note_service
-from test_read_access import OWNER, OWNER_KEY, app_for, create_client, grant, rpc
+from test_read_access import OWNER, OWNER_KEY, app_for, create_mcp_client, grant, rpc
 from test_search_api import structured
 from test_workbench_session import ORIGIN, OTHER, SAME, login
 
@@ -69,7 +69,7 @@ def test_recovery_and_private_discovery(note_service, monkeypatch):
 def test_reader_cannot_discover_or_claim_private_record_even_with_source_grant(database, roots):
     (roots[0] / "source.md").write_text("# Source\nLine two.\nLine three.\n", encoding="utf-8")
     with TestClient(app_for(database, roots), base_url=ORIGIN) as client:
-        reader = create_client(client, "shared")
+        reader = create_mcp_client(client, "shared", allow_mcp_notes=True)
         source = client.app.state.service.sync_markdown("source.md")
         bound = client.app.state.notes.create_note(**note_request(source))
         grant(client, "shared", source)
@@ -99,11 +99,10 @@ def test_reader_cannot_discover_or_claim_private_record_even_with_source_grant(d
         search = {"query": "UnpublishedDetail", "target": "notes"}
         web = client.post("/v1/workbench/search", headers=SAME, json=search | {"scope": {"kind": "all"}})
         assert web.json()["results"] == []
-        for headers in (reader, OWNER):
-            reply = rpc(client, headers, "tools/call", {
-                "name": "NoodleKB_Search", "arguments": search,
-            }).json()["result"]
-            assert not reply.get("isError") and structured(reply)["results"] == []
+        request = {"name": "NoodleKB_Search", "arguments": search}
+        assert rpc(client, OWNER, "tools/call", request).status_code == 401
+        reply = rpc(client, reader, "tools/call", request).json()["result"]
+        assert not reply.get("isError") and structured(reply)["results"] == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="In-place edits require Windows exclusive handles.")

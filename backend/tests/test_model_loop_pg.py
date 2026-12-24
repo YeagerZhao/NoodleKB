@@ -64,6 +64,55 @@ def actions(turn):
     return [(entry["action"], entry["selected_by"]) for entry in turn["result"]["trace"]["decisions"]]
 
 
+@windows
+def test_worker_and_browser_share_one_preview_for_the_saved_revision(course, database):
+    client, source, model = course
+    model.choose = lambda _: {"action": "prepare_generation"}
+    turn = ask(client, cloud_request("chain", source, COMPOSITE), SAME)
+
+    assert turn["result"]["continuation"]["state"] == "waiting"
+    job = generate(client, source, turn)
+    model.choose = lambda _: {"action": "propose_note_edit"}
+    client.app.state.on_note_published(job)
+    assert public(client, turn, SAME)["result"]["continuation"]["state"] == "preview"
+    assert len(model.steps) == 2
+    listing = client.get(BASE + "/threads", headers=SAME).json()["threads"]
+    assert listing[0]["thread_id"] == turn["thread_id"] and listing[0]["title"] == COMPOSITE
+    client.app.state.on_note_published(job)
+    preview = ask(client, resume(turn, source), SAME)
+    assert preview["status"] == "edit_preview"
+    assert preview["result"]["proposal"]["base_revision"] == job["result"]["revision_id"]
+    assert preview["result"]["trace"]["control"][0]["action"] == "rebind_saved"
+    assert preview["result"]["trace"]["outer_steps"] == 1
+    assert model.steps[-1]["observations"] == [{"action": "prepare_generation", "status": "saved"}]
+    assert len(model.steps) == 2 and counts(database) == (1, 1, 1)
+    for _ in range(2):
+        assert resolve(client, preview, "confirm").json()["result"]["proposal"]["receipt"]["version"] == 2
+    assert counts(database) == (1, 2, 2)
+
+
+def test_expired_preparation_cannot_be_used_to_start_an_edit(course, database, monkeypatch):
+    from sqlalchemy import text
+    from noodlekb.workbench_chat_store import ChatStore
+
+    client, source, model = course
+    model.choose = lambda _: {"action": "prepare_generation"}
+    advance = ChatStore.advance
+
+    def expire(store, actor, turn_id, execution, stage, **kw):
+        if stage == "generation_ready":
+            with database.begin() as db:
+                db.execute(text("UPDATE workbench_chat_turns SET lease_expires_at=now() WHERE turn_id=:id"),
+                           dict(id=turn_id))
+        return advance(store, actor, turn_id, execution, stage, **kw)
+
+    monkeypatch.setattr(ChatStore, "advance", expire)
+    turn = ask(client, cloud_request("expired", source, COMPOSITE), SAME)
+    assert turn["status"] == "interrupted" and counts(database) == (0, 0, 0)
+    denied = client.post(BASE + "/turns", headers=SAME, json=resume(turn, source))
+    assert denied.status_code == 409 and not model.editor.calls
+
+
 def test_status_uses_the_committed_job_and_cannot_start_another_task(course, database):
     client, source, model = course
     model.choose = lambda _: {"action": "prepare_generation"}
@@ -160,6 +209,16 @@ def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, 
     assert denied.status_code == 409 and denied.json()["code"] == "CHAT_CONTINUE_PERMISSION"
     assert public(client, turn, SAME)["result"]["continuation"]["state"] == "waiting"
     assert len(model.steps) == 1 and not model.editor.calls and counts(database) == (1, 1, 1)
+
+    manual = body("manual-preview", [source], "继续", turn["thread_id"]) | {
+        "allow_generation_cloud": True, "continuation_turn_id": turn["turn_id"]}
+    preview = ask(client, manual, SAME)
+    assert preview["status"] == "edit_preview"
+    assert preview["result"]["task"]["instruction"] == "等我确认再把第二节改短"
+    assert "已确认继续准备修改预览" in model.steps[-1]["question"]
+    assert model.editor.calls[-1]["question"] == model.steps[-1]["question"]
+    assert ask(client, manual, SAME) == preview and len(model.steps) == 2
+    assert counts(database) == (1, 1, 1)
 
 
 @windows

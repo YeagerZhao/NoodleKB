@@ -1,0 +1,62 @@
+.mcp-access { width:min(47rem,94vw); font-size:14px }
+.mcp-access header,.mcp-access footer { flex:none }
+.mcp-access header .quiet-button { padding:6px }
+.mcp-access .project-body { overscroll-behavior:contain }
+.mcp-access h3 { margin:0 0 12px }
+.mcp-access small { display:block; font-size:13px; color:var(--quiet) }
+.mcp-access footer small { flex:1 1 auto }
+.mcp-access footer p { flex-basis:100%; margin:0; overflow-wrap:anywhere }
+.mcp-access .mcp-nav { justify-content:space-between; margin-bottom:14px }
+.mcp-access .project-report strong { min-width:0 }
+.mcp-access details { color:var(--quiet) }
+.mcp-access pre {
+  white-space:pre-wrap; font:inherit; background:var(--surface); padding:12px;
+  border-left:3px solid var(--line); overflow-wrap:anywhere; user-select:text
+}
+.mcp-secret pre { user-select:all }
+.mcp-actions { margin-top:8px }
+.mcp-actions .mcp-danger { margin-left:auto }
+.mcp-access .mcp-danger { color:var(--error) }
+.mcp-access .mcp-danger:hover { background:var(--error-soft) }
+.mcp-access [role=status] { color:var(--success) }
+.mcp-access .mcp-warning { background:var(--warning-soft); color:var(--warning); padding:10px }
+.mcp-name { display:grid; gap:5px; font-weight:600 }
+.mcp-name small { font-weight:400 }
+.mcp-editor fieldset {
+  min-width:0; padding:0; margin:16px 0 0; border:none; border-top:1px solid var(--line)
+}
+.mcp-editor legend { padding:0 10px 0 0; font-weight:650 }
+.mcp-editor fieldset p { color:var(--quiet) }
+.mcp-editor fieldset label { display:flex; gap:9px; align-items:flex-start; padding:7px 4px; cursor:pointer }
+.mcp-editor fieldset label:has(:disabled) { cursor:default; color:var(--quiet) }
+.mcp-editor fieldset label:has(:checked) { color:var(--accent-strong) }
+.mcp-editor fieldset label input { margin:3px 0 0 }
+.mcp-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:18px; margin-top:5px }
+.mcp-folders { padding:5px 10px; margin-bottom:10px; background:var(--surface); border-radius:var(--radius-control) }
+.mcp-folders[open] { padding-bottom:10px }
+.mcp-folders input { flex:1 1 14rem; width:0 }
+.mcp-rule { margin-top:8px }
+.mcp-rule span { flex:1; min-width:0 }
+.mcp-filters select,.mcp-filters input { flex:1 1 10rem; width:0 }
+.mcp-sources { margin-top:8px }
+.mcp-sources label { border-bottom:1px solid var(--line) }
+.mcp-sources label > span { min-width:0; flex:1 }
+.mcp-sources label > small { color:var(--success) }
+.mcp-sources label:has(:checked) { background:var(--accent-soft) }
+.mcp-sources .mcp-filtered > small { color:var(--warning) }
+.mcp-sources .mcp-filtered:has(:checked) { background:var(--warning-soft); color:var(--quiet) }
+@media(max-width:600px) {
+  .host-dialog > header,.host-dialog > footer { padding:10px 12px; gap:5px }
+  .host-dialog > header button { padding-inline:7px }
+  .host-dialog h2 { font-size:1rem }
+  .mcp-access .ui-segmented { flex-wrap:wrap }
+  .mcp-access .ui-segmented button { padding:5px 7px }
+  .mcp-options { grid-template-columns:minmax(0,1fr) }
+  .mcp-folders input { flex-basis:100% }
+  .mcp-access footer small { flex-basis:100% }
+  .mcp-access footer .primary { flex:1 }
+}
+@media(any-pointer:coarse),(max-width:600px) {
+  .host-dialog :is(button,summary,input[type=search],select,label) { min-height:42px }
+  .host-dialog button { min-width:42px }
+}

@@ -24,7 +24,25 @@ def app_for(database, roots):
 def create_client(client, name):
     result = client.post("/v1/clients", headers=OWNER, json={"client_id": name})
     assert result.status_code == 201
+    assert "mcp_token" not in result.json()
     return {"Authorization": "Bearer " + result.json()["token"]}
+
+
+class DualHeaders(dict):
+    """HTTP uses the mapping. Only rpc() selects the separately issued MCP credential."""
+
+    def __init__(self, issued):
+        super().__init__(Authorization="Bearer " + issued["token"])
+        self.mcp = {"Authorization": "Bearer " + issued["mcp_token"]}
+
+
+def create_mcp_client(client, name, documents=(), *, allow_mcp_notes=False):
+    response = client.post("/v1/clients", headers=OWNER, json={
+        "client_id": name, "issue_mcp": True, "allow_mcp_notes": allow_mcp_notes})
+    assert response.status_code == 201, response.text
+    for document in documents:
+        grant(client, name, document)
+    return DualHeaders(response.json())
 
 
 def grant(client, name, document, allowed=True):
@@ -34,6 +52,8 @@ def grant(client, name, document, allowed=True):
 
 
 def rpc(client, headers, method, params=None):
+    if isinstance(headers, DualHeaders):
+        headers = headers.mcp
     response = client.post("/mcp/", headers=headers | {
         "Host": "127.0.0.1:8765",
         "Accept": "application/json, text/event-stream",
@@ -53,7 +73,10 @@ def test_exact_grants_http_mcp_and_revocation(database, roots):
         service = client.app.state.service
         document = service.sync_markdown("course/guide.md")
         hidden = service.sync_markdown("other.md")
-        a, b = create_client(client, "codex"), create_client(client, "other")
+        a, b = create_mcp_client(client, "codex"), create_mcp_client(client, "other")
+        assert rpc(client, OWNER, "tools/list").status_code == 401
+        assert rpc(client, dict(a), "tools/list").status_code == 401
+        assert client.get("/v1/files", headers=a.mcp).status_code == 401
         assert client.get("/v1/files", headers=a).json() == []
         grant(client, "codex", document)
         visible = client.get("/v1/files", headers=a, params={"prefix": "course", "limit": 1}).json()
@@ -95,6 +118,8 @@ def test_exact_grants_http_mcp_and_revocation(database, roots):
         with Session(database) as db:
             record = db.get(ReadClient, "codex")
             assert len(record.token_sha256) == 64 and record.token_sha256 not in a["Authorization"]
+            assert len(record.mcp_token_sha256) == 64 and record.mcp_token_sha256 not in a.mcp["Authorization"]
+            assert record.token_sha256 != record.mcp_token_sha256
 
 
 def test_moving_and_reusing_path_does_not_transfer_grant(database, roots):
@@ -156,7 +181,7 @@ def test_client_pdf_page_reads_fixed_view_and_cannot_mix_documents(database, roo
         ready = complete(service, FakeParser(), submission["job_id"])
         doc = {"file_id": ready["file_id"], "revision_id": ready["revision_id"], "view_id": ready["view_id"]}
         other = service.sync_markdown("other.md")
-        a = create_client(client, "reader")
+        a = create_mcp_client(client, "reader")
         grant(client, "reader", doc)
         base = f'/v1/files/{doc["file_id"]}/read'
         direct = client.get(base, headers=a, params={"view_id": doc["view_id"], "page": 2})

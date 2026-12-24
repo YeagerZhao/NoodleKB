@@ -5,14 +5,14 @@ import pytest
 
 from noodlekb.mcp_policy import parse_profiles
 from test_hybrid_search import hybrid_service
-from test_read_access import OWNER, rpc
+from test_read_access import OWNER, create_mcp_client, rpc
 from test_search_api import structured
 from test_search_presets import prepared
 
 
 @pytest.mark.parametrize("preset", ["fast", "enhanced"])
 def test_http_legacy_threshold_and_mcp_preset_specific_filtering(hybrid_service, preset):
-    client, service, _, _, _, _ = prepared(hybrid_service)
+    client, service, _, docs, _, _ = prepared(hybrid_service)
     args = {"query": "needle", "preset": preset, "allow_cloud": True, "allow_rerank_cloud": True}
     baseline = client.get("/v1/search", headers=OWNER, params=args).json()
     assert len(baseline["matches"]) == 5
@@ -34,9 +34,10 @@ def test_http_legacy_threshold_and_mcp_preset_specific_filtering(hybrid_service,
             self.payload = {"status": "matched", "selected_ids": [evidence[0]["id"]]}
             return super().generate(messages, before_send=before_send)
     service.answer_client, service.planning_client = PartSelection(), FakePlanning()
-    client.app.state.mcp_profiles = parse_profiles({"$owner": {
+    reader = create_mcp_client(client, "evidence-reader", docs.values())
+    client.app.state.mcp_profiles = parse_profiles({"evidence-reader": {
         "allowed_presets": [preset], "default_preset": preset, "allow_evidence_cloud": True}})
-    result = rpc(client, OWNER, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "needle"}}).json()["result"]
+    result = rpc(client, reader, "tools/call", {"name": "NoodleKB_Search", "arguments": {"query": "needle"}}).json()["result"]
     assert not result.get("isError")
     payload = structured(result)
     assert set(payload) == {"preset", "status", "questions", "results"}

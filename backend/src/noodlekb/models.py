@@ -16,6 +16,8 @@ class ReadClient(Base):
 
     client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    mcp_token_sha256: Mapped[str | None] = mapped_column(String(64), unique=True)
+    mcp_policy: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     enabled: Mapped[bool] = mapped_column(Boolean)
     revocation_version: Mapped[int] = mapped_column(Integer, server_default="0")
 

@@ -26,6 +26,8 @@ export type Preview = {source:FixedSource; document_kind:Kind|'book'|null; state
 export type GenerationRequest = {source_file_id:string; relative_path:string; document_kind:Kind;
   chat_turn_id?:string; allow_text_cloud?:boolean;
   idempotency_key:string; preview_hash:string; allow_visual_cloud:boolean}
+type BatchPdf = FixedSource & Pick<GenerationRequest, 'relative_path'|'document_kind'|'preview_hash'>
+type BatchReceipt = {job:Generation} | {code:string; message:string}
 export type Generation = {job_id:string; source:FixedSource; state:string; stage:string|null; error_code:string|null;
   result:{note_id?:string; revision_id?:string; save_state?:string; draft_available?:boolean}|null;
   diagnostics?:{body:string; save:string; feedback:string[]; reasons:{kind:string}[]};
@@ -88,6 +90,8 @@ export const api = {
   preview: (id:string, kind:Kind, signal:AbortSignal) => request<Preview>(generation+'/preview',
     {...json('POST',{source_file_id:id,document_kind:kind}),signal}),
   generate: (body:GenerationRequest) => request<Generation>(generation,{...json('POST',body),signal:AbortSignal.timeout(15000)}),
+  generateBatch: (turn:string,items:BatchPdf[]) => request<{items:BatchReceipt[]}>(generation+'/batch',
+    json('POST',{turn,items,allow_visual_cloud:true,allow_text_cloud:true})),
   generationByKey: (key:string, signal:AbortSignal) => request<Generation>(
     generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
   generationHistory: (signal:AbortSignal,project?:string) => request<GenerationSummary[]>(

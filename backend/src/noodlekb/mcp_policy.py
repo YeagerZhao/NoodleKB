@@ -75,7 +75,11 @@ def parse_profiles(raw):
         profiles[client] = ClientProfile(frozenset(allowed), default, value.get("allow_evidence_cloud", False))
     return MappingProxyType(profiles)
 
-def profile_for(app, actor):
+def profile_for(app, actor, policy=None):
+    # Web-managed clients use the same grant snapshot as tool discovery and retrieval.
+    if policy is not None and not policy.get("static"):
+        return (ClientProfile(PRESETS, "fast", True)
+                if "enhanced" in policy["capabilities"] else DEFAULT_PROFILE)
     profiles = getattr(app.state, "mcp_profiles", {})
     return profiles.get("$owner" if actor.is_owner else actor.client_id, DEFAULT_PROFILE)
 

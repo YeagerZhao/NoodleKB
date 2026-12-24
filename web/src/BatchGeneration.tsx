@@ -8,10 +8,12 @@ import {DraftPreview,generationStages} from './GenerateBar'
 import {generationActions} from './generationActions'
 
 type Item = {source:Evidence;key:string;path:string;kind:Kind;preview?:Preview;job?:Generation;
-  existing?:number;error?:string;uncertain?:boolean}
-function batchItem(source:Evidence,turn:string):Item {
+  existing?:number;error?:string;uncertain?:boolean;excluded?:boolean}
+type BatchSource=Evidence & {confirmed_kind?:Kind;confirmed_path?:string}
+function batchItem(source:BatchSource,turn:string):Item {
   const title=fileName(source.relative_path || source.file_id).replace(/\.pdf$/i,'')
-  return {source,key:'batch:'+turn+':'+source.file_id,kind:'auto',path:'notes/'+title+'-学习笔记.md'}
+  return {source,key:'batch:'+turn+':'+source.file_id,kind:source.confirmed_kind??'auto',
+    path:source.confirmed_path??('notes/'+title+'-学习笔记.md')}
 }
 
 function checkedJob(item:Item,job:Generation) {
@@ -43,7 +45,7 @@ async function inspect(item:Item,signal:AbortSignal):Promise<Item> {
     if(existing.length)return {...item,existing:existing.length,error:undefined}
     const preview=await api.preview(item.source.file_id,item.kind,signal)
     if(!sameSource(item.source,preview.source))throw new Error('原文版本有变化，请重新选择。')
-    return {...item,preview,error:undefined}
+    return {...item,preview,error:undefined,uncertain:false}
   } catch(e) {return {...item,preview:undefined,error:failureText(e)}}
 }
 
@@ -89,32 +91,35 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
     const next=await inspect({...row,kind,preview:undefined},active.current.signal)
     if(!active.current.signal.aborted){replace(next);setBusy(false)}
   }
-  const targets=items.filter(ready)
+  const targets=items.filter(row=>!row.excluded&&ready(row))
   const missing=items.filter(row=>!row.job&&!row.existing&&!ready(row)).length
   const collision=new Set(targets.map(item=>item.path.trim().toLowerCase())).size!==targets.length
   async function submit(){
     if(!cloud||busy||collision)return
     setBusy(true)
     const {signal}=active.current
-    for(const row of targets) {
+    try {
+      const result=await api.generateBatch(turn,targets.map(({source,kind,preview,path})=>({
+        file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id,
+        document_kind:kind,preview_hash:preview!.preview_hash,relative_path:path.trim(),
+      })))
       if(signal.aborted)return
-      const observed=await inspect(row,signal)
+      const rows=targets.map((row,i)=>{
+        const receipt=result.items[i]
+        return 'job' in receipt ? checkedJob(row,receipt.job) : {...row,error:receipt.message}
+      })
+      rows.forEach(replace)
+      if(!turn.startsWith('manual:')){
+        const submitted=new Set(targets.map(item=>item.key))
+        setItems(list=>list.filter(row=>row.job||submitted.has(row.key)))
+      }
+    } catch(e) {
       if(signal.aborted)return
-      if(!ready(observed)||observed.preview?.preview_hash!==row.preview?.preview_hash){
-        replace(observed)
-        continue
-      }
-      try{
-        const job=await api.generate({source_file_id:row.source.file_id,document_kind:row.kind,preview_hash:row.preview!.preview_hash,
-          idempotency_key:row.key,relative_path:row.path.trim(),allow_visual_cloud:true,allow_text_cloud:true})
-        replace(checkedJob(row,job))
-      }catch(e){
-        const uncertain=!(e instanceof ApiError && e.status>=400&&e.status<500)
-        replace({...row,error:uncertain?'未取得回执，请重新核对。':failureText(e),uncertain})
-        if(uncertain || (e instanceof ApiError && [401,403].includes(e.status)))break
-      }
+      const message=e instanceof ApiError ? failureText(e) : '未取得完整回执。'
+      for(const row of targets)replace({...row,error:message+' 请重新核对任务记录。',uncertain:true})
+    } finally {
+      if(!signal.aborted)setBusy(false)
     }
-    if(!signal.aborted)setBusy(false)
   }
   async function resume(row:Item){
     if(!row.job||!generationActions(row.job).resume||busy||!cloud)return
@@ -136,12 +141,13 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
   }
   if(draft)return <DraftPreview {...draft} close={()=>setDraft(undefined)}/>
   return <section className="batch-notes">
-    <p>选择了 {items.length} 份 PDF。已有来源笔记的将跳过。新任务可向已授权服务发送正文和必要页图，完成后保存为独立笔记。</p>
+    <p>清单共 {items.length} 份 PDF。可勾选本次要生成的资料，已有来源笔记的将跳过。确认后由后台逐份受理，可在任务记录中查看。生成会向已授权服务发送正文和必要页图。</p>
     <ul>{items.map(row=>{
       const {job,source}=row
       const label=fileName(source.relative_path||source.file_id)
       return <li key={row.key}>
-        <strong>{label}</strong>
+        {ready(row)?<label><input type="checkbox" checked={!row.excluded} disabled={busy}
+          onChange={e=>replace({...row,excluded:!e.currentTarget.checked})}/> <strong>{label}</strong></label>:<strong>{label}</strong>}
         {row.existing ? <p>原版本已有 {row.existing} 篇笔记，跳过生成。</p> : job ? <>
           <p role="status">{jobLabel(job)}
             {job.elapsed_seconds!=null && ' · '+job.elapsed_seconds.toFixed(1)+' 秒'}　任务 {job.job_id.slice(0,8)}</p>
@@ -157,7 +163,7 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
             <option value="auto">自动判断</option><option value="lecture">课件</option><option value="paper">论文</option>
           </select>
           <input aria-label={label+'保存路径'} disabled={busy||row.uncertain} value={row.path} onChange={e=>replace({...row,path:e.target.value})}/>
-          {row.preview&&<small>{row.preview.page_count} 页 · {ready(row)?'待确认':row.preview.document_kind==='book'?'书籍请单独生成':'请核对路径并选择课件或论文'}</small>}
+          {row.preview&&<small>{row.preview.page_count} 页 · {row.excluded?'本次不提交':ready(row)?'待确认':row.preview.document_kind==='book'?'书籍请单独生成':'请核对路径并选择课件或论文'}</small>}
         </div>}
         {row.error && <p role="alert" className="error">{row.error}</p>}
       </li>

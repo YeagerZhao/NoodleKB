@@ -50,10 +50,10 @@ export type TraceGoal = {action:string;status:'completed'|'pending'|'waiting'|'p
 export type Termination = 'completed'|'waiting'|'partial'|'blocked'|'clarification'|'budget_exhausted'|'no_progress'
 export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
-  question: string | null; source_count?: number
+  question: string | null; source_count?: number; resumable?:boolean
   result: null | {
     project_run?:ProjectRun;project_message?:string;batch_sources?:Evidence[];saved_notes?:Evidence[]
-    manage_project_files?:boolean
+    manage_project_files?:boolean;after_project?:"batch"
     retrieval?: RetrievalReceipt
     proposal?: EditProposal
     organization?: {action:string;message:string;plan_id?:string;plan?:Plan;position?:number}
@@ -67,7 +67,7 @@ export type ChatTurn = {
       outer_steps?:number;outer_limit?:number;edit_limit?:number|null
       goals?:TraceGoal[];termination?:Termination
       organization?:{model_steps:number;model_sends:number;usage:Record<string,number>|'unknown';seconds:number}
-      decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain';selected_by:'model'|'runtime'}[]}
+      decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain'|'resume'|'rebind_saved';selected_by:'model'|'runtime'}[]}
     generation?: GenerationIntent
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
@@ -113,6 +113,8 @@ export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...s
 const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})
 export const submitChat = (body: ChatInput, signal: AbortSignal) => request<ChatTurn>(base + '/turns',
   {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+export const resumeAgent = (id:string, action:'resume'|'continue-project', signal:AbortSignal) =>
+  request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/' + action, {...opts(signal), method:'POST'})
 export const decideEdit = (id:string, digest:string, decision:EditDecision, signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/edit-decision',
     {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({digest,decision})})
@@ -120,7 +122,7 @@ export const getReceipt = (id: string, signal: AbortSignal) =>
   request<ChatTurn>(base + '/receipts/' + encodeURIComponent(id), opts(signal))
 export const getThread = (id: string, signal: AbortSignal) =>
   request<{turns: ChatTurn[]}>(base + '/threads/' + encodeURIComponent(id), opts(signal))
-const status = (id: string, signal: AbortSignal) =>
+export const status = (id: string, signal: AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id), opts(signal))
 
 function stageStream(id: string, after: number, signal: AbortSignal, update: (seq:number, label:string)=>void) {

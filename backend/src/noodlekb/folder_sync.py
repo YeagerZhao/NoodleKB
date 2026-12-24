@@ -17,7 +17,7 @@ def _error(path: Path, code: str, message: str) -> dict:
 def _discover(service: FileService, errors: list, prefix=None):
     from .notes import managed_note_inventory, require_unmanaged_note_path
     managed = managed_note_inventory(service)
-    root = service.knowledge_root
+    from .project_paths import source_parts
     if prefix is not None:
         from .project_scope import project_path
         project_path(service, prefix)
@@ -27,12 +27,16 @@ def _discover(service: FileService, errors: list, prefix=None):
     while pending:
         directory = pending.pop()
         try:
-            check_unlinked_path(root, directory)
-            with scandir(root / directory) as entries:
+            root, local = source_parts(service, directory)
+            check_unlinked_path(root, local)
+            with scandir(root / local) as entries:
                 for entry in entries:
                     visited += 1
                     relative = directory / entry.name
-                    path = root / relative
+                    path = root / local / entry.name
+                    if not prefix and service._project_roots.get(relative.as_posix().casefold(), {}).get("root_path"):
+                        errors.append(_error(relative, "PROJECT_OVERLAP", "同名目录与项目标识冲突，未扫描。"))
+                        continue
                     if entry.name.casefold() in INTERNAL_PARTS or path == service.data_root:
                         continue
                     try:

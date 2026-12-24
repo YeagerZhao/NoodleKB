@@ -40,7 +40,8 @@ def require_same_identity(file, identity):
 
 
 def _path_info(service, relative_path):
-    root = service.knowledge_root
+    from .project_paths import source_parts
+    root, relative_path = source_parts(service, relative_path)
     if root.is_symlink() or root.is_junction() or not root.is_dir():
         raise OSError("library root is unavailable")
     target = root
@@ -106,6 +107,11 @@ def reconcile_paths(service, candidates, complete, *, prefix=None):
                 raise KnowledgeError("PROJECT_SCOPE", "同步清单超出项目范围。", 409)
             reserved = {key for key in reserved if key.startswith(boundary)}
             active = active.where(SourceFile.path_key.startswith(boundary, autoescape=True))
+        else:
+            # A main-library scan did not inspect any independently bound folders.
+            for project in service._project_roots.values():
+                if project["root_path"]:
+                    active = active.where(~SourceFile.path_key.startswith(path_key(project["prefix"]) + "/", autoescape=True))
         held = [observed.pop(key) for key in sorted(reserved & observed.keys())]
         by_path = {file.path_key: file for file in session.scalars(active) if file.path_key not in reserved}
         new = observed.keys() - by_path.keys()

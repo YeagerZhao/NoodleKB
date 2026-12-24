@@ -98,7 +98,7 @@ def test_installed_codex_reads_only_authorized_published_version(database, roots
                                         idempotency_key="personal", relative_path="notes/records/private.md")
         access = app.state.access
         principal = "codex-demo"
-        token = access.create_client(principal)["token"]
+        token = access.create_client(principal, issue_mcp=True, allow_mcp_notes=True)["mcp_token"]
         try:
             _search_with_host(port, home, token, fixed, saved,
                               lambda allowed: access.set_grant(principal, **fixed, allowed=allowed))
