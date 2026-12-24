@@ -61,11 +61,45 @@ def test_answer_preserves_formal_note_list_and_source_evidence(monkeypatch, choi
     assert r.decisions[-1]["observation"]["citations"] == 1
     assert r.model.prompts[1]["observations"][0]["count"] == 1
     assert len(r.model.prompts) == 2
+    assert r.model.invoke.call_args.args[1]["separate_note_list"] is True
 
 
-def test_compound_search_can_stop_after_empty_fast_and_keep_real_note_list(monkeypatch):
+@pytest.mark.parametrize("has_note", [True, False])
+def test_search_first_can_deliver_the_answer_and_formal_list_without_reselecting(monkeypatch, has_note):
+    r = runtime(monkeypatch, dict(action="search_knowledge", then="notes"))
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")] if has_note else [])
+    result = r.invoke("先查证课件里的初始化方法，再附上该课件已有的正式笔记清单。")
+    assert result["status"] == "answered" and result["evidence"] == [EVIDENCE]
+    assert len(result["items"]["entries"]) == int(has_note)
+    assert r.goals == {"search_knowledge": "completed", "notes": "completed"}
+    assert [d["selected_by"] for d in r.decisions] == ["model", "runtime"]
+    assert len(r.model.prompts) == 1
+    assert r.model.invoke.call_args.args[1]["separate_note_list"] is True
+
+
+@pytest.mark.parametrize("action", ["finish", "clarify", "search_knowledge"])
+def test_search_first_with_empty_fast_keeps_real_list_and_respects_optional_upgrade(monkeypatch, action):
+    upgrade = action == "search_knowledge"
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="fast", then="notes"),
+                dict(action=action, mode="enhanced") if upgrade else dict(action=action))
+    r.preset = "auto"
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    r.linked_notes = Mock(return_value=[dict(note_id="private-id", revision_id="b", title="Case")])
+    qa.search_preset_in_scope.side_effect = [
+        dict(evidence=[], budget_limited=False, retrieval=dict(mode="fast", status="no_results", complete=True)),
+        dict(evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="matched", complete=True)),
+    ]
+    result = r.invoke("先查原文初始化方式，再列出正式笔记。")
+    assert result["items"]["entries"][0]["title"] == "Case"
+    assert result["status"] == ("answered" if upgrade else "insufficient")
+    assert r.linked_notes.call_count == 1 and qa.search_preset_in_scope.call_count == 1 + upgrade
+    assert "private-id" not in str(r.model.prompts)
+
+
+@pytest.mark.parametrize("action", ["finish", "clarify"])
+def test_compound_search_can_stop_after_empty_fast_and_keep_real_note_list(monkeypatch, action):
     r = runtime(monkeypatch, dict(action="find_items", mode="notes", then="search_knowledge"),
-                dict(action="search_knowledge", mode="fast"), dict(action="finish"))
+                dict(action="search_knowledge", mode="fast"), dict(action=action))
     r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
     r.preset = "auto"
     qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
@@ -145,6 +179,8 @@ def test_partial_search_can_read_only_a_bound_gap_before_one_answer(monkeypatch,
     assert not any(x in str(r.model.prompts) for x in (*SOURCE, EVIDENCE["quote"]))
     assert "所需材料" not in str(r.decisions) and "所需材料" not in str(result)
     public = r.decisions[0]["observation"]
+    assert public["limitations"] == ["retrieval_partial"]
+    assert public.get("supplement_cited") is (False if read else None)
     assert public["sources"] == 1 and public["retrieval"]["questions"][1] == dict(id=2, status="no_match")
     sent = r.model.invoke.call_args.args[1]["evidence"]
     assert len(sent) == len({e["id"] for e in sent}) == 1 + read
@@ -313,6 +349,29 @@ def test_provider_failure_does_not_grant_a_second_search(monkeypatch):
         r.invoke("请查资料")
     assert caught.value.code == "PROVIDER_DOWN"
     assert len(r.decisions) == qa.search_preset_in_scope.call_count == 1
+
+
+def test_edit_prefetch_needs_a_single_source_page_not_an_output_length_or_range():
+    from noodlekb.workbench_agent_loop import _edit_source_page
+    assert _edit_source_page("对照原文第 2 页把第二节改短") == 2
+    assert _edit_source_page("根据课件第二页精简第二节") == 2
+    for request in ("把第二节压缩到一页", "对照原文第2至4页", "不要看原文第2页",
+                    "对照课件第2页到第4页", "参考第3页和第6页"):
+        assert _edit_source_page(request) is None
+
+
+def test_anchored_followup_can_ask_for_the_note_list_in_the_same_decision(monkeypatch):
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced", anchor=1, then="notes"))
+    r.preset = "auto"
+    r.store.model_history.return_value = [dict(question="Cobalt 是什么", answer="见原文", evidence=[EVIDENCE])]
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
+    qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
+                                                  retrieval=dict(mode="enhanced", status="no_results"))
+    read = Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE]))
+    monkeypatch.setattr(qa, "read_source_page", read)
+    result = r.invoke("它的特点呢？再列出关联笔记。")
+    assert read.call_args.args[-2:] == (SOURCE, 4) and len(r.model.prompts) == 1
+    assert result["evidence"][0]["quote"] == "Reference fact" and result["items"]["entries"][0]["title"] == "Case"
 
 
 def test_context_compacts_old_dialogue_without_exposing_ids_or_losing_named_anchor(monkeypatch):

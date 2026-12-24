@@ -542,6 +542,8 @@ class Runtime:
             initial["selected_page"] = state["selected_page"]
         if agent_action:
             initial["agent_action"] = agent_action
+        if state.get("separate_note_list"):
+            initial["separate_note_list"] = True
         final = {}
         start = monotonic()
         names = {"resolve": "route", "search": "search_knowledge", "read": "read_source_page"}
@@ -565,7 +567,8 @@ class Runtime:
     def edit(self, state):
         return {"outcome": build_edit_graph(
             self.service, self.notes, self.actor, self.model, self.stage, self.guard, self.observe,
-            state["question"], self.scope, self.edit_target, self.turn_id, task=self.task, tools=self.tools)}
+            state["question"], self.scope, self.edit_target, self.turn_id, task=self.task, tools=self.tools,
+            selected_page=state.get("selected_page"))}
 
     def business_action(self, state):
         """Map trusted dispatch to the public tool vocabulary; adapters share the QA graph."""

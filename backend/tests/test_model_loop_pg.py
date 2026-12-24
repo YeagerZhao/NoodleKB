@@ -198,7 +198,8 @@ def test_auto_resume_requires_both_grants_and_saved_job_before_editing(course, d
     assert len(model.steps) == 2 and counts(database) == (1, 1, 1)
 
 
-def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, database):
+@pytest.mark.parametrize("from_button", [True, False])
+def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, database, from_button):
     client, source, model = course
     model.choose = lambda _: {"action": "prepare_generation"}
     turn = ask(client, cloud_request("pause", source, "生成笔记，保存后等我确认再把第二节改短"), SAME)
@@ -210,14 +211,16 @@ def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, 
     assert public(client, turn, SAME)["result"]["continuation"]["state"] == "waiting"
     assert len(model.steps) == 1 and not model.editor.calls and counts(database) == (1, 1, 1)
 
-    manual = body("manual-preview", [source], "继续", turn["thread_id"]) | {
-        "allow_generation_cloud": True, "continuation_turn_id": turn["turn_id"]}
+    manual = body("manual-preview", [source], "继续", turn["thread_id"]) | {"allow_generation_cloud": True}
+    if from_button:
+        manual["continuation_turn_id"] = turn["turn_id"]
     preview = ask(client, manual, SAME)
     assert preview["status"] == "edit_preview"
     assert preview["result"]["task"]["instruction"] == "等我确认再把第二节改短"
-    assert "已确认继续准备修改预览" in model.steps[-1]["question"]
-    assert model.editor.calls[-1]["question"] == model.steps[-1]["question"]
-    assert ask(client, manual, SAME) == preview and len(model.steps) == 2
+    assert "已确认继续准备修改预览" in model.editor.calls[-1]["question"]
+    assert actions(preview) == [("propose_note_edit", "runtime" if from_button else "model")]
+    assert preview["result"]["trace"]["decisions"][0].get("confirmed_preview", False) is from_button
+    assert ask(client, manual, SAME) == preview and len(model.steps) == (1 if from_button else 2)
     assert counts(database) == (1, 1, 1)
 
 
@@ -253,6 +256,25 @@ def test_same_request_branches_on_formal_notes_and_replays_without_replanning(co
     assert (roots[0] / "notes/lecture.md").read_bytes() == original
     receipt = resolve(client, preview, "confirm").json()["result"]["proposal"]["receipt"]
     assert receipt["version"] == 2 and counts(database) == (1, 2, 2)
+
+
+@windows
+@pytest.mark.parametrize("page", [1, 999])
+def test_conditional_edit_reads_only_the_explicit_in_scope_page(course, database, page):
+    client, source, model = course
+    turn = ask(client, cloud_request("generate", source), SAME)
+    generate(client, source, turn)
+    text = f"如有一篇正式笔记，请对照原文第{page}页把第二节改短；如果没有就准备生成笔记。"
+    preview = ask(client, cloud_request("inspect", source, text), SAME)
+    result = preview["result"]
+    assert counts(database) == (1, 1, 1)
+    if page == 999:
+        assert result["reason"] == "CHAT_EDIT_SOURCE" and not model.editor.calls
+        return
+    assert preview["status"] == "edit_preview"
+    assert result["proposal"]["heading"] == "Learning question 2"
+    assert {item["locator"]["page"] for item in result["evidence"]} == {page}
+    assert len(model.editor.calls) == 1
 
 
 @pytest.mark.parametrize("command", [
@@ -383,6 +405,17 @@ def test_organize_then_read_only_completed_moves_and_finish(database, roots):
         assert (root / "00_inbox/03.md").is_file()
         assert ask(client, request, SAME)["turn_id"] == turn["turn_id"]
         assert len(model.steps) == 2 and len(model.reader.calls) == 1
+
+        # An already bound batch can be summarized and closed in one decision.
+        follow = body("follow", question="概述一下刚刚归位的资料") | {
+            "allow_generation_cloud": True, "thread_id": turn["thread_id"]}
+        model.choose = lambda data: ({"action": "get_task_status"} if not data["observations"]
+                                     else {"action": "read_content", "mode": "overview", "then": "finish"})
+        summary = ask(client, follow, SAME)
+        assert summary["status"] == "partial"
+        assert summary["result"]["limitations"] == ["opening_only"]
+        assert {e["file_id"] for e in summary["result"]["evidence"]} == {docs[0]["file_id"]}
+        assert len(model.steps) == 4 and len(model.reader.calls) == 2
 
 
 BATCH = "按规则整理收件箱，再找出其中涉及 Orchid 的课件，如果还没有正式笔记，就准备生成一篇笔记"

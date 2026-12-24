@@ -60,6 +60,13 @@ export function decisionResult({observation,mode,result}:ToolStep, fallback:stri
   }
   if (mode==='gap' && result==='no_matches') parts.push('未补充新证据')
   else if (!(result==='insufficient' && retrieval?.status==='no_results')) parts.push(fallback)
+  const limits: Record<string,string> = {opening_only:'仅概览开头', index_incomplete:'索引不完整',
+    evidence_budget:'证据超出上下文预算', retrieval_partial:'部分问题缺少证据',
+    paragraph_filtered:'已过滤空段或无效引用', answer_partial:'回答仅覆盖部分内容'}
+  for(const key of observation?.limitations || []) {
+    if(limits[key] && !parts.includes(limits[key])) parts.push(limits[key])
+  }
+  if(observation?.supplement_cited!=null) parts.push(observation.supplement_cited?'已引用补读原文':'未引用补读原文')
   if (citations!=null) parts.push(citations+' 条依据')
   if (sources!=null) parts.push(sources+' 份来源')
   return parts.join(' · ')

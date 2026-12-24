@@ -63,6 +63,7 @@ class Answer(Contract):
 
 class State(TypedDict, total=False):
     agent_action: str
+    separate_note_list: bool
     prepare_generation: bool
     selected_page: int
     overview: bool
@@ -151,6 +152,9 @@ class AnswerClientModel:
                 )
         elif task in ("route", "answer"):
             prompt = ROUTE_PROMPT if task == "route" else ANSWER_PROMPT
+            if task == "answer" and data.get("separate_note_list"):
+                prompt += ("工作台单独列出关联笔记。你只回答原文问题，不评论笔记数量、存在与否或笔记内容。"
+                           "证据来自原件，不能当作笔记。证据编号只放在 evidence_ids。")
         else:
             raise KnowledgeError("CHAT_MODEL_CONTRACT", "未知的模型任务。", 422)
         # Trim old dialogue first. Never remove current evidence, change the question,
@@ -423,6 +427,8 @@ def build_graph(service, actor, model, stage, guard, observe, *, authorized_pres
         if state.get("overview"):
             question += "。按资料分别概述，只看到了各 PDF 首页或 Markdown 开头摘录。按 S 编号区分来源，指出概述范围。"
         data = {"question": question, "history": state["history"], "evidence": [wire(e) for e in evidence]}
+        if state.get("separate_note_list"):
+            data["separate_note_list"] = True
         if state.get("retrieval", {}).get("mode") == "enhanced" and (
                 state.get("anchors") or not NUMBERED_OBJECT.search(question)):
             data["retrieval_mode"] = "enhanced"
@@ -462,10 +468,30 @@ def build_graph(service, actor, model, stage, guard, observe, *, authorized_pres
             return _outcome("insufficient", reason="invalid_or_missing_citations")
         refs = list(dict.fromkeys(ref for p in paragraphs for ref in p.evidence_ids))
         retrieval = state.get("retrieval", {})
-        incomplete = retrieval.get("status") == "partial" or retrieval.get("complete") is False
-        status = "partial" if incomplete or len(paragraphs) != len(output.paragraphs) or state["budget_limited"] else output.status
-        return _outcome(status, paragraphs=[p.model_dump() for p in paragraphs],
-                        evidence=[allowed[key] for key in refs], budget_limited=state["budget_limited"])
+        # An overview intentionally reads only the opening. This is not an index
+        # failure. Keep every applicable cause rather than guessing from a count.
+        limits = []
+        if state.get("overview"):
+            limits.append("opening_only")
+        else:
+            if retrieval.get("complete") is False:
+                limits.append("index_incomplete")
+            if state["budget_limited"]:
+                limits.append("evidence_budget")
+        if retrieval.get("status") == "partial":
+            limits.append("retrieval_partial")
+        if len(paragraphs) != len(output.paragraphs):
+            limits.append("paragraph_filtered")
+        if output.status == "partial":
+            limits.append("answer_partial")
+        status = "partial" if limits else output.status
+        result = _outcome(status, paragraphs=[p.model_dump() for p in paragraphs],
+                          evidence=[allowed[key] for key in refs], budget_limited=state["budget_limited"])
+        if limits:
+            result["outcome"]["limitations"] = limits
+        if "supplement-1" in allowed:
+            result["outcome"]["supplement_cited"] = "supplement-1" in refs
+        return result
 
     graph = StateGraph(State)
     for name, node in (("resolve", resolve), ("search", search), ("read", read), ("answer", answer),

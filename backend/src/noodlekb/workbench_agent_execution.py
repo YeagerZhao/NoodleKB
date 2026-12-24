@@ -21,6 +21,7 @@ from .workbench_organization import get_plan
 
 class AgentState(TypedDict, total=False):
     step: dict
+    step_source: str
     observations: list[dict]
     last: dict
     related_notes: dict

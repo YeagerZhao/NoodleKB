@@ -20,6 +20,14 @@ def adapt_result(step, result, *, scope_size, related_notes) -> ToolResult:
         outcome = dict(outcome, items=related_notes)
 
     observation = dict(**step, status=status)
+    if outcome.get("limitations"):
+        observation["limitations"] = outcome["limitations"]
+    if status == "insufficient" and outcome.get("reason") in {
+        "no_evidence", "evidence_budget", "invalid_or_missing_citations", "model_found_no_support"
+    }:
+        observation["reason"] = outcome["reason"]
+    if "supplement_cited" in outcome:
+        observation["supplement_cited"] = outcome["supplement_cited"]
     retrieval = outcome.get("retrieval", {})
     if "status" in retrieval:
         receipt = dict(status=retrieval["status"], index_complete=retrieval.get("complete", False))

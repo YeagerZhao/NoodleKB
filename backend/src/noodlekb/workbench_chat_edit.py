@@ -256,7 +256,7 @@ def check_current_source(service, actor, scope):
 
 
 def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, observe,
-                     question, scope, target, turn_id, *, task=None, tools=None):
+                     question, scope, target, turn_id, *, task=None, tools=None, selected_page=None):
     from langgraph.graph import END, START, StateGraph
     from typing import TypedDict
 
@@ -285,8 +285,20 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
         except KnowledgeError:
             return {"status": "needs_clarification", "reason": "CHAT_EDIT_SECTION"}
         heads = [head]
+        if task.get("conditional"):
+            # The editor sees just one heading, identified by Markdown line.
+            # Carry the verified branch and ordinal across the tool boundary.
+            question += (f"\n已核实当前原件只有一篇关联的正式笔记，修改条件成立。已定位第{number}节"
+                         f"（section={pinned} 是起始行号）。只按用户的修改要求给出该节预览。")
         initial_steps.append(Step(action="read_note_section", section=pinned))
-        if "页" not in question and not re.search(r"\bpage\b", question, re.I):
+        # A single requested source page is already bound by the outer turn.
+        # Read it under the same version and scope checks as any other page.
+        if selected_page:
+            bounds = note["source_scope"]
+            if "page_start" not in bounds or not bounds["page_start"] <= selected_page <= bounds["page_end"]:
+                return {"status": "needs_clarification", "reason": "CHAT_EDIT_SOURCE"}
+            initial_steps.append(Step(action="read_source_page", page=selected_page))
+        elif "页" not in question and not re.search(r"\bpage\b", question, re.I):
             for page_hint in _page_hints(notes, actor, task, note, head, body):
                 initial_steps.append(Step(action="read_source_page", page=page_hint))
     headings = [{"section": h["line_start"], "path": h["section_path"]} for h in heads

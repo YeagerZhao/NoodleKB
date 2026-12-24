@@ -235,6 +235,11 @@ def run(args, book):
                  "lookup_in_scope": lambda *_: route("lookup"),
                  "generation_source": lambda s, a, scope: route("prepare:" + sources(scope))}
         }
+        # Checkpoint-aware versions reload a plan when crossing a node boundary.
+        # Resolve it from the same fixture, including on the stateless test path.
+        if (src / "noodlekb/workbench_agent_execution.py").is_file():
+            from noodlekb import workbench_agent_execution
+            adapters[workbench_agent_execution] = {"get_plan": plan}
         for module, functions in adapters.items():
             for name, fn in functions.items():
                 stack.enter_context(patch.object(module, name, fn))

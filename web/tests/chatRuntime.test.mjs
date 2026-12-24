@@ -21,6 +21,16 @@ test('retrieval receipts distinguish vector hits, evidence support and incomplet
   assert.doesNotMatch(retrievalLabel({mode:'enhanced'}), /支持|命中/)
 })
 
+test('partial causes distinguish limited reads and unsupported paragraphs without repeating index status', () => {
+  const observation={limitations:['index_incomplete','paragraph_filtered'],supplement_cited:false,
+    retrieval:{status:'matched',index_complete:false}}
+  const label=decisionResult({mode:'enhanced',observation,result:'partial'},'部分有据')
+  assert.equal(label.match(/索引不完整/g)?.length,1)
+  assert.match(label,/过滤空段或无效引用/)
+  assert.match(label,/未引用补读原文/)
+  assert.doesNotMatch(decisionResult({result:'partial',observation:{limitations:['opening_only']}},'概览'),/索引|预算/)
+})
+
 test('decision coverage keeps question numbers and counts final sources separately from citations', () => {
   const observation={citations:4,sources:2,retrieval:{status:'partial',index_complete:false,
     questions:[{id:2,status:'matched'},{id:3,status:'partial'},{id:4,status:'no_match'}]}}

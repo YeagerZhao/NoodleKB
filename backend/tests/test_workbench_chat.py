@@ -263,6 +263,7 @@ def test_budget_drop_not_reported_as_retrieval_miss_and_partial_keeps_valid_para
         handle = client.post(f"{BASE}/turns", headers=OWNER, json=body("partial", [a])).json()
         result = public(client, handle)["result"]
         assert result["status"] == "partial" and len(result["paragraphs"]) == 1
+        assert "paragraph_filtered" in result["limitations"]
         assert "Unverified table claim" not in str(result)
         assert "Uncited assertion" not in str(result)
         monkeypatch.setattr("noodlekb.workbench_chat_graph.search_in_scope",

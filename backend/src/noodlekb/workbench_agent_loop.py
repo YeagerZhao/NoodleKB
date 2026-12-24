@@ -49,7 +49,7 @@ DESCRIPTIONS = {
     "clarify": "没有安全可行的操作或对象有歧义，请用户澄清。",
     "find_items": {
         "files": "仅列出目录、收件箱文件名。要分类建议或预览时不用它。",
-        "notes": "查原文已关联的正式笔记数量与清单。不能代替阅读原文。",
+        "notes": "查关联的正式笔记数量与清单。仅问数量或清单时拿到结果即 finish，无需再读正文。",
         "filter": "按用户关键词筛出这批已归位资料里匹配的文件，返回匹配数量。",
         "lookup": "仅找资料或笔记卡片，不回答问题。优先按引号内关键词定位。",
     },
@@ -94,7 +94,7 @@ class Step(Contract):
     page: int | None = Field(default=None, ge=1, le=1_000_000)
     anchor: int | None = Field(default=None, ge=1)
     question_id: int | None = Field(default=None, ge=1, le=3)
-    then: Literal["search_knowledge", "overview"] | None = None
+    then: Literal["search_knowledge", "overview", "notes", "finish"] | None = None
 
 
 def _page(text):
@@ -103,6 +103,14 @@ def _page(text):
         return int(match[1] or match[2])
     values = re.findall(rf"第?\s*({_NUMBER})\s*页", text)
     return _number(values[0]) if len(values) == 1 else None
+
+
+def _edit_source_page(text):
+    """Only prefetch an explicit source page. Leave lengths and ranges to the editor."""
+    if re.search(r"(?:不要|不用|别|禁止|无需|除|不看)[^，。；,;]*页", text):
+        return None
+    if re.search(rf"(?:原文|原件|课件|文档|资料|PDF|对照|参考|依据|参照)\s*的?\s*第\s*{_NUMBER}\s*页(?!\s*[-–—~至到])", text, re.I):
+        return _page(text)
 
 
 def _note_proposal(command):
@@ -290,7 +298,7 @@ class ModelLoop:
 
     def offers_compound_read(self, options):
         r = self.rt
-        return (not r.steps and not r.goals and "notes" in options.get("find_items", [])
+        return (not r.steps and r.limit >= 2 and not r.goals and "notes" in options.get("find_items", [])
                 and "search_knowledge" in options and len(r.scope) == 1)
 
     def _decision_payload(self, state, options):
@@ -330,21 +338,27 @@ class ModelLoop:
              **({"page": self.page} if mode == "page" else {})}
             for name, modes in options.items() for mode in (modes or [None])
         ]
+        if "plan" in state and not r.goals and "overview" in options.get("read_content", []):
+            context["scope"] += "。若概述已归位资料就是最后一项，用 overview 带 then=finish。"
+            payload["allowed_outputs"].append(dict(action="read_content", mode="overview", then="finish"))
+        if ("enhanced" in options.get("search_knowledge", []) and r.context
+                and "plan" not in state and not self.binding):
+            payload["allowed_outputs"].extend(
+                dict(action="search_knowledge", mode="enhanced", anchor=i) for i in r.context.anchors)
         # The model may commit to two independent read goals in one decision.
         # A single source, no writes, no new search text, no inherited authority.
         if self.offers_compound_read(options):
-            context["compound"] = ("明确同时要求列出已有笔记和依据原文查证时，先选 find_items/notes，"
-                                   "带 then=search_knowledge；同时要求原文概述用 then=overview。"
-                                   "只问一项时不带 then。笔记是否存在不影响另一项。")
+            context["compound"] = ("明确同时要关联笔记清单和原文答案时，按要求顺序带 then 声明另一项。"
+                                   "先查笔记用 then=search_knowledge（概述用 overview），先查原文用 then=notes。"
+                                   "只问一项不带 then。清单为空也要独立回答原文。")
             followups = ["search_knowledge"]
             if "overview" in options.get("read_content", []):
                 followups.append("overview")
             payload["allowed_outputs"].extend(
                 dict(action="find_items", mode="notes", then=goal) for goal in followups)
-        if ("enhanced" in options.get("search_knowledge", []) and r.context
-                and "plan" not in state and not self.binding):
             payload["allowed_outputs"].extend(
-                dict(action="search_knowledge", mode="enhanced", anchor=i) for i in r.context.anchors)
+                dict(step, then="notes") for step in list(payload["allowed_outputs"])
+                if step["action"] == "search_knowledge")
         return payload
 
     def decide(self, state):
@@ -363,6 +377,12 @@ class ModelLoop:
         options = self._remaining_options(state)
         if len(options) == 1:
             return stop("select_sources" if not r.scope else "CHAT_PLAN_SCOPE")
+        if r.binding.get("confirmed_preview") and r.edit_target and "propose_note_edit" in options:
+            return {"step": {"action": "propose_note_edit"}, "step_source": "runtime"}
+        # The previous decision already chose both reads. Recheck admission after
+        # recovery, without asking a second model to confirm the exact same list.
+        if state.get("step", {}).get("then") == "notes" and "notes" in options.get("find_items", []):
+            return {"step": {"action": "find_items", "mode": "notes"}, "step_source": "runtime"}
         payload = self._decision_payload(state, options)
         step = self._choose(payload)
         if step is None:
@@ -379,11 +399,18 @@ class ModelLoop:
             return {"outcome": state["last"]}
         if selected not in payload["allowed_outputs"]:
             return stop("CHAT_RUNTIME_LIMIT" if r.steps >= r.limit else "CHAT_MODEL_CONTRACT")
-        if step.then:
-            r.goals.update({"notes": "pending", step.then: "pending"})
+        if step.then == "finish":
+            # Complete only after the chosen read actually returns a receipt.
+            r.goals[step.mode] = "pending"
+        elif step.then:
+            other = step.action if step.then == "notes" else step.then
+            r.goals.update({"notes": "pending", other: "pending"})
         if step.action in ("finish", "clarify"):
             r.control.append({"action": step.action, "selected_by": "model"})
             if step.action == "finish":
+                return {"outcome": state["last"]}
+            if state.get("last", {}).get("status") == "insufficient" and "items" in state["last"]:
+                r.control.append({"action": "retain", "selected_by": "runtime"})
                 return {"outcome": state["last"]}
             if (not self.inspect and not self.term and state.get("step", {}).get("action") == "search_knowledge"
                     and state.get("last", {}).get("paragraphs") and state["last"].get("evidence")):
@@ -392,7 +419,7 @@ class ModelLoop:
             return stop("CHAT_CONTINUE_AMBIGUOUS" if self.note_refs and len(self.note_refs) > 1
                         else "ambiguous_request")
         self.choices = sum(max(1, len(m)) for name, m in options.items() if name not in ("clarify", "finish"))
-        return {"step": selected}
+        return {"step": selected, "step_source": "model"}
 
     def _choose(self, payload):
         r = self.rt
@@ -488,7 +515,8 @@ class ModelLoop:
         """Bind reads and proposals to eligible revisions from this exact plan."""
         r = self.rt
         action, mode = step["action"], step.get("mode")
-        args = dict(question=self.goal, request=self.request, selected_by="model", agent_action=action)
+        args = dict(question=self.goal, request=self.request, selected_by=state.get("step_source", "model"),
+                    agent_action=action)
         if action == "search_knowledge" and mode:
             args.update(search_mode=mode, anchor=step.get("anchor"))
             if mode == "enhanced":
@@ -541,7 +569,10 @@ class ModelLoop:
         if action == "propose_note_edit":
             if self.inspect:
                 args["question"] = r.binding.get("instruction") or self.goal
+            args["selected_page"] = _edit_source_page(args["question"])
             return r.edit(args)
+        if step.get("then") == "notes" or self._related_notes(state) is not None:
+            args["separate_note_list"] = True
         if mode == "page":
             args["selected_page"] = step["page"]
         args["read_action"] = ("generate" if action == "prepare_generation" else
@@ -575,7 +606,8 @@ class ModelLoop:
         # cannot discharge the obligation to check for notes.
         optional_miss = (status == "insufficient" and action not in r.goals
                          and "pending" in r.goals.values() and outcome.get("reason") == "no_evidence")
-        if status in BLOCKING and not (escalate or optional_miss):
+        list_after_miss = status == "insufficient" and observation.get("then") == "notes"
+        if status in BLOCKING and not (escalate or optional_miss or list_after_miss):
             return {"outcome": outcome}
         delta = {}
         if escalate:
@@ -595,6 +627,15 @@ class ModelLoop:
                 return stop("select_generation_pdf")
             self.inspect = True
         elif action == "find_items" and "items" in outcome:
+            if state["observations"] and state["observations"][-1].get("then") == "notes":
+                combined = dict(state["last"], items=outcome["items"])
+                if r.goals["search_knowledge"] != "pending":
+                    return {"outcome": combined}
+                # Empty Fast result. Keep both the list and the option to stop
+                # or upgrade once, just like the list-first path.
+                r.goals["search_knowledge"] = "partial"
+                return dict(last=combined, related_notes=outcome["items"],
+                            observations=[*state["observations"], observation])
             if observation.get("then"):
                 delta["related_notes"] = outcome["items"]
             if self.inspect and goal == "notes":
@@ -621,7 +662,11 @@ class ModelLoop:
         r.admitted.add(key)
         r.steps += 1
         started = monotonic()
-        record = dict(**step, selected_by="model", choices=self.choices, result="failed")
+        record = dict(**step, selected_by=state.get("step_source", "model"), result="failed")
+        if record["selected_by"] == "model":
+            record["choices"] = self.choices
+        elif step["action"] == "propose_note_edit" and r.binding.get("confirmed_preview"):
+            record["confirmed_preview"] = True
         r.decisions.append(record)
         goal = step["mode"] if step.get("mode") in r.goals else step["action"]
         try:

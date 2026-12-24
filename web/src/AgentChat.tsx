@@ -158,10 +158,11 @@ function RecentConversations({current,choose,rail,disabled}:{current?:string;cho
 type RecordAnswer = (draft:{title:string;markdown:string})=>void
 
 function ToolSteps({steps}:{steps:ToolStep[]}) {
-  return <ol>{steps.map((tool,i)=><li key={i}>{tool.selected_by==='model'?'模型选择':'程序选择'} · {labels[tool.mode || tool.action] || labels[tool.action] || '工具操作'}
+  return <ol>{steps.map((tool,i)=><li key={i}>{tool.selected_by==='model' ? (tool.choices===1?'模型核对':'模型选择')
+    : tool.confirmed_preview ? '按确认继续' : '程序执行'} · {labels[tool.mode || tool.action] || labels[tool.action] || '工具操作'}
     {tool.mode==='gap' && tool.question_id!=null && '（子问 '+tool.question_id+'）'}
     {tool.page!=null && ' 第 '+tool.page+' 页'}
-    {tool.choices!=null && '（可选 '+tool.choices+' 项操作）'}
+    {tool.choices!=null && '（'+tool.choices+' 个业务选项）'}
     {' · '}{decisionResult(tool,labels[tool.result] || issues[tool.result] || states[tool.result] || tool.result)}
     {tool.observation?.count!=null && ' · '+tool.observation.count+(tool.observation.has_more?' 份以上':' 份')}
     {tool.observation?.moved!=null && '，已归位 '+tool.observation.moved+' 份'}
@@ -219,6 +220,8 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
     return file?.relative_path || '固定原文 '+id.slice(0,6)
   }
   const sources=new Set(evidence.map(e=>e.file_id))
+  const readResult = value && <ReadResult value={value} open={open} labelFor={labelFor}/>
+  const notesLast = value?.trace?.decisions?.[0]?.then === 'notes'
   function keepAnswer() {
     // Record an editable personal excerpt. Only server-resolved evidence supplies locators.
     const refs=new Map<string,number>()
@@ -255,7 +258,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
         {value?.timing && <span>{value.timing.total_seconds.toFixed(2)} 秒</span>}
       </div>
       {value?.organization?.message && <p>{value.organization.message}</p>}
-      {value && <ReadResult value={value} open={open} labelFor={labelFor}/>}
+      {!notesLast && readResult}
       {states[turn.status] && !(value?.retrieval?.mode==='overview' && turn.status==='partial') &&
         <p role="status">{value?.reason==='no_evidence' && value.retrieval?.mode==='fast'
           ? 'Fast 没有找到足够相关的片段。可切换到 Enhanced 双语混合检索后再问一次。'
@@ -299,6 +302,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
         return <button type="button" className="inline-cite" key={id} aria-label={'出处 '+(evidence.indexOf(found)+1)+' '+location(ref)} onClick={()=>open(ref)}
           title={citationText(found.quote)}>{evidence.indexOf(found)+1}</button>
       })}</div>)}
+      {notesLast && readResult}
       {!!value?.paragraphs?.length && <>
         <CopyAnswer text={value.paragraphs.map(item=>item.text).join('\n\n')}/>
         {record && <button type="button" className="quiet-button copy-answer" disabled={blocked}

@@ -463,8 +463,14 @@ def install_workbench_chat(app, require_actor, model):
 
         def followup(session, thread_id, selected):
             if request_task:
-                return bind_task(session, actor, thread_id, selected, request_task, permitted=body.allow_generation_cloud,
-                                 browse=selector is not None, origin_id=origin, automatic=bool(body.resume_turn_id))
+                refs, task = bind_task(session, actor, thread_id, selected, request_task,
+                                       permitted=body.allow_generation_cloud, browse=selector is not None,
+                                       origin_id=origin, automatic=bool(body.resume_turn_id))
+                # Only the explicit preview request has both the original turn and a
+                # server-verified saved revision. Typed "continue" still needs interpretation.
+                if body.continuation_turn_id and body.text == "继续" and task.get("resume"):
+                    task["confirmed_preview"] = True
+                return refs, task
             return bind_edit(session, actor, thread_id, selected, number, browse=selector is not None,
                              permitted=body.allow_generation_cloud)
 
