@@ -118,17 +118,15 @@ test('automatic resume after refresh uses one key, the original scope and no wri
     text:'继续',client_turn_id:'resume-original',resume_turn_id:'original'})
 })
 
-test('manual continuation and cancellation target the selected original, even without model consent for cancel', () => {
-  const request=continuationInput(origin,'continue',true)
-  assert.deepEqual(request.selected_sources,[reader])
-  assert.equal(request.continuation_turn_id,'original')
-  assert.equal(request.resume_turn_id,undefined)
-  assert.equal(continuationInput(origin,'continue',false),undefined)
+test('only cancellation can target a paused task explicitly, even without model consent', () => {
+  assert.equal(continuationInput(origin,'continue',true),undefined)
   const cancel=continuationInput(origin,'cancel',false)
+  assert.deepEqual(cancel.selected_sources,[reader])
+  assert.equal(cancel.continuation_turn_id,'original')
+  assert.equal(cancel.resume_turn_id,undefined)
   assert.equal(cancel.text,'取消后续修改')
   assert.equal(cancel.allow_generation_cloud,false)
-  assert.notEqual(cancel.client_turn_id,request.client_turn_id)
-  assert.equal(continuationInput({...origin,status:'forbidden'},'continue',true),undefined)
+  assert.equal(continuationInput({...origin,status:'forbidden'},'cancel',true),undefined)
 })
 
 test('a task query leaves the waiting origin intact and a cancellation disables it immediately', () => {
@@ -138,7 +136,7 @@ test('a task query leaves the waiting origin intact and a cancellation disables 
   const updated=upsertChatTurn(turns,{thread_id:'thread',turn_id:'cancel',status:'task_status',
     result:{continuation:{...origin.result.continuation,state:'cancelled'}}})
   assert.equal(updated[0].result.continuation.state,'cancelled')
-  assert.equal(continuationInput(updated[0],'continue',true),undefined)
+  assert.equal(continuationInput(updated[0],'cancel',true),undefined)
   assert.equal(continuationInput(updated[0],'auto',true),undefined)
   assert.equal(origin.result.continuation.state,'waiting')
 })

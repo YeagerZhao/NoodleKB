@@ -96,13 +96,12 @@ export function statusNoteLink(status:TaskStatus):Evidence|undefined {
   return {...source,note_id,note_revision_id:revision_id}
 }
 
-// Button actions always target the original turn and fixed source, even when
-// the reader or draft has since changed. A manual action gets its own nonce.
-export function continuationInput(turn:ChatTurn, action:'continue'|'cancel'|'auto', cloud:boolean):ChatInput|undefined {
+// Only cancellation and automatic resume bind an explicit generation turn.
+export function continuationInput(turn:ChatTurn, action:'cancel'|'auto', cloud:boolean):ChatInput|undefined {
   const intent=turn.result?.generation, task=turn.result?.continuation
   if (turn.status!=='generation_ready' || !intent || intent.turn_id!==turn.turn_id ||
       task?.state!=='waiting' || task.origin_turn_id!==turn.turn_id ||
-      (!cloud && action!=='cancel') || (action==='auto' && !task.auto)) return
+      (action!=='cancel' && !(action==='auto' && cloud && task.auto))) return
   const {file_id,revision_id,view_id}=intent.source
   if (!file_id || !revision_id || !view_id) return
   return {
@@ -115,7 +114,7 @@ export function continuationInput(turn:ChatTurn, action:'continue'|'cancel'|'aut
 }
 
 // Never poll unsubmitted settings, a query result, or a task in another
-// conversation. If two jobs could be intended, use the explicit buttons.
+// conversation. Don't choose between two possible jobs.
 export function autoOrigin(thread:string|undefined,turns:ChatTurn[],receipts:Record<string,string>) {
   if (!thread || turns.some(turn=>turn.status==='running' || turn.result?.proposal?.state==='pending')) return
   const ready=turns.filter(turn=>turn.thread_id===thread && turn.status==='generation_ready' &&

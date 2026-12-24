@@ -41,7 +41,7 @@ export type LibraryEntry = {file_id:string;relative_path:string;kind:string;revi
   title?:string;note_id?:string;note_revision_id?:string}
 export type ToolStep = {
   action:string;remaining_before?:number;seconds?:number;result:string;selected_by?:'runtime'|'model'
-  mode?:string;then?:'search_knowledge'|'overview'|'notes'|'finish';choices?:number;page?:number;question_id?:number;confirmed_preview?:boolean
+  mode?:string;then?:'search_knowledge'|'overview'|'notes'|'finish';choices?:number;page?:number;question_id?:number
   observation?:{count?:number;has_more?:boolean;moved?:number;citations?:number;sources?:number
     limitations?:string[];supplement_cited?:boolean
     retrieval?:{status:'matched'|'partial'|'no_results';index_complete:boolean

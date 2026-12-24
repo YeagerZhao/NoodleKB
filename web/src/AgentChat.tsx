@@ -159,7 +159,7 @@ type RecordAnswer = (draft:{title:string;markdown:string})=>void
 
 function ToolSteps({steps}:{steps:ToolStep[]}) {
   return <ol>{steps.map((tool,i)=><li key={i}>{tool.selected_by==='model' ? (tool.choices===1?'模型核对':'模型选择')
-    : tool.confirmed_preview ? '按确认继续' : '程序执行'} · {labels[tool.mode || tool.action] || labels[tool.action] || '工具操作'}
+    : '程序执行'} · {labels[tool.mode || tool.action] || labels[tool.action] || '工具操作'}
     {tool.mode==='gap' && tool.question_id!=null && '（子问 '+tool.question_id+'）'}
     {tool.page!=null && ' 第 '+tool.page+' 页'}
     {tool.choices!=null && '（'+tool.choices+' 个业务选项）'}
@@ -634,26 +634,22 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     const waiting=task.state==='waiting'
     const canAct=!locked && !editing && !editTarget && !separatePlan && !organization.hold && !organization.unknown
     const bound=turn.result.generation.job_id || receipts[turn.turn_id]
-    const notSaved=bound && observedJob?.job_id===bound &&
-      resumeReadiness(observedJob,bound,turn.result.generation.source)!=='saved'
     const automatic=task.auto && pending===turn && !attempted.current.has(turn.turn_id)
     const message={cancelled:'已取消后续修改，原生成任务不受影响。',preview:'已产生修改预览。请到后续对话查看处理结果。',
       running:'正在按原要求准备修改预览。',blocked:'未能接续，请核对后续对话和保存结果。',
       waiting:!cloud?'启用模型后可继续准备修改预览。':
         bound && unverified===bound ? '未核实正式保存，请先在底栏查看任务。':
         automatic || task.auto && !bound ? '正式保存后，将在本对话按原要求自动准备差异。确认前不会写入。':
-        '正式保存后可继续准备修改预览。确认前不会写入。'}
-    function act(action:'continue'|'cancel') {
-      const input=continuationInput(turn,action,cloud)
+        '正式保存后，在本对话说「继续修改」即可查看差异。确认前不会写入。'}
+    function cancelFollowup() {
+      const input=continuationInput(turn,'cancel',cloud)
       if (canAct && input) void send(input)
     }
     return <section className="answer-sources task-result" aria-label="后续修改">
       <strong>后续修改 · 第 {task.number} 节</strong>
       <p>{message[task.state]}</p>
       {waiting && <div className="scope-actions">
-        <button type="button" disabled={!canAct || !cloud || !bound || !!notSaved}
-          onClick={()=>act('continue')}>继续预览</button>
-        <button type="button" disabled={!canAct} onClick={()=>act('cancel')}>取消后续修改</button>
+        <button type="button" disabled={!canAct} onClick={cancelFollowup}>取消后续修改</button>
       </div>}
     </section>
   }

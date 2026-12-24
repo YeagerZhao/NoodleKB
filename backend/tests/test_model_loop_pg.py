@@ -198,8 +198,7 @@ def test_auto_resume_requires_both_grants_and_saved_job_before_editing(course, d
     assert len(model.steps) == 2 and counts(database) == (1, 1, 1)
 
 
-@pytest.mark.parametrize("from_button", [True, False])
-def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, database, from_button):
+def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, database):
     client, source, model = course
     model.choose = lambda _: {"action": "prepare_generation"}
     turn = ask(client, cloud_request("pause", source, "生成笔记，保存后等我确认再把第二节改短"), SAME)
@@ -212,15 +211,18 @@ def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, 
     assert len(model.steps) == 1 and not model.editor.calls and counts(database) == (1, 1, 1)
 
     manual = body("manual-preview", [source], "继续", turn["thread_id"]) | {"allow_generation_cloud": True}
-    if from_button:
-        manual["continuation_turn_id"] = turn["turn_id"]
+    # A stale browser must not use the old button to bypass the conversational turn.
+    stale = client.post(BASE + "/turns", headers=SAME, json=manual | {"continuation_turn_id": turn["turn_id"]})
+    assert stale.status_code == 409 and stale.json()["code"] == "CHAT_TASK_CONFLICT"
+    assert public(client, turn, SAME)["result"]["continuation"]["state"] == "waiting"
+    assert len(model.steps) == 1 and not model.editor.calls and counts(database) == (1, 1, 1)
+
     preview = ask(client, manual, SAME)
     assert preview["status"] == "edit_preview"
     assert preview["result"]["task"]["instruction"] == "等我确认再把第二节改短"
     assert "已确认继续准备修改预览" in model.editor.calls[-1]["question"]
-    assert actions(preview) == [("propose_note_edit", "runtime" if from_button else "model")]
-    assert preview["result"]["trace"]["decisions"][0].get("confirmed_preview", False) is from_button
-    assert ask(client, manual, SAME) == preview and len(model.steps) == (1 if from_button else 2)
+    assert actions(preview) == [("propose_note_edit", "model")]
+    assert ask(client, manual, SAME) == preview and len(model.steps) == 2
     assert counts(database) == (1, 1, 1)
 
 

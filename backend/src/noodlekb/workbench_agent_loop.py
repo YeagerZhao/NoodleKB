@@ -377,8 +377,6 @@ class ModelLoop:
         options = self._remaining_options(state)
         if len(options) == 1:
             return stop("select_sources" if not r.scope else "CHAT_PLAN_SCOPE")
-        if r.binding.get("confirmed_preview") and r.edit_target and "propose_note_edit" in options:
-            return {"step": {"action": "propose_note_edit"}, "step_source": "runtime"}
         # The previous decision already chose both reads. Recheck admission after
         # recovery, without asking a second model to confirm the exact same list.
         if state.get("step", {}).get("then") == "notes" and "notes" in options.get("find_items", []):
@@ -665,8 +663,6 @@ class ModelLoop:
         record = dict(**step, selected_by=state.get("step_source", "model"), result="failed")
         if record["selected_by"] == "model":
             record["choices"] = self.choices
-        elif step["action"] == "propose_note_edit" and r.binding.get("confirmed_preview"):
-            record["confirmed_preview"] = True
         r.decisions.append(record)
         goal = step["mode"] if step.get("mode") in r.goals else step["action"]
         try:
