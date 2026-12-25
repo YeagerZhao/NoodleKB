@@ -66,7 +66,7 @@ def test_ordinals_and_followup_use_the_original_plan_not_the_current_directory(m
     assert [i["file_id"] for i in preview["plan"]["items"]] == [d["file_id"] for d in docs]
     assert len(list((root / "00_inbox").iterdir())) == 3
     thread = first["thread_id"]
-    client.agent.step = {"action": "get_task_status"}
+    client.agent.step = {"action": "get_task_status", "position": 3}
     before = ask(client, body("pending", question="第三份为什么没动？", thread=thread))
     pending = organization(before)
     assert pending["position"] == 3 and "尚未执行移动" in pending["message"]
@@ -81,7 +81,7 @@ def test_ordinals_and_followup_use_the_original_plan_not_the_current_directory(m
     assert organization(ask(client, execute)) == moved
     assert sorted(p.name for p in (root / "sources/courses").iterdir()) == ["课程-1.md", "课程-2.md"]
     assert sorted(p.name for p in (root / "00_inbox").iterdir()) == ["课程-0.md", "课程-3.md"]
-    client.agent.step = {"action": "get_task_status"}
+    client.agent.step = {"action": "get_task_status", "position": 3}
     why = organization(ask(client, body("why", question="第三项为什么没移动？", thread=thread)))
     assert why["plan_id"] == preview["plan_id"] and why["position"] == 3
     assert why["plan"] == client.get(PLANS + preview["plan_id"], headers=OWNER).json()
@@ -198,7 +198,7 @@ def test_compound_turn_and_focused_readback_preserve_receipts(database, roots):
         empty = follow("empty", "分别总结刚才归档的资料", browse_scope={"kind": "folder", "folder": "missing"})
         assert empty["status"] == "needs_clarification"
         assert len(model.calls) == 1
-        agent.follow = dict(action="find_items", mode="filter")
+        agent.follow = dict(action="find_items", mode="filter", keywords="Orchid")
         found = follow("find", "找出刚才归档的 Orchid 资料")
         assert organization(found)["selected"] and found["source_count"] == 1
         agent.follow = dict(action="read_content", mode="overview", then="finish")

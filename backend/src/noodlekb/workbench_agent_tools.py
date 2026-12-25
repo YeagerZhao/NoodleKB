@@ -19,7 +19,7 @@ def adapt_result(step, result, *, scope_size, related_notes) -> ToolResult:
             and status in {"answered", "partial", "insufficient"}):
         outcome = dict(outcome, items=related_notes)
 
-    observation = dict(**step, status=status)
+    observation = dict({k: v for k, v in step.items() if k not in {"instruction", "keywords"}}, status=status)
     if outcome.get("limitations"):
         observation["limitations"] = outcome["limitations"]
     if status == "insufficient" and outcome.get("reason") in {

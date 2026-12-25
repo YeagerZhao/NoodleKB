@@ -152,7 +152,7 @@ def test_rejected_slot_shape_uses_same_evidence_and_only_one_more_attempt(databa
             return cmd, usage
 
     model = Reshape()
-    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model, sentences=3)) as client:
         a, _ = library(client, roots)
         markdown = "# Orchid\r\n\r\n## Result\r\n\r\nOld.\r\n\r\n$$x=1$$\r\n\r\nOther.\r\n"
         original = note_body(a) | {"markdown": markdown}
@@ -183,7 +183,7 @@ def test_shorter_edit_gets_one_correction_and_never_saves_a_noop(database, roots
             return cmd, usage
 
     model = Shorten()
-    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model, shorter=True)) as client:
         source, _, saved, original = fixture(client, roots)
         target = {k: saved[k] for k in ("note_id", "revision_id")}
         request = body("shorten", [source], "把 Result 改短") | {"edit_target": target, "allow_generation_cloud": True}
@@ -208,11 +208,11 @@ def test_prose_does_not_create_a_new_section():
 def test_nested_edit_preserves_section_boundaries_and_keeps_math_in_place():
     original = "# A\r\n## B\r\n\r\n### X\r\n\r\nLong $x$ here.\r\n\r\n### Y\r\nLong $y$ there.\r\n## C\r\nEnd.\r\n"
     left, before, right, _ = section_parts(original, 2)
-    after = _rewrite(before, ["$x$.", "$y$."], "\r\n", "缩短成两句话", True)
+    after = _rewrite(before, ["$x$.", "$y$."], "\r\n", 2, True)
     assert left + after + right == original.replace("Long $x$ here.", "$x$.").replace("Long $y$ there.", "$y$.")
     for bad in ("flat", ["$x$."], ["$x$.", " "], ["$y$.", "$x$."], ["$x$.", "### Z\n$y$."]):
         with pytest.raises(KnowledgeError):
-            _rewrite(before, bad, "\r\n", "", False)
+            _rewrite(before, bad, "\r\n", None, False)
 
 
 def test_parent_edit_does_not_replace_a_figure():
@@ -224,18 +224,18 @@ def test_parent_edit_does_not_replace_a_figure():
 @pytest.mark.parametrize("table", ["| x | y |\n|---|---|\n| 1 | 2 |", "a | b\n---|---\n1 | 2"])
 def test_only_plain_prose_is_editable_around_a_table(table):
     body = "### Data\n" + table + "\n### Result\n- A long explanation."
-    assert _rewrite(body, ["Short."], "\n", "", False) == body.replace("A long explanation.", "Short.")
+    assert _rewrite(body, ["Short."], "\n", None, False) == body.replace("A long explanation.", "Short.")
     with pytest.raises(KnowledgeError):
-        _rewrite(body, "Flatten everything.", "\n", "", False)
+        _rewrite(body, "Flatten everything.", "\n", None, False)
 
 
 def test_derivation_keeps_inline_and_display_math_without_asking_model_to_copy():
     text = "Intro.\r\n\r\n$$\r\nx < y\r\n$$\r\n\r\nGiven $x$ and $y$.\r\n- Conclude."
     assert [text[a:b] for a, b, _ in _prose_slots(text)] == ["Intro.", "Conclude."]
-    out = _rewrite(text, ["I.", "C."], "\r\n", "保留公式", True)
+    out = _rewrite(text, ["I.", "C."], "\r\n", None, True)
     assert out == text.replace("Intro.", "I.").replace("Conclude.", "C.")
     with pytest.raises(KnowledgeError):
-        _rewrite(text, ["I.", "Added $z$."], "\r\n", "保留公式", True)
+        _rewrite(text, ["I.", "Added $z$."], "\r\n", None, True)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")

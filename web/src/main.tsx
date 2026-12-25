@@ -124,7 +124,7 @@ function ModelAccess({ enter }: {enter(session:Session):void}) {
   </section></main>
 }
 
-function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
+function Workbench({ session, onEnd, onSession }: { session: Session; onEnd(): void; onSession(value: Session): void }) {
   const owner=session.role==='owner'
   const [list,setList]=useState<Project[] | undefined>(owner ? undefined : [])
   const [current,setCurrent]=useState<Project>()
@@ -165,11 +165,11 @@ function Workbench({ session, onEnd }: { session: Session; onEnd(): void }) {
   }
   // Remount on project change so the old chat, scope and job receipts never cross projects.
   return <Desktop key={current?.id||'library'} projects={{list,current,choose,update,error}} initialLibrary={library}
-    session={session} onEnd={onEnd}/>
+    session={session} onSession={onSession} onEnd={onEnd}/>
 }
 
-function Desktop({session,onEnd,projects,initialLibrary}:{
-  session:Session;onEnd():void;projects:ProjectsState;initialLibrary:boolean
+function Desktop({session,onEnd,onSession,projects,initialLibrary}:{
+  session:Session;onEnd():void;onSession(value:Session):void;projects:ProjectsState;initialLibrary:boolean
 }){
   const project=projects.current
   const [talk,setTalk]=useState(session.role==='owner'&&!initialLibrary)
@@ -405,13 +405,21 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
     finally { setSigningOut(false) }
   }
 
+  async function restrictSession() {
+    if (!window.confirm('关闭本次登录的模型授权？已提交的后台任务不会取消。重新授权需要退出并重新登录。')) return
+    setSigningOut(true)
+    try { onSession(await api.chooseModels(false)) }
+    catch (error) { window.alert(errorText(error)) }
+    finally { setSigningOut(false) }
+  }
+
   return <div className={'workbench-app'+(discovery&&!chatHome?' with-discovery':'')+(chatHome?' chat-home':'')+(rail?' rail-open':'')}>
   {/* Keep external dialogs and their one-time token mounted when the rail collapses on resize. */}
   {chatHome&&<>
     {railCompact&&rail&&<button className="rail-scrim" aria-label="关闭侧栏" onClick={()=>setRail(false)}/>}
     <SpaceRail hidden={!rail} projects={projects} show={show} slot={setThreadSlot} cloud={cloud} open={openEvidence} refresh={refresh}
       library={()=>project?projects.choose():setTalk(false)} signOut={()=>void signOut()} disabled={signingOut||!!organization.hold}
-      collapse={()=>setRail(false)}/>
+      collapse={()=>setRail(false)} restrictSession={restrictSession}/>
   </>}
   {space&&<SpaceDialog panel={space} projects={projects} close={()=>setSpace(undefined)} hidden={behindReader&&Boolean(page)}
     open={item=>{if(page)setSpace(undefined);else setBehindReader(true);openEvidence(item)}} files={files} cloud={cloud}
@@ -455,7 +463,9 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
             const markdown = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
             if (token === localRead.current) visit({local:{name:file.name,markdown}})
           } catch { if (token === localRead.current) setNotice('无法读取此文件，请使用 UTF-8 Markdown。') }
-        }} /><button aria-label="打开本地 Markdown" title="打开本地 Markdown" onClick={() => picker.current?.click()}><Icon name="file" size={16}/><span>打开本地 Markdown</span></button><span className="identity">{owner ? (cloud ? '本人 · 模型已授权' : '本人 · 仅本地') : '只读'}</span>
+        }} /><button aria-label="打开本地 Markdown" title="打开本地 Markdown" onClick={() => picker.current?.click()}><Icon name="file" size={16}/><span>打开本地 Markdown</span></button>
+        {cloud ? <button type="button" className="identity" disabled={signingOut} onClick={restrictSession}>关闭模型授权</button> :
+          <span className="identity">{owner?'本人 · 仅本地':'只读'}</span>}
         <button className="logout" title="退出" aria-label="退出" onClick={signOut} disabled={signingOut}><Icon name="exit"/></button>
         {!discovery && <button type="button" className="assistant-toggle" aria-label="展开资料助手" title="展开资料助手 (Ctrl+Shift+L)" aria-expanded={false} aria-controls="workbench-discovery"
           onClick={toggleDiscovery}><Icon name="rightPanel"/>资料助手</button>}</div>
@@ -578,7 +588,7 @@ function App() {
     <h1>未能连接工作台</h1><p role="alert">{connectionError}</p><button onClick={restore}>重试</button>
   </section></main>
   if (session?.role === 'owner' && session.cloud === undefined) return <ModelAccess enter={setSession}/>
-  if (session) return <Workbench session={session} onEnd={() => {setNotice('');setSession(undefined)}} />
+  if (session) return <Workbench onSession={setSession} session={session} onEnd={() => {setNotice('');setSession(undefined)}} />
   if (location.pathname === '/access') return <ManualAccess onLogin={setSession} />
   return <Launcher onLogin={setSession} notice={notice} />
 }

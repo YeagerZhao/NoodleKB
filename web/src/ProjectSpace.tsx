@@ -40,9 +40,9 @@ export function ProjectThreads({project,thread,epoch,choose,disabled}:{
   </div>
 }
 
-export function SpaceRail({projects,show,slot,library,signOut,cloud,collapse,disabled,open,refresh,hidden}:{
+export function SpaceRail({projects,show,slot,library,signOut,restrictSession,cloud,collapse,disabled,open,refresh,hidden}:{
   projects:ProjectsState;show(panel:SpacePanel):void;slot(node:HTMLElement|null):void;library():void;signOut():void;cloud:boolean
-  collapse():void;disabled:boolean;open(item:Evidence):void;refresh():void;hidden:boolean
+  restrictSession():void;collapse():void;disabled:boolean;open(item:Evidence):void;refresh():void;hidden:boolean
 }){
   const {current,list}=projects
   const nameCounts=new Map<string,number>()
@@ -70,7 +70,9 @@ export function SpaceRail({projects,show,slot,library,signOut,cloud,collapse,dis
     </div> : <button className="rail-shortcut" disabled={disabled} onClick={()=>show('create')}><Icon name="folder"/>创建第一个项目</button>}
     <section className="space-history" ref={slot} aria-label="会话历史"/>
     <footer><HostActivity projectId={current?.id} open={open} refreshFiles={refresh}/>
-      <div className="project-flex"><small>本人 · {cloud?'模型已授权':'仅本地'}</small>
+      <div className="project-flex">{cloud ?
+        <button type="button" className="quiet-button" disabled={disabled} onClick={restrictSession}>关闭模型授权</button>
+        : <small>本人 · 仅本地</small>}
         <button type="button" className="quiet-button" title="退出登录" aria-label="退出登录" onClick={signOut}><Icon name="exit"/></button></div>
     </footer>
   </nav>

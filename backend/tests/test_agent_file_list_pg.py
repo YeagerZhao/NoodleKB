@@ -23,7 +23,7 @@ def test_list_matches_every_completed_source_then_limits_overview(database, root
         first = ask(client, body("move", question="按规则整理收件箱"))
         thread = first["thread_id"]
         agent.step = dict(action="get_task_status")
-        agent.follow = dict(action="find_items", mode="filter")
+        agent.follow = dict(action="find_items", mode="filter", keywords="Orchid")
         listing = ask(client, body("list", [], "找出刚才归档的 Orchid 资料", thread))
         assert listing["status"] == "organization" and listing["source_count"] == 6
         lines = listing["result"]["organization"]["message"].splitlines()[1:]

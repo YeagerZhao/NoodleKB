@@ -11,8 +11,6 @@ from .generation_models import GenerationJob
 from .note_contracts import prepare_input
 from .workbench_chat_edit import section_parts
 from .workbench_chat_evidence import SOURCE_KEYS
-from .workbench_chat_followup import edit_request
-from .workbench_chat_graph import GENERATE_NOTE
 from .workbench_chat_store import CHAT_GENERATION_PREFIX, authorized, last_focus, owner, turns
 
 
@@ -21,42 +19,29 @@ class TaskRequest:
     action: str
     kind: str = ""
     number: int = 0
-    instruction: str = ""
-    auto: bool = False
 
 
-_AFTER = re.compile(r"[,，。；;!！]?(?:等)?(?:正式)?(?:保存|生成|完成)(?:完成|成功|好)?(?:以|之)?后[,，]?(?:请)?(?:再)?(?:自动)?")
+# Extra veto before *any* provider sees text. Session consent remains authoritative.
+_NO_SEND = re.compile(
+    r"仅(?:在)?本地|只在本地|(?:^|[，。；,;])(?:请)?离线(?:$|[，。；,;]|处理|查|找|读|搜|运行|使用|操作|模式|整理|回答)"
+    r"|(?:不要?|别|禁止|不允许|无需|勿|不得|不能|切勿)[^。！？；;\n]*?"
+    r"(?:联网|外发|上传|上云|调用|用模型|(?:发|发送|传|提交|交)(?:送)?(?:给|到|至)(?:外部|云|大?模型|第三方|AI))"
+    r"|(?:do\s*not|don['’]?t|never)[^.;!?]*(?:upload|send|share|call|cloud)|local\s*only", re.I)
+
 
 def local_only(text):
-    return bool(re.search(r"仅本地|只在本地|离线|(?:不要?|别|禁止|不允许|无需|勿)(?:再)?(?:联网|外发|上传|上云|调用|用模型|发给模型|发到云端)",
-                          re.sub(r"\s+", "", text)))
+    return bool(_NO_SEND.search(re.sub(r"\s+", "", text)))
 
 
-def task_request(text):
-    """Only bind explicit continuation controls. Ordinary turns go to the model."""
-    command = re.sub(r"\s+", "", text).rstrip("。.!！")
-    def original(start, length):
-        # Preserve spaces in quoted text, English terminology and formulas.
-        offsets = [i for i, c in enumerate(text) if not c.isspace()]
-        return text[offsets[start]:offsets[start + length - 1] + 1]
+def continuation(question, step, turn_id):
+    """A model may point at a user's words, never author future instructions."""
+    instruction = step["instruction"].strip()
+    if not instruction or instruction not in question:
+        raise KnowledgeError("CHAT_MODEL_CONTRACT", "后续要求必须引用本轮原话。", 422)
+    pause = re.search(r"等我|等确认|先问|暂停|手动|不要自动|别自动|确认后|允许后|点头|同意后|先别|先不", question)
+    return dict(state="waiting", origin_turn_id=turn_id, number=step["section"],
+                instruction=instruction, auto=step["after_save"] == "auto" and not pause)
 
-    if re.fullmatch(r"(?:请)?(?:帮我)?(?:取消|停止|放弃)(?:这次|刚才的?)?(?:接续|后续|后面的?|接下来的?)"
-                    r"(?:的)?(?:修改|改写|编辑|修改预览|任务)?", command):
-        return TaskRequest("cancel")
-    if re.fullmatch(r"(?:请)?(?:帮我)?继续(?:刚才的?|上次的?)?(?:任务|修改|编辑|后续修改|后续编辑|准备修改预览)?", command):
-        return TaskRequest("resume")
-    # Never truncate an unsupported command before handing it to the edit workflow.
-    parts = _AFTER.split(command, maxsplit=1)
-    if len(parts) == 2 and GENERATE_NOTE.fullmatch(parts[0]):
-        instruction = parts[1]
-        number = edit_request(instruction)
-        if (not number or number <= 0 or re.search("共享|删除|移动|覆盖|自动保存|直接保存|并保存|再生成|取消", instruction)):
-            return TaskRequest("clarify")
-        if local_only(command):
-            return TaskRequest("clarify")
-        auto = not re.search("等我|先问我|暂停|手动|不要自动|别自动|确认后", instruction)
-        return TaskRequest("generate_then_edit", number=number,
-                           instruction=original(len(command) - len(instruction), len(instruction)), auto=auto)
 
 def bind_task(session, actor, thread_id, selected, request, *, permitted, browse, origin_id=None, automatic=False):
     """Called only for a new turn. Resolve a unique target using server-owned rows."""
@@ -67,20 +52,8 @@ def bind_task(session, actor, thread_id, selected, request, *, permitted, browse
 
     if not actor.is_owner:
         return stop("CHAT_CONTINUE_PERMISSION")
-    if request.action == "clarify":
-        return stop("CHAT_TASK_CONFLICT")
     if browse or len(selected) > 1:
         return stop("CHAT_CONTINUE_SCOPE")
-    if request.action == "inspect_notes":
-        if not selected:
-            return stop("select_generation_pdf")
-        return selected, {"action": "inspect_notes", "number": request.number, "instruction": request.instruction}
-    if request.action == "generate_then_edit":
-        if not selected:
-            return stop("select_generation_pdf")
-        return selected, {"action": "prepare", "number": request.number, "instruction": request.instruction,
-                          "auto": request.auto and permitted}
-
     in_thread = (turns.c.owner_id == owner(actor)) & (turns.c.thread_id == thread_id)
     stmt = select(turns.c.turn_id, turns.c.scope, turns.c.status, turns.c.result).where(in_thread)
     if selected:

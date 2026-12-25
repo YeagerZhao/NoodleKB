@@ -15,7 +15,7 @@ from .access import Actor, OWNER
 from .answers import AnswerError
 from .errors import KnowledgeError
 from .workbench_agent import Runtime, stop
-from .workbench_agent_tasks import TaskRequest, bind_task, edit_status, generation_status, local_only, task_request
+from .workbench_agent_tasks import TaskRequest, bind_task, edit_status, generation_status, local_only
 from .workbench_agent_loop import ACTION_LIMIT, enabled
 from .workbench_chat_edit import MAX_TOOLS, Target, check_current_source, decide_proposal
 from .workbench_chat_evidence import MAX_SOURCES, SOURCE_KEYS, snapshot_scope
@@ -128,7 +128,8 @@ def _termination(outcome, runtime):
 
 def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False,
                  notes=None, edit_target=None, authorized_preset=None, *, folder=None, following=False,
-                 allow_cloud=False, session_guard=None, expected_plan=None, generation=None, project=None, project_turn=None, reading_note=None):
+                 allow_cloud=False, session_guard=None, expected_plan=None, generation=None, project=None,
+                 project_turn=None, reading_note=None, watch=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -139,10 +140,6 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     task = binding if not action and binding else None
     tools = []
     decisions = []
-    if binding.get("conditional"):
-        decision = dict(action="find_items", selected_by="runtime", result="empty" if action == "prepare" else "found")
-        decisions.append(decision)
-        tools.append(decision)
     meter = dict(start=start, previous=0, calls=[], sends=0)
     runtime = None
 
@@ -206,14 +203,18 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                 runtime.project_turn = project_turn
                 if followup and len(scope) == 1 and not browse_scope:
                     def note_status(kind, number):
+                        request = TaskRequest("cancel") if kind == "cancel" else TaskRequest("task_status", kind, number or 0)
                         with Session(store.engine) as session:
-                            _, target = bind_task(session, actor, handle["thread_id"], scope,
-                                                  TaskRequest("task_status", kind=kind, number=number or 0),
+                            _, target = bind_task(session, actor, handle["thread_id"], scope, request,
                                                   permitted=allow_cloud, browse=False)
                         if target.get("reason"):
                             return stop(target["reason"])
                         detail = _read_task(store, generation, notes, actor, target, scope)
-                        return {"outcome": {"status": "task_status", "task_status": detail}}
+                        receipt = {"status": "task_status", "task_status": detail}
+                        if kind == "cancel":
+                            receipt["continuation"] = dict(state="cancelled", origin_turn_id=target["from_turn_id"],
+                                                           number=target["number"], auto=False)
+                        return {"outcome": receipt}
                     runtime.note_status = note_status
                 goal = question if action else binding.get("instruction", question)
                 if binding.get("manual_continue"):
@@ -242,10 +243,9 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
         status = "failed"
         outcome = {"status": status, "reason": "CHAT_EXECUTION_FAILED"}
     end = monotonic()
-    if status == "generation_ready" and action == "prepare" and binding.get("number"):
-        outcome["continuation"] = dict(state="waiting", origin_turn_id=turn_id, number=binding["number"],
-                                       instruction=binding["instruction"], auto=binding["auto"])
-    elif status != "forbidden" and (binding.get("resume") or (action == "cancel" and status == "task_status")):
+    if status == "generation_ready" and outcome.get("continuation", {}).get("auto") and watch:
+        watch()
+    if status != "forbidden" and (binding.get("resume") or (action == "cancel" and status == "task_status")):
         state = "cancelled" if action == "cancel" else "preview" if status == "edit_preview" else "blocked"
         outcome["continuation"] = dict(state=state, origin_turn_id=binding["from_turn_id"],
                                        number=binding["number"], auto=False)
@@ -462,18 +462,17 @@ def install_workbench_chat(app, require_actor, model):
             selector = body.browse_scope.checked_actor(actor)
         browse_key = None if selector is None else {"browse": body.browse_scope.kind,
                                                     "folder": selector.folder_retrieval}
-        request_task = None if project_turn else task_request(body.text)
         origin = body.resume_turn_id or body.continuation_turn_id
+        request_task = None
         if origin:
-            # Only automatic resume and cancellation target a specific generation turn.
-            # A conversational follow-up resolves its target under the thread lock.
-            if (not body.thread_id or len(scope) != 1 or body.edit_target or not request_task
-                    or request_task.action != ("resume" if body.resume_turn_id else "cancel")
-                    or (body.resume_turn_id and (body.continuation_turn_id or body.text != "继续"
-                        or body.client_turn_id != "resume-" + origin))):
+            # Explicit UI commands are bound to a receipt. Free text always goes to Decide.
+            resume = bool(body.resume_turn_id)
+            if (not body.thread_id or len(scope) != 1 or body.edit_target or selector is not None
+                    or (resume and (body.continuation_turn_id or body.text != "继续"
+                                    or body.client_turn_id != "resume-" + origin))
+                    or (not resume and body.text != "取消后续修改")):
                 raise KnowledgeError("CHAT_TASK_CONFLICT", "接续请求未绑定原始任务。", 409)
-        if request_task and body.edit_target is not None:
-            raise KnowledgeError("CHAT_TASK_CONFLICT", "请先退出指定笔记的编辑，再切换任务。", 409)
+            request_task = TaskRequest("resume" if resume else "cancel")
 
         def followup(session, thread_id, selected):
             return bind_task(session, actor, thread_id, selected, request_task,
@@ -523,9 +522,11 @@ def install_workbench_chat(app, require_actor, model):
             resolve_task=followup if request_task else None,
             edit_target=body.edit_target.model_dump(exclude_none=True) if body.edit_target else None)
         if execution_id is not None:
-            binding = (handle.get("result") or {}).get("task") or {}
-            if binding.get("action") == "prepare" and binding.get("auto") and "authorization" not in request.headers:
-                app.state.browser_sessions.watch_publication(request, handle["turn_id"])
+            if body.allow_generation_cloud and "authorization" not in request.headers:
+                def watch():
+                    app.state.browser_sessions.watch_publication(request, handle["turn_id"])
+            else:
+                watch = None
 
             def session_guard():
                 if "authorization" not in request.headers:
@@ -541,7 +542,7 @@ def install_workbench_chat(app, require_actor, model):
                                 following=body.following_source, allow_cloud=body.allow_generation_cloud,
                                 session_guard=session_guard, expected_plan=context_key.get("expected_plan"),
                                 generation=app.state.generation, project=project, project_turn=project_turn,
-                                reading_note=body.reading_note)
+                                reading_note=body.reading_note, watch=watch)
         return JSONResponse(present(actor, handle), status_code=202, headers={"Cache-Control": "no-store"})
 
 

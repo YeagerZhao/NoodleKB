@@ -14,22 +14,10 @@ from .workbench_chat_evidence import (
 )
 
 MAX_PAGE_CHARS = 10_000
-PAGE_REQUEST = re.compile(
-    r"^(?:(?:请|能不能|能否|可以)?(?:帮我)?(?:打开|查看|读|回读|跳到|跳转到|翻到|展开)"
-    r"(?:它的|这份资料的|原文)?第?\s*([0-9]{1,7})\s*页(?:就行|即可|吗)?"
-    r"(?:[？?，,。](?:我想|想要)?(?:对照|照着|看看|读)?原(?:句|文)(?:读|核对)?)?"
-    r"|(?:open|read)\s+page\s+([0-9]{1,7}))[。.!！?？]?\s*$", re.I)
-LOOKUP = re.compile(r"^(?:请)?(?:帮我)?(?:在(?:当前|这个)文件夹(?:里|中)?)?(?:找出|找到|找一下|查找|检索|搜索|列出|找)\s*(.+?)\s*$", re.I)
 NUMBERED_OBJECT = re.compile(r"\b(?:table|fig(?:ure)?\.?)\s*\d+|(?:第\s*)?[图表]\s*\d+", re.I)
 NUMERIC_COMPARISON = re.compile(
     r"计算|求值|算例|相差|比较|对比|区别|差异|(?:哪|谁).{0,12}更|\b(?:calculat\w+|compar\w+|differ\w+|greater|smaller)\b",
     re.I)
-NOTE_SUFFIX = re.compile(r"^(?:有关|包含|提到|标题含)?\s*(.+?)\s*(?:的)?(?:笔记|学习笔记)$")
-PDF_REFERENCE = r"(?:(?:这份|这个|当前|选中|所选|这篇)(?:的)?)?(?:PDF|资料|文档|课件|论文)"
-GENERATE_NOTE = re.compile(
-    rf"(?:请)?(?:帮我|给我)?(?:(?:把|将|为|根据|用|基于)?{PDF_REFERENCE})?"
-    rf"(?:再|重新)?(?:生成|整理成|整理|制作|写)(?:一下)?(?:一篇|一份|一个)?"
-    rf"(?:{PDF_REFERENCE}的)?(?:中文)?(?:学习|复习|课程)?笔记[。！!]?", re.I)
 
 
 class Model(Protocol):
@@ -259,15 +247,8 @@ def build_graph(service, actor, model, stage, guard, observe, *, authorized_pres
             if page < 1:
                 return _outcome("needs_clarification", reason="invalid_page")
             return {"route": Route(action="read", source=1, page=page), "explicit_page": True}
-        if action == "find_items":
-            match = LOOKUP.fullmatch(question.rstrip("。！!"))
-            phrase = re.search(r'[「“"]([^」”"]+)[」”"]', question)
-            term = (match[1] if match else phrase[1] if phrase else question).strip(' 「」“”"')
-            note = NOTE_SUFFIX.fullmatch(term)
-            if note:
-                term = note[1].strip(' 「」“”"')
-            if term and term != "笔记":
-                return {"route": Route(action="search"), "lookup": (term, "notes" if note else "sources")}
+        if action == "find_items" and state.get("lookup"):
+            return {"route": Route(action="search")}
         return _outcome("needs_clarification", reason="ambiguous_request")
 
     def search(state):

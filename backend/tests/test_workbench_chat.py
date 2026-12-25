@@ -313,7 +313,7 @@ def test_folder_lookup_retry_replays_snapshot(database, roots):
     from test_note_api import create_note, note_body
 
     model = FakeModel()
-    agent = ScriptedAgent("find_items", model, mode="lookup")
+    agent = ScriptedAgent("find_items", model, mode="lookup", keywords="Orchid", target="notes")
     with client_for(database, roots, agent) as client:
         service = client.app.state.service
         docs = {}

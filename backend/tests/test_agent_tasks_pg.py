@@ -18,6 +18,8 @@ from test_workbench_session import SAME, login_with_models
 
 
 COMPOSITE = "把这份课件生成笔记。保存后，把第二节压缩成三句话，公式别动，先给我看差异。"
+CHAIN = dict(action="prepare_generation", section=2, after_save="auto",
+             instruction="把第二节压缩成三句话，公式别动，先给我看差异。")
 CONDITIONAL = "如果这份课件有正式笔记，就把第二节改短，否则准备生成笔记。"
 
 
@@ -101,6 +103,7 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
         source, first = start(client, roots)
         previous = generate(client, source, first)
         thread = first["thread_id"]
+        model.decision = CHAIN
         second = ask(client, body("next", [source], COMPOSITE, thread) | {"allow_generation_cloud": True}, SAME)
         assert second["status"] == "generation_ready" and not model.calls, second
         assert second["result"]["continuation"]["auto"]
@@ -124,6 +127,7 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
         assert resolve(client, preview, "recover").status_code == 409
         assert len(model.calls) == 2 and counts(database) == (2, 2, 2)
         assert status(client, model, source, second, "pending", "刚才那篇笔记的第二节改短了吗？", kind="edit")["state"] == "pending"
+        model.decision = dict(action="get_task_status", mode="edit", section=1)
         wrong = ask(client, body("wrong", [source], "刚才那篇笔记的第一节改短了吗？", thread), SAME)
         assert wrong["result"]["reason"] == "CHAT_EDIT_SECTION" and len(model.calls) == 2
         service = client.app.state.notes
@@ -166,9 +170,9 @@ def test_unresolved_controls_survive_history_window_until_rejected_or_cancelled(
         thread = first["thread_id"]
         generate(client, source, first)
         monkeypatch.setattr("noodlekb.workbench_chat_edit.PROPOSAL_TTL", timedelta(seconds=-1))
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         preview = ask(client, follow(first), SAME)
-        model.decision = dict(action="prepare_generation")
+        model.decision = CHAIN
         pending = ask(client, body("prepare", [source], COMPOSITE, thread) | {"allow_generation_cloud": True}, SAME)
         assert preview["status"] == "edit_preview" and pending["result"]["continuation"]["state"] == "waiting"
         store = ChatStore(database)
@@ -208,14 +212,15 @@ def test_conditional_zero_one_or_several_and_cancel_pending_goal(database, roots
         one = conditional("one")
         assert one["status"] == "edit_preview", one
         assert one["result"]["proposal"]["base_revision"] == saved["result"]["revision_id"]
-        model.decision = dict(action="prepare_generation")
+        model.decision = CHAIN
         pending = ask(client, body("next", [source], COMPOSITE) | {"allow_generation_cloud": True}, SAME)
         thread = pending["thread_id"]
         cancel = body("stop", [source], "取消后续修改", thread) | {"continuation_turn_id": pending["turn_id"]}
         assert ask(client, cancel, SAME)["result"]["continuation"]["state"] == "cancelled"
         generate(client, source, pending, "notes/other.md")
         assert client.post(BASE + "/turns", json=resume(pending, source), headers=SAME).status_code == 409
-        assert ask(client, body("later", [source], "继续", thread), SAME)["result"]["reason"] == "CHAT_CONTINUE_MISSING"
+        model.decision = dict(action="propose_note_edit", resume=True)
+        assert ask(client, body("later", [source], "继续", thread), SAME)["status"] == "needs_clarification"
         assert conditional("many")["result"]["reason"] == "CHAT_CONTINUE_AMBIGUOUS"
         assert len(model.calls) == 2 and counts(database) == (2, 2, 2)
 
@@ -228,8 +233,10 @@ def test_manual_continue_after_refresh_rechecks_permission_and_target(database, 
         source = source_pdf(client, roots)
         client.app.state.generation.model = FakeGenerationModel()
         request = body("generate", [source], "生成笔记，完成后把第一节改短，保留出处")
+        model.decision = dict(action="prepare_generation", section=1, after_save="wait", instruction="把第一节改短，保留出处")
         origin = ask(client, request | {"allow_generation_cloud": True}, SAME)
         thread = origin["thread_id"]
+        model.decision = dict(action="propose_note_edit", resume=True)
         assert ask(client, body("too-early", [source], "继续", thread) | {"allow_generation_cloud": True},
                    SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         generate(client, source, origin)
@@ -237,7 +244,7 @@ def test_manual_continue_after_refresh_rechecks_permission_and_target(database, 
         assert public(client, origin, SAME)["result"]["continuation"]["state"] == "waiting"
         denied = body("denied", [source], "继续", thread) | {"allow_generation_cloud": False}
         assert client.post(BASE + "/turns", headers=SAME, json=denied).status_code == 403
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", resume=True)
         manual = body("manual", [source], "继续", thread) | {"allow_generation_cloud": True}
         preview = ask(client, manual, SAME)
         assert preview["status"] == "edit_preview", preview
@@ -252,8 +259,10 @@ def test_automatic_resume_cannot_cross_thread_scope_or_reuse_authority(database,
         login_with_models(client)
         source = source_pdf(client, roots)
         client.app.state.generation.model = FakeGenerationModel()
+        model.decision = CHAIN
         origin = ask(client, body("active", [source], COMPOSITE) | {"allow_generation_cloud": True}, SAME)
         generate(client, source, origin)
+        model.decision = dict(action="prepare_generation")
         elsewhere = ask(client, body("elsewhere", [source], "生成笔记"), SAME)
         payload = resume(origin, source)
         for reject in ({"thread_id": elsewhere["thread_id"]}, {"allow_generation_cloud": False},
@@ -265,6 +274,7 @@ def test_automatic_resume_cannot_cross_thread_scope_or_reuse_authority(database,
         other = client.app.state.service.sync_markdown(file.name)
         ask(client, body("switch", [other], "生成笔记", origin["thread_id"]), SAME)
         assert client.post(BASE + "/turns", json=payload, headers=SAME).status_code == 409
+        model.decision = dict(action="propose_note_edit", resume=True)
         implicit = ask(client, body("focus", [], "继续", origin["thread_id"]) | {"allow_generation_cloud": True}, SAME)
-        assert implicit["result"]["reason"] == "CHAT_CONTINUE_SCOPE"
+        assert implicit["status"] == "needs_clarification" and not implicit["result"].get("proposal")
         assert counts(database) == (1, 1, 1) and not model.calls

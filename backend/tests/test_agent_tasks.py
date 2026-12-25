@@ -2,30 +2,17 @@
 import pytest
 
 from noodlekb.errors import KnowledgeError
-from noodlekb.workbench_agent_tasks import task_request
+from noodlekb.workbench_agent_tasks import continuation
 from noodlekb.workbench_chat_edit import replacement_text
-from noodlekb.workbench_chat_followup import edit_request
 
 
-def test_future_edit_preserves_word_spacing_and_does_not_capture_an_existing_note():
-    text = "生成笔记，保存后，把第二节改成三句话，保留 support vector 术语，公式别动。"
-    task = task_request(text)
-    assert task.auto and task.number == 2 and "support vector" in task.instruction
-    assert edit_request(text) is None
-    assert task_request("生成笔记，保存后等我确认再把第二节改短").auto is False
-    assert task_request("生成笔记，完成后把第一节改短，再共享文件").action == "clarify"
-    assert task_request("生成笔记，完成后把第1节和第2节改短").action == "clarify"
-    assert task_request("把刚生成的笔记第二节改短，保留出处") is None
-    assert edit_request("把刚生成的笔记第二节改短，保留出处") == 2
-
-
-def test_task_status_does_not_replace_document_questions_or_search():
-    for text in ("手册中的修改如何保存？", "原文提到的笔记能自动保存吗？", "查找含保存的笔记",
-                 "笔记里提到了哪些概念？", "文中的数据是如何生成的？", "第三项为什么没有归位？"):
-        assert task_request(text) is None
-    for text in ("刚才那篇笔记生成到哪一步了？", "刚生成的笔记保存了吗？", "我刚才生成的笔记存了吗？",
-                 "刚才改的保存了吗", "刚才那篇笔记的第二节改短了吗？", "如果有笔记就修改第二节，否则生成笔记"):
-        assert task_request(text) is None
+def test_model_cannot_invent_an_instruction_or_override_a_pause():
+    step = dict(section=2, instruction="保留 support vector 术语", after_save="auto")
+    question = "出稿后先等我确认，第二节保留 support vector 术语"
+    request = continuation(question, step, "origin")
+    assert not request["auto"] and request["instruction"] == step["instruction"]
+    with pytest.raises(KnowledgeError):
+        continuation(question, dict(step, instruction="改写整篇"), "origin")
 
 
 def test_preserved_formulas_protect_order_and_values_without_allowing_new_markup():
@@ -39,9 +26,9 @@ def test_preserved_formulas_protect_order_and_values_without_allowing_new_markup
 
 def test_explicit_sentence_request_ignores_math_and_decimals():
     text = "取 $a=1.2$。误差 0.05。结束！"
-    assert replacement_text(text, "\n", question="压缩成三句话") == text
+    assert replacement_text(text, "\n", sentences=3) == text
     with pytest.raises(KnowledgeError, match="句数"):
-        replacement_text(text, "\n", question="改为两句话")
+        replacement_text(text, "\n", sentences=2)
 
 
 def test_edited_note_reuses_page_mapping_only_for_an_unchanged_section(monkeypatch):

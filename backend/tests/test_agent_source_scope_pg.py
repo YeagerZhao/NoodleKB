@@ -52,7 +52,7 @@ def test_reader_navigation_cannot_retarget_a_folder_or_resurrect_old_sources(dat
         weak = ask(client, body("reset", [], "分别介绍它们的主要内容", thread))
         assert weak["status"] == "needs_clarification"
         assert "get_task_status" not in agent.calls[-1]["available_actions"]
-        agent.step = dict(action="find_items", mode="files")
+        agent.step = dict(action="find_items", mode="files", target="sources")
         agent.follow = dict(action="finish")
         listing = ask(client, body("sources", [], "只列出sources里的文件", thread))
         items = listing["result"]["items"]

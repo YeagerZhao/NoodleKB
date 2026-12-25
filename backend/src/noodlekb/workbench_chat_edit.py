@@ -16,7 +16,7 @@ from .note_models import NoteRevision
 from .note_files import require_note_edit_supported
 from .retrieval import check_retrieval_scope
 from .workbench_chat_evidence import SOURCE_KEYS, read_source_page, search_in_scope
-from .workbench_chat_followup import _number, source_pages
+from .workbench_chat_followup import source_pages
 from .workbench_chat_graph import Contract, Model, _page_evidence
 from .workbench_chat_store import authorize_turn, missing, owner, project, turns
 
@@ -135,7 +135,7 @@ _MATH = re.compile(r"\$\$.+?\$\$|(?<!\\)\$(?:\\.|[^$\\\n])+\$|\\\(.+?\\\)|\\\[.+
 _TABLE = re.compile(r"(?m)^[ \t]*\|?[ \t]*:?-+:?[ \t]*\|[ \t]*(?::?-+|$)")
 
 
-def replacement_text(value, separator, *, keep_math_from=None, question=""):
+def replacement_text(value, separator, *, keep_math_from=None, sentences=None):
     value = value.replace("\r\n", "\n").strip()
     check = value
     if keep_math_from is not None:
@@ -146,18 +146,11 @@ def replacement_text(value, separator, *, keep_math_from=None, question=""):
     if (not value or any(ord(c) < 32 and c not in "\n\t" for c in value)
             or re.search(r"[\u2028\u2029\x85]|!\[|<|(?m-s:^\s*(?:#|`{3,}|~{3,}|[-=]{3,}\s*$|\[[^\]]+\]:))", check)):
         raise _fail("CHAT_EDIT_PATCH", "补丁只能替换小节正文，不能引入标题、图片或结构块。")
-    _check_sentences(value, question)
+    _check_sentences(value, sentences)
     return value.replace("\n", separator)
 
 
-def _sentence_target(question):
-    count = re.search(r"(?:压缩|改写|精简|缩短|改|写)(?:成|为)([一二两三四五六七八九十]|\d{1,2})句话(?!以内|左右|以上|以下)",
-                      "".join(question.split()))
-    return _number(count[1]) if count else None
-
-
-def _check_sentences(value, question):
-    target = _sentence_target(question)
+def _check_sentences(value, target):
     if target is None:
         return
     blocks = [value] if isinstance(value, str) else value
@@ -211,16 +204,16 @@ def _prose_slots(body):
     return slots
 
 
-def _rewrite(body, replacement, separator, question, preserve):
+def _rewrite(body, replacement, separator, sentences, preserve):
     slots = _prose_slots(body)
     if not slots and isinstance(replacement, str):
-        return replacement_text(replacement, separator, keep_math_from=body if preserve else None, question=question)
+        return replacement_text(replacement, separator, keep_math_from=body if preserve else None, sentences=sentences)
     if (not slots or not isinstance(replacement, list) or len(slots) != len(replacement)
             or sum(map(len, replacement)) > 3000):
         raise _fail("CHAT_EDIT_PATCH", "改写未与原小节逐项对应，原稿未改动。")
     # Check sentence counts across the whole request, but validate each block
     # independently so that a formula cannot jump to a different subsection.
-    _check_sentences(replacement, question)
+    _check_sentences(replacement, sentences)
     result = body
     for (start, end, _), value in reversed(list(zip(slots, replacement))):
         patch = replacement_text(value, separator, keep_math_from=body[start:end])
@@ -271,7 +264,7 @@ def check_current_source(service, actor, scope):
 
 
 def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, observe,
-                     question, scope, target, turn_id, *, task=None, tools=None, selected_page=None):
+                     question, scope, target, turn_id, *, task=None, tools=None, selected_page=None, constraints=None):
     from langgraph.graph import END, START, StateGraph
     from typing import TypedDict
 
@@ -282,9 +275,10 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
     if note["revision_id"] != target.revision_id:
         raise _fail("NOTE_VERSION_CONFLICT", "笔记已更新，请重新打开。", 409)
     check_source(note, scope)
-    shorten = bool(re.search(r"改短|缩短|精简|压缩(?:到|至|成|为)", question)
-                   and not re.search(r"(?:不要|不用|无需|别|禁止).{0,4}(?:改短|缩短|精简|压缩)", question))
-    conclusion = "核心结论" in question and bool(re.search(r"(只改|仅改|改写|修改|改成|改为|精简|缩短|压缩)", question))
+    constraints = constraints or {}
+    shorten = constraints.get("shorter")
+    conclusion = constraints.get("conclusion")
+    total = constraints.get("sentences")
     heads = _headings(note["markdown"])
     initial_steps = []
     if task:
@@ -313,7 +307,7 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
             if "page_start" not in bounds or not bounds["page_start"] <= selected_page <= bounds["page_end"]:
                 return {"status": "needs_clarification", "reason": "CHAT_EDIT_SOURCE"}
             initial_steps.append(Step(action="read_source_page", page=selected_page))
-        elif "页" not in question and not re.search(r"\bpage\b", question, re.I):
+        else:
             for page_hint in _page_hints(notes, actor, task, note, head, body):
                 initial_steps.append(Step(action="read_source_page", page=page_hint))
     headings = [{"section": h["line_start"], "path": h["section_path"]} for h in heads
@@ -419,7 +413,6 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
                 observation["body"] = body
             if shorten:
                 observation["edit_goal"] = "删掉重复、铺垫和回述，直接陈述有据的要点。可编辑正文合计必须比原文短。"
-            total = _sentence_target(question)
             if total is not None:
                 observation["total_sentences"] = total
                 if slots and total >= len(slots):
@@ -435,7 +428,7 @@ def build_edit_graph(service, notes, actor, model: Model | None, stage, guard, o
             if not state.get("section") or not set(cmd.evidence_ids) <= state["evidence"].keys():
                 raise _fail("CHAT_EDIT_PATCH", "请先读目标小节，并使用本轮真实证据。")
             _, before, _, head = section_parts(note["markdown"], state["section"], conclusion=conclusion)
-            after = _rewrite(before, cmd.replacement, "\r\n" if "\r\n" in note["markdown"] else "\n", question, True)
+            after = _rewrite(before, cmd.replacement, "\r\n" if "\r\n" in note["markdown"] else "\n", total, True)
             if before.split() == after.split():
                 raise _fail("CHAT_EDIT_NO_CHANGE", "返回的正文与原文相同。请按用户要求实际改写，要求改短时删去冗余，保留关键事实和原有结构。")
             if shorten:

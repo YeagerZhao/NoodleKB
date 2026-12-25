@@ -41,7 +41,12 @@ def test_numeric_reasoning_only_on_supported_enhanced_comparisons():
 def test_enhanced_answers_read_the_rest_of_one_hit_page_and_follow_up_in_scope(database, roots, monkeypatch):
     from test_model_loop_pg import DecisionModel
 
-    model = DecisionModel(lambda data: {"action": "finish" if data["observations"] else "search_knowledge"})
+    def choose(data):
+        if data["observations"]:
+            return {"action": "finish"}
+        return next((s for s in data["allowed_outputs"] if "anchor" in s), {"action": "search_knowledge"})
+
+    model = DecisionModel(choose)
     searches = []
 
     def search(service, actor, scope, query, preset, guard):
@@ -130,7 +135,7 @@ def test_workbench_reuses_fast_only_with_query_consent(database, roots):
         assert provider.calls[-1]["input"] == [query2]
 
         before = len(model.calls)
-        agent.step = dict(action="find_items", mode="lookup")
+        agent.step = dict(action="find_items", mode="lookup", keywords="Orchid")
         _, lookup = submit("lookup", "找 Orchid", consent=True)
         assert lookup["status"] == "found" and len(model.calls) == before
         assert len(provider.calls) == 2

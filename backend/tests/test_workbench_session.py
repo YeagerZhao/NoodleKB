@@ -40,6 +40,17 @@ def test_model_permission_is_bound_to_owner_session_not_chat_text(database, root
         assert client.get(SESSION).json()["cloud"] is False
         login_with_models(client)
         assert client.get(SESSION).json()["cloud"] is True
+        for text in ("请不要把我的课件上传到云端", "不要把这段话发给模型"):
+            denied = client.post("/v1/workbench/chat/turns", headers=SAME, json={
+                "text": text, "selected_sources": [], "client_turn_id": "veto", "allow_generation_cloud": True})
+            assert denied.status_code == 403 and denied.json()["code"] == "CHAT_LOCAL_ONLY"
+        assert client.get("/v1/workbench/chat/receipts/veto").status_code == 404
+        assert client.put(url, headers=SAME, json={"cloud": False}).status_code == 200
+        assert client.get(SESSION).json()["cloud"] is False
+        assert client.put(url, headers=SAME, json=payload).status_code == 409
+        stale = client.post("/v1/workbench/chat/turns", headers=SAME, json={
+            "text": "继续", "selected_sources": [], "client_turn_id": "stale", "allow_generation_cloud": True})
+        assert stale.status_code == 403 and stale.json()["code"] == "WEB_CLOUD_DISABLED"
         client.delete(SESSION, headers=SAME)
         login(client, OWNER_KEY)
         assert "cloud" not in client.get(SESSION).json()

@@ -212,9 +212,11 @@ class BrowserSessions:
                 raise KnowledgeError("AUTH_REQUIRED", "请先登录工作台。", 401)
             if session.client_digest is not None:
                 raise KnowledgeError("OWNER_REQUIRED", "仅本人可授权模型。", 403)
-            if session.cloud is not None and session.cloud != cloud:
-                raise KnowledgeError("WEB_PERMISSION_SET", "本次登录已选择权限，请退出后重新选择。", 409)
-            self._sessions[key] = replace(session, cloud=cloud)
+            # The owner can withdraw consent during a session. Expanding it
+            # still requires a fresh login, including from a stale browser tab.
+            if session.cloud is False and cloud:
+                raise KnowledgeError("WEB_PERMISSION_SET", "请退出后重新登录并授权模型。", 409)
+            self._sessions[key] = replace(session, cloud=cloud, followups=session.followups if cloud else set())
 
     def authenticate(self, request, access):
         origin = _origin(request)

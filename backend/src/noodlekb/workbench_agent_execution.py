@@ -48,7 +48,7 @@ def _progress(c):
                  previous=meter["previous"] + monotonic() - meter["start"])
     return dict(usage=usage, steps=r.steps, goals=dict(r.goals), admitted=[dict(key) for key in r.admitted],
                 scope=r.scope, previous=r.previous, organization=r.organization, choices=c.choices,
-                batch=asdict(c.batch) if c.batch else None, inspect=c.inspect, note_refs=c.note_refs,
+                batch=asdict(c.batch) if c.batch else None, pending_edit=c.pending, note_refs=c.note_refs,
                 decisions=r.decisions.copy(), tools=r.tools.copy(), control=r.control.copy(),
                 task=r.task, edit=r.edit_target.model_dump() if r.edit_target else None,
                 termination=r.termination, org_trace=r.org_trace)
@@ -68,7 +68,7 @@ def _restore(c, data):
     r.task, r.termination = data["task"], data["termination"]
     r.edit_target = Target.model_validate(data["edit"]) if data["edit"] else None
     r.decisions[:], r.tools[:], r.control[:] = data["decisions"], data["tools"], data["control"]
-    c.inspect, c.choices = data["inspect"], data["choices"]
+    c.pending, c.choices = data.get("pending_edit", False), data["choices"]
     if data["batch"]:
         c.batch = RequestPlan(**data["batch"])
     if data["note_refs"] is not None:
@@ -190,7 +190,7 @@ def _durable(c):
     r = c.rt
     if not isinstance(r.store, ChatStore):
         return False
-    if r.recovering or r.project_turn or r.goals or c.binding or r.edit_target or c.ref:
+    if r.recovering or r.project_turn or r.goals or c.binding or r.edit_target:
         return True
     # Use the same menu as the decision node, independent of prompt language.
     # Pin the first choice before running a potential write or a joint read.

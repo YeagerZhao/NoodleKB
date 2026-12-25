@@ -96,7 +96,7 @@ def test_explicit_plan_and_implicit_followup_survive(chat):
 
 
 def test_overview_size_and_count_mismatch_stop_before_sending(chat):
-    assert chat.run("请分别总结这两份资料", (B,))["reason"] == "CHAT_SELECTION_COUNT"
+    assert chat.run("请分别总结这两份资料", (B,), steps=[dict(overview, count=2)])["reason"] == "CHAT_SELECTION_COUNT"
     six = tuple((str(i), "r", "v") for i in range(6))
     assert chat.run("请分别总结这些资料", six)["reason"] == "CHAT_OVERVIEW_LIMIT"
     assert all(c.args[0] == "agent_step" for c in chat.model.invoke.call_args_list)
@@ -128,7 +128,7 @@ def test_weak_reference_cannot_revert_to_old_plan_after_reading_elsewhere(chat):
 
 
 def test_scope_mismatch_cannot_be_overridden_by_a_model(chat):
-    assert chat.run("请分别简述这三份资料")["reason"] == "CHAT_SELECTION_COUNT"
+    assert chat.run("请分别简述这三份资料", steps=[dict(overview, count=3)])["reason"] == "CHAT_SELECTION_COUNT"
     result = chat.run("按规则整理收件箱里的这三份文件，再总结已归位的资料", steps=move)
     assert result["reason"] == "CHAT_PLAN_SCOPE"
     agent.run_command.assert_not_called()
@@ -143,7 +143,7 @@ def test_model_cannot_expand_read_tools_or_supply_targets(chat, unexpected):
     task, data = chat.model.invoke.call_args.args
     assert task == "agent_step"
     assert "search_knowledge" in data["available_actions"]
-    assert "plan_organization" not in data["available_actions"]
+    assert "plan_organization" in data["available_actions"]  # Model may propose, never grant authority.
     agent.run_command.assert_not_called()
     chat.store.bind_context.assert_not_called()
 

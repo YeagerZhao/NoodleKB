@@ -4,7 +4,7 @@ import os
 import pytest
 
 from noodlekb.access import OWNER as OWNER_ACTOR
-from noodlekb.workbench_chat_followup import edit_request, source_pages
+from noodlekb.workbench_chat_followup import source_pages
 from noodlekb.workbench_chat_store import ChatStore
 from test_generation_api import FakeGenerationModel, source_pdf
 from test_workbench_chat import BASE, KEYS, authorized_turn as body, client_for
@@ -13,16 +13,6 @@ from test_workbench_chat_generation import GEN, ask, settings
 from test_workbench_session import SAME, login_with_models
 
 windows = pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
-
-
-def test_direct_section_request_only():
-    assert edit_request("请把刚才那篇的第 2 节改短") == 2
-    assert edit_request("精简第十二节") == 12
-    assert edit_request("继续精简这一节") == -1
-    assert edit_request("修改第一节和第二节") == 0
-    assert edit_request("改短另一篇的第二节") == 0
-    for text in ("如何修改第二节？", "不要改写第一节", "生成笔记", "第二节讲了什么"):
-        assert edit_request(text) is None
 
 
 def test_prefetch_requires_unambiguous_manifest_and_room_to_propose():
@@ -98,7 +88,7 @@ def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blo
     store = ChatStore(database)
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         job = generate(client, source, first)
         thread = first["thread_id"]
 
@@ -125,7 +115,7 @@ def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blo
         assert resolve(client, preview, "reject").status_code == 200
         model.decision = dict(action="prepare_generation")
         second = ask(client, body("again", [source], "再生成一份笔记", thread), SAME)
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         assert ask(client, follow(first, "early"), SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         generate(client, source, second, "notes/second.md")
         assert ask(client, follow(first, "two"), SAME)["result"]["reason"] == "CHAT_CONTINUE_AMBIGUOUS"
@@ -137,7 +127,7 @@ def test_confirm_recover_repeat_and_stale(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         assert ask(client, follow(first, "early"), SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         job = generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
@@ -161,6 +151,7 @@ def test_confirm_recover_repeat_and_stale(database, roots):
         assert ask(client, follow(first), SAME) == saved
         assert resolve(client, pending, "confirm").json() == saved
         assert len(model.calls) == 2
+        model.decision = dict(action="propose_note_edit")
         next_turn = ask(client, follow(first, "next", "继续精简这一节"), SAME)
         assert next_turn["result"]["proposal"]["before"] == "Short 2."
         assert next_turn["result"]["task"]["revision_id"] == receipt["revision_id"]
@@ -182,7 +173,7 @@ def test_ambiguity_and_tool_limits(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
         original = path.read_bytes()
@@ -191,7 +182,9 @@ def test_ambiguity_and_tool_limits(database, roots):
         all_docs = follow(first, "all", docs=[]) | {"browse_scope": {"kind": "all"}}
         assert ask(client, all_docs, SAME)["status"] == "needs_clarification"
         missing = follow(first, "missing", "精简第九节")
+        model.decision = dict(action="propose_note_edit", section=9)
         assert ask(client, missing, SAME)["result"]["reason"] == "CHAT_EDIT_SECTION"
+        model.decision = dict(action="propose_note_edit", section=2)
         assert not model.calls
         # A proposal before reading any evidence is outside the available tool set.
         for mode, reason, count in [("unknown", "CHAT_MODEL_CONTRACT", 1), ("invent", "CHAT_MODEL_CONTRACT", 1),
@@ -217,7 +210,7 @@ def test_changed_pdf_blocks_confirm_and_resume(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
-        model.decision = dict(action="propose_note_edit")
+        model.decision = dict(action="propose_note_edit", section=2)
         generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
         original = path.read_bytes()

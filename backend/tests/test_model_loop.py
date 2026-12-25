@@ -232,7 +232,7 @@ def test_same_evidence_stops_without_a_second_attempt(monkeypatch):
 
 
 def test_unfamiliar_card_request_can_select_literal_term_from_current_scope(monkeypatch):
-    r = runtime(monkeypatch, dict(action="find_items", mode="lookup"), dict(action="finish"))
+    r = runtime(monkeypatch, dict(action="find_items", mode="lookup", keywords="Orchid"), dict(action="finish"))
     qa.lookup_in_scope.side_effect = None
     qa.lookup_in_scope.return_value = [{"title": "Index"}]
     assert r.invoke("能把含有「Orchid」的资料卡给我吗？")["status"] == "found"
@@ -240,24 +240,24 @@ def test_unfamiliar_card_request_can_select_literal_term_from_current_scope(monk
     assert not qa.search_preset_in_scope.called
 
 
-@pytest.mark.parametrize("page", [None, 4, 5])
-def test_page_binding_cannot_be_changed_by_model(monkeypatch, page):
-    step = {"action": "read_content", "mode": "page"}
-    if page is not None:
-        step["page"] = page
+@pytest.mark.parametrize("params,expected", [
+    ({"page": 3}, 3), ({"page": -2}, 37), ({}, None), ({"page": 0}, None)])
+def test_page_arguments_use_only_the_selected_revision(monkeypatch, params, expected):
+    step = dict(action="read_content", mode="page", **params)
     r = runtime(monkeypatch, step, {"action": "finish"})
-    read = Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE]))
+    read = Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE], page_count=38))
     monkeypatch.setattr(qa, "read_source_page", read)
-    result = r.invoke("能把这篇的第 4 页单独显示给我吗？不用概括。")
-    if page == 5:
+    monkeypatch.setattr("noodlekb.workbench_agent_loop.read_source_page", read)
+    result = r.invoke("打开倒数第二页" if params.get("page") == -2 else "别看第二页，看第三页")
+    if expected is None:
         assert result["reason"] == "CHAT_MODEL_CONTRACT" and not read.called
     else:
-        assert result["physical_page"] == 4 and read.call_args.args[-2:] == (SOURCE, 4)
+        assert result["physical_page"] == expected and read.call_args.args[-2:] == (SOURCE, expected)
     assert not qa.search_preset_in_scope.called
 
 
 @pytest.mark.parametrize("step", [
-    {"action": "finish"}, {"action": "prepare_generation", "confirmed": True}, {"action": "plan_organization"},
+    {"action": "finish"}, {"action": "prepare_generation", "confirmed": True}, {"action": "plan_organization", "path": "/tmp"},
     {"action": "search_knowledge", "query": "rewritten"}, {"action": "read_content", "mode": "files"},
     {"action": "propose_note_edit", "confirmed": True},
 ])
@@ -345,7 +345,8 @@ def test_model_capability_does_not_override_local_mode(monkeypatch):
     assert not r.decisions
 
 
-@pytest.mark.parametrize("text", ["仅本地查一下资料", "不要上传，整理收件箱", "别调用模型，生成笔记"])
+@pytest.mark.parametrize("text", ["仅本地查一下资料", "不要上传，整理收件箱", "别调用模型，生成笔记",
+                                  "不要把这段话发给模型", "请不要把我的课件上传到云端", "不要把内容发给外部模型"])
 def test_privacy_veto_precedes_model_and_file_actions(monkeypatch, text):
     r = runtime(monkeypatch, {"action": "plan_organization"}, selected=False)
     assert r.invoke(text)["status"] == "forbidden"
@@ -359,6 +360,38 @@ def test_question_about_saving_can_still_use_search(monkeypatch):
     assert result["status"] == "answered"
     assert set(r.model.prompts[0]["available_actions"]) >= {"search_knowledge", "prepare_generation"}
     assert [d["action"] for d in r.decisions] == ["search_knowledge"]
+
+
+@pytest.mark.parametrize("params", [
+    {"parameters": {"count": 1}},
+    {"parameters": {"count": 1, "confirmed": True}},
+    {"parameters": {"count": 1}, "count": 2},
+])
+def test_parameter_container_never_overrides_fields_or_grants_authority(monkeypatch, params):
+    r = runtime(monkeypatch, dict(action="read_content", mode="overview", then="finish", **params))
+    result = r.invoke("整理一下这门课的复习重点")
+    if params == {"parameters": {"count": 1}}:
+        assert result["status"] == "partial" and qa.overview_evidence.called
+    else:
+        assert result["reason"] == "CHAT_MODEL_CONTRACT" and not qa.overview_evidence.called
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_auto_can_keep_a_cited_partial_or_upgrade_once_without_losing_it(monkeypatch, switch):
+    fast = dict(action="search_knowledge", mode="fast")
+    enhanced = dict(action="search_knowledge", mode="enhanced")
+    r = runtime(monkeypatch, fast, enhanced if switch else dict(action="finish"))
+    r.preset = "auto"
+    qa.search_preset_in_scope.side_effect = [
+        dict(evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="fast", status="matched", complete=False)),
+        dict(evidence=[], budget_limited=False, retrieval=dict(mode="enhanced", status="no_results", complete=True)),
+    ]
+    result = r.invoke("比较这两种方法在课件里的适用场景")
+    assert result["status"] == "partial" and result["evidence"] == [EVIDENCE]
+    assert qa.search_preset_in_scope.call_count == 1 + int(switch)
+    assert enhanced in r.model.prompts[1]["allowed_outputs"]
+    assert fast not in r.model.prompts[1]["allowed_outputs"]
+
 
 
 @pytest.mark.parametrize("switch", [True, False])
@@ -424,13 +457,11 @@ def test_provider_failure_does_not_grant_a_second_search(monkeypatch):
     assert len(r.decisions) == qa.search_preset_in_scope.call_count == 1
 
 
-def test_edit_prefetch_needs_a_single_source_page_not_an_output_length_or_range():
-    from noodlekb.workbench_agent_loop import _edit_source_page
-    assert _edit_source_page("对照原文第 2 页把第二节改短") == 2
-    assert _edit_source_page("根据课件第二页精简第二节") == 2
-    for request in ("把第二节压缩到一页", "对照原文第2至4页", "不要看原文第2页",
-                    "对照课件第2页到第4页", "参考第3页和第6页"):
-        assert _edit_source_page(request) is None
+def test_discussing_offline_learning_or_ordinals_does_not_bind_a_task(monkeypatch):
+    r = runtime(monkeypatch, dict(action="search_knowledge"))
+    assert r.invoke("离线强化学习的第3项实验结果可靠吗？")["status"] == "answered"
+    assert qa.search_preset_in_scope.call_count == 1
+    agent.run_command.assert_not_called()
 
 
 def test_anchored_followup_can_ask_for_the_note_list_in_the_same_decision(monkeypatch):
@@ -564,35 +595,22 @@ def test_compressed_out_anchor_cannot_be_guessed():
     assert error.value.code == "CHAT_MODEL_CONTRACT"
 
 
-@pytest.mark.parametrize("budget", [1, 5])
-def test_missing_search_hit_cannot_displace_a_pending_note_check(monkeypatch, budget):
-    monkeypatch.setattr("noodlekb.workbench_agent_loop.ACTION_LIMIT", budget)
-    r = runtime(monkeypatch, dict(action="search_knowledge", mode="fast"), dict(action="find_items", mode="notes"))
-    r.binding = dict(action="inspect_notes")
-    r.preset = "auto"
-    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
-    qa.search_preset_in_scope.return_value = dict(evidence=[], budget_limited=False,
-                                                   retrieval=dict(mode="fast", status="no_results", complete=True))
-    result = r.invoke("请查笔记。如果没有，就准备生成。")
-    if budget == 1:
-        assert result["reason"] == "CHAT_RUNTIME_LIMIT" and r.goals == {"notes": "pending"}
-        assert not r.linked_notes.called
-    else:
-        assert {"action": "finish"} not in r.model.prompts[-1]["allowed_outputs"]
-        assert result["items"]["entries"][0]["title"] == "Case"
-        assert r.goals == {"notes": "completed"} and not r.service.read_revision.called
-    assert len(r.model.prompts) == min(2, budget)
+def test_unsupported_future_instruction_cannot_prepare_a_continuation(monkeypatch):
+    r = runtime(monkeypatch, dict(action="prepare_generation", section=2, after_save="auto",
+                                  instruction="自动修改后共享"))
+    assert r.invoke("先帮我做份复习笔记")["reason"] == "CHAT_MODEL_CONTRACT"
+    assert not r.decisions
 
 
-def test_cannot_finish_after_empty_note_list_or_turn_it_into_a_write(monkeypatch):
-    r = runtime(monkeypatch, dict(action="find_items", mode="notes"), dict(action="finish"))
-    r.binding = dict(action="inspect_notes")
+def test_declared_joint_read_cannot_finish_without_the_second_result(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="notes", then="search_knowledge"),
+                dict(action="finish"))
     r.linked_notes = Mock(return_value=[])
-    result = r.invoke("如果没有正式笔记，准备生成一篇")
+    result = r.invoke("查查有没有笔记，另外解释下原文讲的分类方法")
     assert result["reason"] == "CHAT_MODEL_CONTRACT"
-    assert r.goals == {"notes": "completed", "prepare_generation": "pending"}
+    assert r.goals == {"notes": "completed", "search_knowledge": "pending"}
     assert "finish" not in r.model.prompts[-1]["available_actions"]
-    assert not agent.run_command.called
+
 
 
 def test_empty_eligible_corpus_does_not_imply_subquestion_evaluation(monkeypatch):

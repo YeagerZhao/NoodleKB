@@ -12,7 +12,6 @@ _PLACE = re.compile(r"收件箱|待整理区|00_inbox|sources|(?:当前|这个)(
 _SELECTED = re.compile(r"所选|选中|选择的|勾选")
 _ORG = re.compile(r"整理|分类|归类|归位|归档|分拣|收纳|移动")
 _NUMBER = r"[\d一二三四五六七八九十两]+"
-_POSITION = re.compile(rf"第({_NUMBER})[项份篇个]")
 _EXECUTE = re.compile(rf"(?:请)?(?:帮我)?(?:只|仅)?(?:执行|归位|移动)(?:刚才的?|计划中的?)?(第{_NUMBER}(?:[、,，和及]第?{_NUMBER})*)[项份个](?:符合条件的项目|可归位的文件)?")
 _NEGATIVE = re.compile(r"不|无需|(?<!分)别|禁止|勿|仅本地|离线|能否|是否|吗|[?？]|建议|只看|预览|模拟|假设")
 _PLAN_ONLY = {"assign", "reject", "execute", "continue"}
@@ -47,12 +46,6 @@ _CONTINUATION = re.compile(
     r")", re.I)
 
 
-def document_count(text):
-    """Only enforce explicit counts of source documents. Concepts have no selection IDs."""
-    match = re.search(rf"(?:这|所选|选中|勾选)(?:的)?({_NUMBER})[份篇个]{_DOCUMENT}", text, re.I)
-    return _number(match[1]) if match else None
-
-
 @dataclass(frozen=True)
 class RequestPlan:
     action: str
@@ -81,15 +74,16 @@ _FILTER_AND_CHECK = re.compile(
     r"(?:准备)?(?:生成|制作|写)(?:一篇|一份|一个)?(?:学习)?(?:笔记)?", re.I)
 
 
-def batch_condition(question):
+def move_authority(question):
+    """Validate only an explicit permission to mutate files, never choose a tool."""
     text = "".join(question.split()).rstrip("。！!")
     parts = _NEXT.split(text, maxsplit=1)
     if len(parts) != 2 or not (match := _FILTER_AND_CHECK.fullmatch(parts[1])):
-        return None
+        return parse_request(text)
     term = match["term"]
     if (_NEGATIVE.search(term) or _CONFLICT.search(term)
             or re.search(r"改名|修改|放弃|暂停|先问|等我|确认|跳过|仅限|只要|除了|排除|[别停勿]", term)):
-        return None
+        return RequestPlan("uncertain")
     # Only an already supported, unconditional, whole-scope order grants movement.
     head = re.sub(r"^(请)?先", "", parts[0])
     if _LOCAL_ORDER.fullmatch(head):
@@ -97,8 +91,8 @@ def batch_condition(question):
     elif intent(head, has_plan=False) == "organize" and _PLACE.search(head) and not _SELECTED.search(head):
         request = RequestPlan("organize", head, parts[1])
     else:
-        return None
-    return request, term
+        return RequestPlan("uncertain")
+    return request
 
 
 def parse_request(question):
@@ -109,8 +103,6 @@ def parse_request(question):
     if match := _EXECUTE.fullmatch(text):
         indexes = tuple(_number(x) for x in re.findall(_NUMBER, match[1]))
         return RequestPlan("execute", "执行刚才的计划", positions=indexes)
-    index = _POSITION.search(text)
-    position = _number(index[1]) if index else None
     directive = intent(text, has_plan=True)
     if directive in _PLAN_ONLY:
         return RequestPlan(directive, text)
@@ -138,4 +130,4 @@ def parse_request(question):
         if action in ("organize", "intelligent", "preview"):
             return RequestPlan(action, head, tail[0] if tail else "", selected=selected, count=count)
         return RequestPlan("clarify")
-    return RequestPlan("chat", position=position)
+    return RequestPlan("chat")

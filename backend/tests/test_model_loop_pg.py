@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from noodlekb.models import OrganizationOperation
 from noodlekb.workbench_session import COOKIE
-from test_agent_tasks_pg import COMPOSITE, CONDITIONAL, counts, resume
+from test_agent_tasks_pg import CHAIN, COMPOSITE, CONDITIONAL, counts, resume
 from test_generation_api import FakeGenerationModel, request_for, source_pdf
 from test_pdf_ingest import FIXTURES, FakeParser, complete
 from test_read_access import OWNER, OWNER_KEY
@@ -25,7 +25,7 @@ def choose_from_observation(data):
     if not data["observations"]:
         return {"action": "find_items", "mode": "notes"}
     count = data["observations"][-1]["count"]
-    return {"action": "prepare_generation" if count == 0 else "propose_note_edit"}
+    return {"action": "prepare_generation"} if count == 0 else {"action": "propose_note_edit", "section": 2}
 
 
 class DecisionModel:
@@ -70,7 +70,7 @@ def actions(turn):
 @windows
 def test_worker_and_browser_share_one_preview_for_the_saved_revision(course, database):
     client, source, model = course
-    model.choose = lambda _: {"action": "prepare_generation"}
+    model.choose = lambda _: CHAIN
     turn = ask(client, cloud_request("chain", source, COMPOSITE), SAME)
 
     assert turn["result"]["continuation"]["state"] == "waiting"
@@ -99,7 +99,7 @@ def test_expired_preparation_cannot_be_used_to_start_an_edit(course, database, m
     from noodlekb.workbench_chat_store import ChatStore
 
     client, source, model = course
-    model.choose = lambda _: {"action": "prepare_generation"}
+    model.choose = lambda _: CHAIN
     advance = ChatStore.advance
 
     def expire(store, actor, turn_id, execution, stage, **kw):
@@ -193,7 +193,7 @@ def test_project_status_reads_this_threads_receipts_after_model_choice(course, d
 @windows
 def test_auto_resume_requires_both_grants_and_saved_job_before_editing(course, database):
     client, source, model = course
-    model.choose = lambda _: {"action": "prepare_generation"}
+    model.choose = lambda _: CHAIN
     turn = ask(client, cloud_request("generate", source, COMPOSITE), SAME)
     assert actions(turn) == [("prepare_generation", "model")]
     assert turn["result"]["continuation"]["state"] == "waiting"
@@ -221,7 +221,7 @@ def test_auto_resume_requires_both_grants_and_saved_job_before_editing(course, d
 
 def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, database):
     client, source, model = course
-    model.choose = lambda _: {"action": "prepare_generation"}
+    model.choose = lambda _: dict(CHAIN, instruction="等我确认再把第二节改短")
     turn = ask(client, cloud_request("pause", source, "生成笔记，保存后等我确认再把第二节改短"), SAME)
     assert turn["result"]["continuation"]["auto"] is False
     generate(client, source, turn)
@@ -238,6 +238,7 @@ def test_a_saved_note_and_model_permission_cannot_override_a_user_pause(course, 
     assert public(client, turn, SAME)["result"]["continuation"]["state"] == "waiting"
     assert len(model.steps) == 1 and not model.editor.calls and counts(database) == (1, 1, 1)
 
+    model.choose = lambda _: dict(action="propose_note_edit", resume=True)
     preview = ask(client, manual, SAME)
     assert preview["status"] == "edit_preview"
     assert preview["result"]["task"]["instruction"] == "等我确认再把第二节改短"
@@ -288,6 +289,8 @@ def test_conditional_edit_reads_only_the_explicit_in_scope_page(course, database
     turn = ask(client, cloud_request("generate", source), SAME)
     generate(client, source, turn)
     text = f"如有一篇正式笔记，请对照原文第{page}页把第二节改短；如果没有就准备生成笔记。"
+    model.choose = lambda data: (dict(action="propose_note_edit", page=page, section=2) if data["observations"]
+                                 else choose_from_observation(data))
     preview = ask(client, cloud_request("inspect", source, text), SAME)
     result = preview["result"]
     assert counts(database) == (1, 1, 1)
@@ -453,7 +456,7 @@ def test_condition_uses_only_a_unique_full_text_match_after_the_move(database, r
             return {"action": "plan_organization"}
         last = observations[-1]
         if last["action"] == "plan_organization":
-            return {"action": "find_items", "mode": "filter"}
+            return {"action": "find_items", "mode": "filter", "keywords": "Orchid"}
         if last["mode"] == "filter":
             return {"action": "find_items", "mode": "notes"}
         return choose_from_observation(data)

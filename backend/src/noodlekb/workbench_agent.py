@@ -6,19 +6,11 @@ from sqlalchemy.orm import Session
 
 from .models import SourceFile
 from .workbench_agent_context import TurnContext
-from .workbench_agent_plan import _NUMBER, _POSITION, _number
 from .workbench_chat_edit import build_edit_graph, check_current_source, _headings, note_source
 from .workbench_reading import associated_notes
 from .workbench_chat_evidence import SOURCE_KEYS, matching_source_ids
 from .workbench_chat_graph import build_graph
 from .workbench_organization import Command, get_plan, run_command
-
-# Match a reference to a plan or completed move, not words in a topic such
-# as “移动学习计划” or the unrelated note command “整理成笔记”.
-_PLAN_REF = re.compile(
-    rf"整理计划|原计划|第{_NUMBER}项|(?:归位|归档|移动|整理)(?:好|过|成功)?的"
-    r"|(?:刚才|刚刚|刚|上次|本次|已)(?:归位|归档|移动|整理(?!成))"
-)
 
 
 def stop(reason):
@@ -47,12 +39,6 @@ def _summary(plan, position):
     done = sum(i.get("operation", {}).get("state") == "COMPLETED" for i in items)
     return f"本批共 {len(items)} 份，已归位 {done} 份，未完成 {len(items) - done} 份。" + (
         "这份计划已取消。" if plan["rejected"] else "")
-
-
-def _term(text):
-    term = re.sub(r"^(?:请|帮我|给我|请帮我|再|找出|找到|找一下|查找|搜索|列出|筛选|看看|介绍|总结|概括|分别|一下|"
-                  r"刚才|刚刚|其中|里面|本次|这批|那批|已|归档|整理|移动|归位|的|有关|关于|包含|提到|这[几些两]份?)+", "", text)
-    return re.sub(r"(?:相关|的|论文|课件|资料|文档|文件|讲义|主要内容|有哪些|[。？?])+$", "", term).strip()
 
 
 def _source_paths(service, scope):
@@ -162,7 +148,7 @@ class Runtime:
         if self.browse or (self.scope and not self.following):
             return stop("CHAT_PLAN_SCOPE")
         location = state["request"].command
-        current = bool(getattr(self, "project", None)) or re.search("当前|这个", location)
+        current = bool(getattr(self, "project", None)) or location == "current"
         prefix = self.folder if current else ("sources" if location.casefold() == "sources" else "00_inbox")
         if not prefix:
             return stop("CHAT_FOLDER_AMBIGUOUS")
@@ -259,12 +245,12 @@ class Runtime:
         previous = self.previous[1] if request.action == "refer" else ()
         # Positions in an explicit plan always address original slots, not the
         # shorter list of successful or readable items.
-        match = _POSITION.search(text)
-        index = _number(match[1]) if match else None
-        if previous and not re.search("第.+项|原计划|这批|归档|归位|已整理", text):
+        step = state["step"]
+        index = step.get("position") or request.position
+        if previous and index is None:
             by_file = {i["file_id"]: i for i in rows}
             rows = [by_file[s[0]] for s in previous if s[0] in by_file]
-        if re.search("PDF", text, re.I) and "项" not in text:
+        if step.get("target") == "pdf":
             rows = [i for i in rows if i["from_path"].lower().endswith(".pdf")]
         if index is not None:
             if not 1 <= index <= len(rows):
@@ -272,16 +258,14 @@ class Runtime:
             rows = [rows[index - 1]]
         rows = [item for item in rows if item.get("operation", {}).get("state") == "COMPLETED"
                 and item["view_id"] and item["revision_id"]]
-        if "论文" in text:
-            rows = [i for i in rows if re.search(r"/papers/|论文", i["to_path"], re.I)]
         if request.action == "refer" and (self.browse or self.scope) and not self.following:
             rows = [i for i in rows if tuple(i[k] for k in SOURCE_KEYS) in self.scope]
         if not rows:
             return stop("CHAT_PLAN_NO_MATCH")
         refs = tuple(tuple(i[k] for k in SOURCE_KEYS) for i in rows)
         check_current_source(self.service, self.actor, refs)
-        term = state.get("term") or (_term(text) if action in ("find", "summarize") else "")
-        if term and (action == "find" or re.search("关于|有关|相关", text)):
+        if action == "find":
+            term = step["keywords"].strip()
             found = matching_source_ids(self.service, self.actor, refs, term)
             rows = [i for i in rows if i["file_id"] in found or term.casefold() in i["to_path"].casefold()]
             refs = tuple(tuple(i[k] for k in SOURCE_KEYS) for i in rows)
@@ -298,14 +282,6 @@ class Runtime:
                 f"{n}. {item['to_path']}" for n, item in enumerate(rows, 1))
             self.organization = info
             return {"outcome": {"status": "organization"}}
-        if action == "generate":
-            if len(refs) != 1:
-                return stop("select_generation_pdf")
-        if action == "read":
-            page = re.search(r"(\d+)页", text)
-            if not page:
-                return stop("invalid_page")
-            return {"question": text, "selected_page": int(page[1])}
         return {"question": text}
 
     def ask(self, state):
@@ -337,9 +313,8 @@ class Runtime:
                 and self.allow_cloud and self.actor.is_owner):
             if anchor is not None:
                 initial["anchors"] = context.anchors[anchor]
-            elif self.preset == "enhanced" and re.search(
-                    r"^\s*(?:那|那么|刚才|上述|上面|其中|它|what about\b|how about\b)|呢[？?。]?(?:$|\s)", question, re.I):
-                initial["anchors"] = context.previous
+        if state.get("lookup"):
+            initial["lookup"] = state["lookup"]
         if "selected_page" in state:
             initial["selected_page"] = state["selected_page"]
         if state.get("separate_note_list"):
@@ -378,7 +353,7 @@ class Runtime:
         return {"outcome": build_edit_graph(
             self.service, self.notes, self.actor, self.model, self.stage, self.guard, self.observe,
             state["question"], self.scope, self.edit_target, self.turn_id, task=self.task, tools=self.tools,
-            selected_page=state.get("selected_page"))}
+            selected_page=state.get("selected_page"), constraints=state.get("constraints"))}
 
     def invoke(self, question):
         from .workbench_agent_loop import ModelLoop, enabled
