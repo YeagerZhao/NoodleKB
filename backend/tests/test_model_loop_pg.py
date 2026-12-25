@@ -38,6 +38,9 @@ class DecisionModel:
         self.reader = FakeModel()
 
     def invoke(self, task, data, *, guard):
+        if task == "project_select":
+            guard()
+            return {"selected": [row["number"] for row in data["documents"]]}, {"total_tokens": 20}
         if task == "agent_step":
             guard()
             self.steps.append(deepcopy(data))
@@ -123,42 +126,59 @@ def test_status_uses_the_committed_job_and_cannot_start_another_task(course, dat
         query = body(key, [source], "刚才生成的笔记保存成功了吗？", first["thread_id"])
         return ask(client, query | {"allow_generation_cloud": True}, SAME)
 
-    # Even a model insisting on generation is never consulted for a bound receipt.
+    # Ordinary conversation chooses the status tool. Only the real receipt proves completion.
+    model.choose = lambda _: {"action": "get_task_status"}
     pending = status("progress")
-    assert actions(pending) == [("get_task_status", "runtime")]
+    assert actions(pending) == [("get_task_status", "model")]
     assert pending["result"]["task_status"]["job_id"] == job["job_id"]
     assert pending["result"]["task_status"]["state"] == "queued"
     assert counts(database) == (1, 0, 0)
     completed = client.app.state.generation.run(job["job_id"])
     final = status("result")
     receipt = final["result"]["task_status"]
-    assert actions(final) == [("get_task_status", "runtime")]
+    assert actions(final) == [("get_task_status", "model")]
     for turn in (pending, final):
         trace = turn["result"]["trace"]
-        assert trace["model_steps"] == trace["model_sends"] == 0
+        assert trace["model_steps"] == 1
         assert "generation" not in turn["result"]
     assert receipt["state"] == "saved" and receipt["job_id"] == job["job_id"]
     assert receipt["revision_id"] == completed["result"]["revision_id"]
     assert job["job_id"] not in str(model.steps)
     assert status("result") == final
-    assert len(model.steps) == 1 and counts(database) == (1, 1, 1)
+    assert len(model.steps) == 3 and counts(database) == (1, 1, 1)
 
 
-def test_project_status_reads_this_threads_receipts_without_model(course, database):
+def test_model_can_open_settings_but_cannot_start_a_job_or_repeat_it(course, database):
+    client, source, model = course
+    model.choose = lambda _: {"action": "prepare_generation"}
+    # Force the wrong choice. Only the user can submit the actual job.
+    request = cloud_request("no-submit", source, "做成笔记会覆盖原稿吗？")
+    turn = ask(client, request, SAME)
+    assert turn["status"] == "generation_ready"
+    assert ask(client, request, SAME) == turn
+    assert counts(database) == (0, 0, 0)
+    model.choose = lambda _: {"action": "get_task_status"}
+    check = body("follow-status", [source], "当前进度如何？", turn["thread_id"])
+    reply = ask(client, check | {"allow_generation_cloud": True}, SAME)
+    assert reply["result"]["task_status"]["state"] == "prepared"
+    assert actions(reply) == [("get_task_status", "model")] and counts(database) == (0, 0, 0)
+
+
+def test_project_status_reads_this_threads_receipts_after_model_choice(course, database):
     client, _, model = course
     project = client.post("/v1/workbench/projects", headers=SAME,
                           json={"workspace": "课程", "name": "A"}).json()
     scope = {"project_id": project["id"]}
-    initial = ask(client, body("preview", [], "先盘点项目，不要移动，不要上传。") | scope, SAME)
+    model.choose = lambda _: {"action": "prepare_project", "mode": "preview"}
+    initial = ask(client, body("preview", [], "先盘点项目，不要移动。") | scope | {"allow_generation_cloud": True}, SAME)
     run = initial["result"]["project_run"]
-    model.choose = lambda _: {"action": "prepare_project"}
-
     def check(key, question):
+        model.choose = lambda _: {"action": "get_task_status", "mode": key}
         query = body(key, [], question, initial["thread_id"]) | scope | {"allow_generation_cloud": True}
         turn = ask(client, query, SAME)
-        assert actions(turn) == [("get_task_status", "runtime")]
+        assert actions(turn) == [("get_task_status", "model")]
         result = turn["result"]
-        assert result["trace"]["model_steps"] == result["trace"]["model_sends"] == 0
+        assert result["trace"]["model_steps"] == 1
         return result
 
     result = check("project", "这个项目进度怎么样？")
@@ -166,7 +186,8 @@ def test_project_status_reads_this_threads_receipts_without_model(course, databa
     assert result["trace"]["termination"] == {"running": "waiting", "completed": "completed"}[
         result["project_run"]["state"]]
     assert "没有批量笔记记录" in check("batch", "笔记保存了吗？")["project_message"]
-    assert not model.steps and counts(database) == (0, 0, 0)
+    assert model.steps[-2]["allowed_outputs"] == model.steps[-1]["allowed_outputs"]
+    assert counts(database) == (0, 0, 0)
 
 
 @windows
@@ -185,8 +206,8 @@ def test_auto_resume_requires_both_grants_and_saved_job_before_editing(course, d
     assert client.put(SESSION + "/models", headers=SAME, json={"cloud": False}).status_code == 200
     assert client.post(BASE + "/turns", headers=SAME, json=payload).status_code == 403
     login_with_models(client)
-    for bad in ({"allow_generation_cloud": False}, {"client_turn_id": "forged"}):
-        assert client.post(BASE + "/turns", headers=SAME, json=payload | bad).status_code == 409
+    for bad, code in (({"allow_generation_cloud": False}, 403), ({"client_turn_id": "forged"}, 409)):
+        assert client.post(BASE + "/turns", headers=SAME, json=payload | bad).status_code == code
     assert len(model.steps) == 1 and not model.editor.calls
     preview = ask(client, payload, SAME)
     assert actions(preview) == [("propose_note_edit", "model")]
@@ -280,12 +301,12 @@ def test_conditional_edit_reads_only_the_explicit_in_scope_page(course, database
 
 
 @pytest.mark.parametrize("command", [
-    {"action": "prepare_generation"},
+    {"action": "prepare_generation", "confirmed": True},
     {"action": "find_items", "mode": "notes", "path": "unselected.pdf"},
     {"action": "find_items", "mode": "notes", "allow_cloud": True},
     {"action": "plan_organization", "confirmed": True},
 ])
-def test_model_cannot_skip_the_lookup_or_specify_paths_or_authority(course, database, command):
+def test_model_cannot_specify_paths_or_authority(course, database, command):
     client, source, model = course
     model.choose = lambda _: command
     turn = ask(client, cloud_request("bad", source), SAME)

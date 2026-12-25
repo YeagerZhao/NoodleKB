@@ -25,6 +25,7 @@ class AgentState(TypedDict, total=False):
     observations: list[dict]
     last: dict
     related_notes: dict
+    read_evidence: list[dict]
     bound: bool
     plan_id: str
     progress: dict
@@ -84,6 +85,8 @@ def _inputs(state, c):
 def _gate(result, r):
     if result["status"] == "edit_preview":
         return dict(kind="edit", ref=result["proposal"]["digest"])
+    if result.get("project_proposal"):
+        return dict(kind="project_approval", ref=r.turn_id)
     if result.get("after_project") == "batch":
         return dict(kind="project", ref=result["project_run"]["id"])
     if result.get("batch_sources"):
@@ -130,6 +133,8 @@ def decide(state: AgentState, runtime: Runtime[Context]):
         event = interrupt(pending)
         if event["kind"] != pending["kind"] or event["ref"] != pending["ref"]:
             raise KnowledgeError("CHAT_TASK_CONFLICT", "确认与原任务不符。", 409)
+        if pending["kind"] == "project_approval" and event.get("project"):
+            return {"pending": dict(kind="project", ref=event["project"])}
         if pending["kind"] == "project" and event.get("batch"):
             return {"pending": dict(kind="batch", ref=event["batch"])}
         if pending["kind"] == "batch" and event.get("jobs"):
@@ -225,8 +230,11 @@ def invoke_model(c):
             # are required even when the very same request is recovered.
             spec = dict(followup=r.followup, browse=r.browse, preset=r.preset, folder=r.folder,
                         following=r.following, expected_plan=r.expected_plan,
+                        reading_note=r.reading_note.model_dump() if r.reading_note else None,
                         binding=r.binding, edit=r.edit_target.model_dump() if r.edit_target else None,
                         project_intent=c.project_turn.intent if c.project_turn else None)
+            if c.project_turn and c.project_turn.batch_refs is not None:
+                spec["batch_refs"] = c.project_turn.batch_refs
             with r.store.engine.begin() as db:
                 changed = db.execute(update(turns).where(
                     turns.c.turn_id == r.turn_id, turns.c.execution_id == r.execution_id,

@@ -52,11 +52,17 @@ def test_file_intake_preview_restore_and_graph(desk):
     assert not client.get(url, headers=AUTH).json()["removed"]
 
 
-def test_project_conversation_cannot_change_folders(desk):
+def test_project_conversation_cannot_change_folders(desk, monkeypatch):
     client, service, root = desk
     a, b = create(client, "A"), create(client, "B")
     url = "/v1/workbench/chat/turns"
-    msg = dict(project_id=a["id"], selected_sources=[], client_turn_id="local-one", text="先盘点项目，不要移动，不要上传。")
+    def choose(self, task, data, *, guard):
+        guard()
+        assert task == "agent_step"
+        return {"action": "prepare_project", "mode": "preview"}, {}
+    monkeypatch.setattr("noodlekb.workbench_chat_graph.AnswerClientModel.invoke", choose)
+    msg = dict(project_id=a["id"], selected_sources=[], client_turn_id="preview-one",
+               text="先盘点项目，不要移动。", allow_generation_cloud=True)
     response = client.post(url, headers=AUTH, json=msg)
     assert response.status_code == 202, response.text
     handle = response.json()
@@ -89,15 +95,79 @@ def test_conclusion_change_preserves_figures_and_math():
         section_parts(text.replace("核心结论", "其他段落"), 3, conclusion=True)
 
 
-def test_project_resume_cannot_expand_user_authority():
-    from noodlekb.project_chat import allowed_project_action
+def test_no_consent_or_privacy_veto_cannot_dispatch_project_commands(desk, monkeypatch):
+    from unittest.mock import Mock
+    client, _, _ = desk
+    project = create(client, "Local")
+    invoke, start = Mock(side_effect=AssertionError), Mock(side_effect=AssertionError)
+    monkeypatch.setattr("noodlekb.workbench_chat_graph.AnswerClientModel.invoke", invoke)
+    monkeypatch.setattr("noodlekb.projects.start_run", start)
+    url = "/v1/workbench/chat"
+    for i, (cloud, text) in enumerate([(False, "盘点整个项目"), (False, "继续上次的整理"),
+                                       (True, "先盘点项目，不要移动，不要上传。")]):
+        msg = dict(project_id=project["id"], selected_sources=[], client_turn_id=f"local-{i}",
+                   text=text, allow_generation_cloud=cloud)
+        assert client.post(url + "/turns", headers=AUTH, json=msg).status_code == 403
+    invoke.assert_not_called()
+    start.assert_not_called()
+    assert client.get(url + "/threads?project_id=" + project["id"], headers=AUTH).json()["threads"] == []
 
-    for text in ("继续上次未完成的整理，但不要移动", "如何继续上次未完成的整理？", "继续上次整理，不要上传"):
-        assert allowed_project_action(text, 0) == "status"
-    for text in ("请整理勾选的文件", "只整理选中的两份文件", "请整理这份笔记", "请整理成笔记"):
-        assert allowed_project_action(text, 0) not in ("prepare", "resume")
-    assert allowed_project_action("请整理这些文件", 2) is None
-    assert allowed_project_action("请继续上次没完成的整理和建索引任务。", 0) == "resume"
+
+def test_model_can_propose_indexing_or_moves_but_cannot_authorize_them(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from noodlekb.access import OWNER, Actor
+    from noodlekb.errors import KnowledgeError
+    from noodlekb.project_chat import ProjectTurn, confirm_project
+
+    calls = []
+
+    def start(app, project_id, **kwargs):
+        calls.append((kwargs["action"], kwargs["organize"]))
+        return {"id": "run"}
+
+    monkeypatch.setattr("noodlekb.projects.start_run", start)
+    runtime = SimpleNamespace(guard=lambda: None, allow_cloud=True, turn_id="turn")
+    project = dict(id="course", allow_moves=True)
+    app = SimpleNamespace(state=SimpleNamespace(service=object()))
+    monkeypatch.setattr("noodlekb.project_chat.get_project", lambda *_: project)
+
+    def request(text, mode):
+        turn = ProjectTurn(app, project, "root", text)
+        return turn.selected(runtime, dict(action="prepare_project", mode=mode))["outcome"]
+
+    # Old checkpoints and mistaken model choices cannot bypass confirmation.
+    old = ProjectTurn(None, project, "prepare", "帮我整理一下这门课的复习重点。")
+    assert "project_run" not in old.invoke(runtime)["outcome"]
+    assert "project_run" not in request("帮我整理一下这门课的复习重点。", "organize")
+    index = request("把这个文件夹弄到能搜的状态。", "index")["project_proposal"]
+    move = request("把这些资料各放到合适的地方吧，做笔记的事以后再说。", "organize")["project_proposal"]
+    assert not calls and not index["organize"] and move["organize"] and not move["then_batch"]
+    with pytest.raises(KnowledgeError, match="本人"):
+        confirm_project(app, Actor("reader"), "turn", move)
+    project["allow_moves"] = False
+    with pytest.raises(KnowledgeError, match="移动"):
+        confirm_project(app, OWNER, "turn", move)
+    assert not calls
+    confirm_project(app, OWNER, "turn", index)
+    assert calls == [("prepare", False)]
+
+
+def test_resume_indexing_does_not_inherit_previous_moves(monkeypatch):
+    from unittest.mock import MagicMock
+    from noodlekb.project_chat import ProjectTurn
+
+    runtime = MagicMock(allow_cloud=True, thread_id="thread", turn_id="turn")
+    runtime.service.engine.connect.return_value.__enter__.return_value.scalar.return_value = "run"
+    monkeypatch.setattr("noodlekb.projects.get_run", lambda *_: {"id": "run", "organize": True})
+    start = MagicMock(return_value={"id": "run"})
+    monkeypatch.setattr("noodlekb.projects.start_run", start)
+    project = dict(id="course", allow_moves=True)
+    text = "继续上次没完成的建索引任务。"
+    result = ProjectTurn(None, project, "root", text).selected(runtime, {"action": "prepare_project", "mode": "resume"})["outcome"]
+    assert result["project_proposal"]["run_id"] == "run"
+    assert result["project_proposal"]["organize"] and "移动" in result["project_message"]
+    start.assert_not_called()
 
 
 def test_stale_intake_receipt_and_batch_are_not_permission_to_use_new_revision(desk):

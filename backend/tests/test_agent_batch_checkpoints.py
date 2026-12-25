@@ -89,3 +89,26 @@ def test_partial_admission_then_worker_publication_closes_only_after_both_saves(
     assert sorted(row["job"]["job_id"] for row in replay) == ids
     assert snapshot(client, turn).config == finished.config
     assert not worker.run_once()
+
+
+@pytest.mark.parametrize("save_first", [False, True])
+def test_failed_batch_reports_the_actual_saves_without_claiming_it_is_still_running(batch, save_first):
+    client, turn, items = batch
+    state = client.app.state
+    if save_first:
+        submit(client, turn, items)
+        worker = NoteGenerationWorker(state.generation, on_published=state.on_note_published)
+        assert worker.run_once()
+    else:
+        submit(client, turn, items[:1])
+    with state.service.engine.connect() as db:
+        queued = db.scalars(select(GenerationJob.job_id).where(
+            GenerationJob.state == "QUEUED", GenerationJob.idempotency_key.like(f"batch:{turn['turn_id']}:%")
+        )).one()
+    state.generation.jobs.change(queued, state="FAILED", error_code="TARGET_EXISTS")
+    before = snapshot(client, turn)
+    result = public(client, turn, SAME)["result"]
+    assert result["trace"]["termination"] == ("partial" if save_first else "blocked")
+    assert "生成失败 1 份" in result["project_message"]
+    assert len(result["saved_notes"]) == int(save_first)
+    assert snapshot(client, turn).config == before.config

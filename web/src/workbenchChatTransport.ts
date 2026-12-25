@@ -21,7 +21,8 @@ export type ChatInput = {
   allow_query_cloud?: boolean
   preset?: ChatPreset
   allow_rerank_cloud?: boolean
-  edit_target?: {note_id:string; revision_id:string}
+  edit_target?: {note_id:string; revision_id:string; section_line?:number}
+  reading_note?: {note_id:string; revision_id:string; section_line?:number}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
   current_folder?: string
   following_source?: boolean
@@ -54,6 +55,7 @@ export type ChatTurn = {
   question: string | null; source_count?: number; resumable?:boolean
   result: null | {
     project_run?:ProjectRun;project_message?:string;batch_sources?:Evidence[];saved_notes?:Evidence[]
+    project_proposal?:{project_id:string;action:"prepare"|"resume";organize:boolean;allow_cloud:boolean}
     manage_project_files?:boolean;after_project?:"batch"
     retrieval?: RetrievalReceipt
     proposal?: EditProposal
@@ -114,7 +116,7 @@ export const asEvidence = ({quote, ...source}: ChatEvidence): Evidence => ({...s
 const opts = (signal: AbortSignal) => ({signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])})
 export const submitChat = (body: ChatInput, signal: AbortSignal) => request<ChatTurn>(base + '/turns',
   {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
-export const resumeAgent = (id:string, action:'resume'|'continue-project', signal:AbortSignal) =>
+export const resumeAgent = (id:string, action:'resume'|'continue-project'|'confirm-project', signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/' + action, {...opts(signal), method:'POST'})
 export const decideEdit = (id:string, digest:string, decision:EditDecision, signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/edit-decision',

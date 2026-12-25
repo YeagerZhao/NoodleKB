@@ -2,14 +2,15 @@
 from sqlalchemy import select
 
 from noodlekb.models import OrganizationOperation
-from test_workbench_chat import body
+from test_workbench_chat import authorized_turn as body
+from test_workbench_agent import move_library  # noqa: F401
 from test_workbench_chat_generation import ask
-from test_workbench_organization import library, windows
+from test_workbench_organization import library, windows  # noqa: F401
 
 
 @windows
-def test_constraints_block_real_filesystem_changes_until_an_explicit_request(library, database):
-    client, root, write = library
+def test_constraints_block_real_filesystem_changes_until_an_explicit_request(move_library, database):
+    client, root, write = move_library
     original = write("课程-待确认.md")
     path = root / "00_inbox/课程-待确认.md"
     content = path.read_bytes()
@@ -36,8 +37,8 @@ def test_constraints_block_real_filesystem_changes_until_an_explicit_request(lib
 
 
 @windows
-def test_stated_folder_size_is_checked_against_the_frozen_plan(library, database):
-    client, root, write = library
+def test_stated_folder_size_is_checked_against_the_frozen_plan(move_library, database):
+    client, root, write = move_library
     for i in range(3):
         write(f"课程-{i}.md")
     for index, command in enumerate(("按规则把收件箱里的两个文件直接归位", "请立即按规则整理收件箱里的四份资料")):
@@ -56,8 +57,8 @@ def test_stated_folder_size_is_checked_against_the_frozen_plan(library, database
 
 
 @windows
-def test_folder_demonstrative_does_not_expand_a_fixed_selection(library, database):
-    client, root, write = library
+def test_folder_demonstrative_does_not_expand_a_fixed_selection(move_library, database):
+    client, root, write = move_library
     files = [write(f"课程-{i}.md") for i in range(3)]
     before = set(root.rglob("*"))
     cases = (

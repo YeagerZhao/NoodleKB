@@ -1,6 +1,5 @@
 """Bind project conversations to server-owned scopes and actual operation receipts."""
 from time import monotonic
-import re
 
 from pydantic import Field, ValidationError
 from sqlalchemy import func, select
@@ -18,7 +17,7 @@ from .workbench_chat_store import authorized, threads, turns, owner
 
 
 class Selection(Contract):
-    selected: list[int] = Field(max_length=20)
+    selected: list[int] = Field(max_length=MAX_SCOPE_SNAPSHOT)
 
 
 def batch_scope(service, selector, *, file_ids=None):
@@ -48,6 +47,9 @@ def _batch_outcome(service, selected):
     offered = [x for x in selected if x["file_id"] not in existing]
     message = (f"选中 {len(selected)} 份，跳过已有正式笔记的 {len(existing)} 份。"
                + ("请核对待生成的资料后提交。" if offered else "无需重复生成。"))
+    if 0 < len(offered) <= 20:
+        message += "待生成清单：" + "、".join(
+            f"{number}. {item['relative_path'].split('/')[-1]}" for number, item in enumerate(offered, 1))
     return dict(status="task_status", project_message=message, batch_sources=offered)
 
 
@@ -136,55 +138,109 @@ def project_scope(service, actor, body, scope):
     return project
 
 
-def allowed_project_action(text, selected_count):
-    """Only user-authorized effects can enter the project menu. Never infer permission from model JSON."""
-    q = re.sub(r"\s+", "", text).rstrip("。！!")
-    if re.search(r"(导入|添加|加入|移出|移除|删除|恢复).{0,12}(项目|文件|资料|文档|课件|原件)|把这份.{0,8}移出", q):
-        return "change_project_files"
-    if re.search(r"哪几[篇份].{0,8}保存|笔记.{0,12}(进度|保存了吗|写好了吗)|生成.{0,5}(进度|怎么样了)", q):
-        return "notes_status"
-    # A new instruction cannot inherit permission for a broader pending plan.
-    # None of the project preparation actions accepts a file subset.
-    restricted = selected_count > 0 or re.search(
-        r"选中|勾选|指定的|仅限|只对|只处理|只整理|部分文件|这[一两三四五六七八九十几\d]*[篇份个]资料|这[一两三四五六七八九十几\d]*份|\.pdf|\.md", q, re.I)
-    if re.search(r"(继续|重试).{0,20}(上次|初始化|未完成|没完成|没处理|失败|整理|建索引)", q):
-        if restricted or re.search(r"别|不(?!确定)|勿|禁止|先看|只看|只查|如何|怎么|能否|可以吗|是否|如果|停止|取消|暂缓|[?？]", q):
-            return "status"
-        if re.match(r"^(?:请|帮我|只|现在|直接|再)*(继续|重试)", q):
-            return "resume"
-        return "status"
-    if re.search(r"(上次|刚才|刚刚|这个项目|初始化|整理).{0,24}(未完成|没处理|没有处理|处理好|失败|未决|进度|怎么样|状态|结果|几份|剩下)", q):
-        return "status"
-    if re.search(r"(盘点|初始化|整理|建.{0,6}索引|准备.{0,5}检索|同步目录|再检查一遍)", q) and not re.search(
-            r"整理(?:一下|成|这份|这篇|一份|复习|学习|我的|这个)*(?:笔记|思路|大纲|要点|知识点)|整理成", q):
-        if restricted:
-            return None
-        if re.search(r"(预览|盘点|不要动|别动|勿动|先看看|先看|先告诉|不要移动|只看|只查|别移|暂不|不要整理|不要建|不要上传|不执行|禁止|不要外发)", q):
-            return "preview"
-        if re.search(r"如何|怎么|能否|可否|是否|为什么|如果|除外|暂缓|取消|停止|[?？]|不要|别|不许|不能|只对", re.sub(
-                r"(?:先|暂时)?(?:不要|别|不)(?:生成|写|做)(?:任何)?笔记", "", q)):
-            return None
-        if re.search(r"^(?:请|帮我|请你|现在|开始|确认|执行|把|给我|麻烦|直接|再|为|将|重新|先|对|按|同步|初始化|整理|建立|建好|这个项目|准备)", q):
-            return "prepare"
-    if (selected_count != 1 and "笔记" in q and re.search("生成|写|制作|做", q)
-            and not re.search("先别|暂不|禁止|不要生成|不生成|别写|别做", q)):
-        return "batch"
-    return None
+def confirm_project(app, actor, turn_id, proposal):
+    """Execute the server's original proposal after owner confirmation and a fresh cloud check."""
+    from .projects import get_run, start_run
+
+    if not actor.is_owner:
+        raise KnowledgeError("OWNER_REQUIRED", "仅本人可以确认项目任务。", 403)
+    service = app.state.service
+    project = get_project(service, proposal["project_id"])
+    action, run_id = proposal["action"], proposal["run_id"]
+    organize = proposal["organize"]
+    if action == "resume" and get_run(service, project["id"], run_id)["organize"] != organize:
+        raise KnowledgeError("PROJECT_SCOPE", "原任务的整理范围已变化，请核对后再试。", 409)
+    if organize and not project["allow_moves"]:
+        raise KnowledgeError("PROJECT_MOVES_DISABLED", "项目未允许移动原件。", 403)
+    run = start_run(app, project["id"], request_id="chat-" + turn_id, action=action, run_id=run_id,
+                    allow_cloud=proposal["allow_cloud"], organize=organize)
+    result = dict(status="task_status", project_message="请查看项目任务的实时明细。",
+                  project_run={"id": run["id"], "project_id": project["id"]})
+    if proposal["then_batch"]:
+        result.update(after_project="batch", project_message="项目准备完成后可核对缺少正式笔记的 PDF，确认前不会提交生成。")
+    return result
 
 
 class ProjectTurn:
     def __init__(self, app, project, intent, question):
         self.app = app
+        self.batch_refs = None
         self.project = project
         self.intent = intent
         self.question = question
-        q = re.sub(r"\s+", "", question)
-        self.then_batch = bool(intent == "prepare" and re.search(r"(生成|写|制作|做).{0,8}笔记", q)
-                               and not re.search(r"(不要|暂不|别|不|禁止|无需|取消)(生成|写|制作|做)", q))
+        self.then_batch = False
         self.tool = {"batch": "prepare_generation", "status": "get_task_status", "notes_status": "get_task_status",
                      "change_project_files": "change_project_files"}.get(intent, "prepare_project")
 
-    def invoke(self, runtime):
+    def _last_run(self, r):
+        from .projects import get_run
+        with r.service.engine.connect() as db:
+            run_id = db.scalar(select(turns.c.result["project_run"]["id"].astext).join(threads).where(
+                threads.c.project_id == self.project["id"], turns.c.thread_id == r.thread_id,
+                threads.c.owner_id == owner(r.actor), turns.c.owner_id == owner(r.actor),
+                turns.c.result["project_run"]["id"].astext.is_not(None),
+                turns.c.status == "task_status").order_by(turns.c.created_at.desc()).limit(1))
+        return get_run(r.service, self.project["id"], run_id) if run_id else None
+
+    def context(self, runtime):
+        if not runtime.actor.is_owner or not runtime.followup:
+            return {}
+        runtime.guard()
+        run = self._last_run(runtime) if self.intent == "root" else None
+        info = {"last_project_task": {key: run[key] for key in ("action", "state", "stage", "organize")}} if run else {}
+        # Project turns are not QA history. Expose only whether a still-visible
+        # selection can be refined, not old paths, contents or authority.
+        refs = self.batch_refs if self.batch_refs is not None else runtime.scope
+        if refs:
+            with runtime.service.engine.connect() as db:
+                previous = self._selection(db, runtime, refs)
+            if any(previous):
+                info["previous_selection"] = previous
+        return info
+
+    @staticmethod
+    def _selection(db, runtime, refs):
+        prior = db.scalar(select(turns.c.result["batch_sources"]).where(
+            turns.c.thread_id == runtime.thread_id, turns.c.owner_id == owner(runtime.actor),
+            turns.c.status == "task_status", turns.c.result["batch_sources"].is_not(None)
+        ).order_by(turns.c.created_at.desc()).limit(1)) or []
+        numbers = {tuple(ref): i for i, ref in enumerate(refs, 1)}
+        return [numbers.get((x["file_id"], x["revision_id"], x["view_id"])) for x in prior]
+
+    def _readiness(self, r):
+        from .project_preparation import index_label, project_indexes
+        prefix = self.project["prefix"]
+        indexed = project_indexes(r.service, r.actor, prefix)
+        paths = [f["relative_path"] for f in r.service.list_files(actor=r.actor, prefix=prefix)]
+        if not paths:
+            return "项目内暂无已登记的资料，尚不能核实可搜索范围。"
+        return "\n".join(["项目内已登记资料的当前索引状态：", *(
+            f"{path.removeprefix(prefix + '/')} · {index_label(*indexed.get(path, (0, 0)))}" for path in paths)])
+
+    def selected(self, runtime, step):
+        """Dispatch the agent's choice. The server supplies scope and checks effects."""
+        if self.intent not in {"root", "subset"}:  # already bound checkpoint
+            return self.invoke(runtime)
+        action, mode = step["action"], step.get("mode")
+        if action == "prepare_generation":
+            return self.batch(runtime)
+        if self.intent != "root":
+            raise KnowledgeError("PROJECT_SCOPE", "请先回到项目根目录。", 409)
+        if action == "prepare_project":
+            if mode == "suggest":
+                from .project_preparation import suggest_project
+                runtime.guard()
+                return self.message(suggest_project(runtime, self.project["prefix"], self.question))
+            intent = "prepare" if mode in {"index", "organize"} else mode
+        elif action == "get_task_status":
+            intent = "notes_status" if mode == "batch" else "status"
+        else:
+            intent = "change_project_files"
+        command = ProjectTurn(self.app, self.project, intent, self.question)
+        command.then_batch = step.get("then") == "batch"
+        return command.invoke(runtime, requested_mode=mode)
+
+    def invoke(self, runtime, *, requested_mode=None):
         from .projects import start_run, get_run
         r = runtime
         r.guard()
@@ -197,27 +253,31 @@ class ProjectTurn:
             return self.notes_status(r)
         run_id = None
         if self.intent in {"status", "resume"}:
-            with r.service.engine.connect() as db:
-                run_id = db.scalar(select(turns.c.result["project_run"]["id"].astext).where(
-                    turns.c.thread_id == r.thread_id, turns.c.owner_id == owner(r.actor),
-                    turns.c.result["project_run"]["id"].astext.is_not(None),
-                    turns.c.status == "task_status").order_by(turns.c.created_at.desc()).limit(1))
-            if not run_id:
+            run = self._last_run(r)
+            if self.intent == "status" and requested_mode == "project":
+                ref = {"project_run": {"id": run["id"], "project_id": pid}} if run else {}
+                return self.message(self._readiness(r), **ref)
+            if not run:
                 return self.message("这个对话没有可接续的项目任务。请回到原对话或查看项目任务记录。")
-        if self.intent == "status":
-            run = get_run(r.service, pid, run_id)
-        else:
-            organize = r.allow_cloud and bool(re.search("整理|分类|归位|初始化", self.question))
-            if self.intent == "prepare" and organize and not self.project["allow_moves"]:
+            run_id = run["id"]
+            if self.intent == "status":
+                return self.message("请查看项目任务的实时明细。", project_run={"id": run_id, "project_id": pid})
+        if requested_mode in {"index", "organize", "resume"}:
+            organize = run["organize"] if self.intent == "resume" else requested_mode == "organize"
+            if organize and not self.project["allow_moves"]:
                 return self.message("项目未允许移动原件。请在「资料准备」开启整理权限，或只要求建立索引。")
-            run = start_run(self.app, pid, request_id="chat-" + r.turn_id, action=self.intent,
-                            run_id=run_id, allow_cloud=r.allow_cloud,
-                            organize=organize)
-        # Only persist a reference. Report and partial failures are resolved live on read.
-        if self.then_batch and r.allow_cloud:
-            return self.message("项目准备完成后，可核对缺少正式笔记的 PDF。确认前不会提交生成。",
-                                project_run={"id": run["id"], "project_id": pid}, after_project="batch")
-        return self.message("请查看项目任务的实时明细。", project_run={"id": run["id"], "project_id": pid})
+            proposal = dict(project_id=pid, action=self.intent, run_id=run_id, organize=organize,
+                            allow_cloud=r.allow_cloud, then_batch=self.then_batch and r.allow_cloud)
+            verb = "继续上次未完成的任务" if run_id else "准备整个项目"
+            effect = "按内容分类并移动归属明确的原件，建立索引" if organize else "保留原件位置，建立索引"
+            return self.message(f"待确认：{verb}，{effect}。确认前不会启动任务。", project_proposal=proposal)
+        # Only inventory is safe without an owner-confirmed proposal, including on replay.
+        if self.intent != "preview":
+            return self.message("请重新确认这次要对项目执行的操作。")
+        run = start_run(self.app, pid, request_id="chat-" + r.turn_id, action="preview",
+                        run_id=None, allow_cloud=False, organize=False)
+        message = self._readiness(r) if requested_mode == "preview" else "请查看项目任务的实时明细。"
+        return self.message(message, project_run={"id": run["id"], "project_id": pid})
 
     def message(self, message, **values):
         return {"outcome": {"status": "task_status", "project_message": message, **values}}
@@ -249,29 +309,45 @@ class ProjectTurn:
         return self.message("。".join(messages), saved_notes=saved)
 
     def batch(self, r):
-        if not r.scope:
+        refs = self.batch_refs if self.batch_refs is not None else r.scope
+        if not refs:
             return self.message("项目里还没有可以选择的 PDF，请先完成资料准备。")
-        choices = _pdf_choices(r.service, self.project["prefix"], r.scope)
+        from .workbench_chat_edit import check_current_source
+        check_current_source(r.service, r.actor, refs)
+        choices = _pdf_choices(r.service, self.project["prefix"], refs)
         if not choices:
             return self.message("请先选择项目里的 PDF。")
-        if not r.browse and not re.search("只给|仅给|其中的|只为|只做", self.question):
-            selected = choices
-        elif r.allow_cloud and r.model:
-            with Session(r.service.engine) as db:
-                labels = [dict(number=i+1, name=x["relative_path"].split("/")[-1],
-                               title=(db.get(ParsedView, x["view_id"]).title or "")[:120])
-                          for i, x in enumerate(choices)]
-            start = monotonic()
-            result, usage = r.model.invoke("project_select", {"question": self.question, "documents": labels}, guard=r.guard)
-            r.observe("project_select", monotonic()-start, usage)
-            try:
-                indexes = Selection.model_validate(result).selected
-            except ValidationError:
-                indexes = []
-            if not indexes or len(set(indexes)) != len(indexes) or not all(1 <= i <= len(choices) for i in indexes):
-                return self.message("未能唯一确定要生成的资料，请在项目中手选 PDF。")
-            selected = [choices[i-1] for i in indexes]
-        else:
+        if not r.allow_cloud or not r.model:
             return self.message("请明确勾选要生成笔记的 PDF。")
-        r.guard()
+        with Session(r.service.engine) as db:
+            existing = set(db.scalars(select(Note.source_file_id).where(
+                Note.source_file_id.in_([x["file_id"] for x in choices]))))
+            labels = [dict(number=i, name=x["relative_path"].split("/")[-1],
+                           has_note=x["file_id"] in existing,
+                           title=(db.get(ParsedView, x["view_id"]).title or "")[:120])
+                      for i, x in enumerate(choices, 1)]
+            previous = self._selection(db, r, [(x["file_id"], x["revision_id"], x["view_id"]) for x in choices])
+        data = dict(question=self.question, documents=labels, previous_selection=previous)
+
+        def check():
+            r.guard()
+            check_current_source(r.service, r.actor, refs)
+            with r.service.engine.connect() as db:
+                check_project_scope(db, self.project["prefix"], refs)
+
+        if hasattr(r.guard, "reserve_physical_send"):
+            check.reserve_physical_send = r.guard.reserve_physical_send
+        start = monotonic()
+        usage = "unknown"
+        try:
+            result, usage = r.model.invoke("project_select", data, guard=check)
+            indexes = Selection.model_validate(result).selected
+        except ValidationError:
+            indexes = []
+        finally:
+            r.observe("project_select", monotonic() - start, usage)
+        if not indexes or len(set(indexes)) != len(indexes) or not all(1 <= i <= len(choices) for i in indexes):
+            return self.message("未能唯一确定要生成的资料，请在项目中手选 PDF。")
+        selected = [choices[i-1] for i in indexes]
+        check()
         return {"outcome": _batch_outcome(r.service, selected)}

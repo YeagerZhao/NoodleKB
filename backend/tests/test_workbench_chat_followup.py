@@ -7,7 +7,7 @@ from noodlekb.access import OWNER as OWNER_ACTOR
 from noodlekb.workbench_chat_followup import edit_request, source_pages
 from noodlekb.workbench_chat_store import ChatStore
 from test_generation_api import FakeGenerationModel, source_pdf
-from test_workbench_chat import KEYS, body, client_for
+from test_workbench_chat import BASE, KEYS, authorized_turn as body, client_for
 from test_workbench_chat_edit import resolve
 from test_workbench_chat_generation import GEN, ask, settings
 from test_workbench_session import SAME, login_with_models
@@ -40,12 +40,19 @@ def test_prefetch_requires_unambiguous_manifest_and_room_to_propose():
 
 class Model:
     mode = "ok"
+    supports_agent_step = True
 
     def __init__(self):
         self.calls = []
+        self.decision = {"action": "prepare_generation"}
+
 
     def invoke(self, task, data, *, guard):
         guard()
+        if task == "agent_step":
+            if callable(self.decision):
+                return self.decision(data), {}
+            return self.decision, {}
         self.calls.append(data)
         obs = data["observations"]
         if not obs:
@@ -79,8 +86,10 @@ def generate(client, source, turn, path="notes/lecture.md"):
     return client.app.state.generation.run(job_id)
 
 
-def follow(turn, key="follow", text="把刚才那篇的第二节改短", docs=()):
-    return body(key, docs, text, turn["thread_id"]) | {"allow_generation_cloud": True}
+def follow(turn, key="follow", text="把刚才那篇的第二节改短", docs=None):
+    if docs is None:
+        docs = [turn["result"]["generation"]["source"]]
+    return body(key, docs, text, turn["thread_id"])
 
 
 @windows
@@ -89,6 +98,7 @@ def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blo
     store = ChatStore(database)
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
+        model.decision = dict(action="propose_note_edit")
         job = generate(client, source, first)
         thread = first["thread_id"]
 
@@ -104,7 +114,7 @@ def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blo
         other = roots[0] / "other.md"
         other.write_text("# Other", encoding="utf8")
         answer(client.app.state.service.sync_markdown(other.name), "switch")
-        assert ask(client, follow(first, "implicit"), SAME)["result"]["reason"] == "CHAT_CONTINUE_SCOPE"
+        assert ask(client, follow(first, "implicit", docs=[]), SAME)["status"] == "needs_clarification"
         assert not model.calls
         preview = ask(client, follow(first, "explicit", docs=[source]), SAME)
         assert preview["status"] == "edit_preview", preview
@@ -113,7 +123,9 @@ def test_edit_receipts_outlive_51_answers_without_crossing_focus_or_skipping_blo
             answer(source, f"pending-{i}")
         assert ask(client, follow(first, "waiting"), SAME)["result"]["reason"] == "CHAT_CONTINUE_PENDING"
         assert resolve(client, preview, "reject").status_code == 200
+        model.decision = dict(action="prepare_generation")
         second = ask(client, body("again", [source], "再生成一份笔记", thread), SAME)
+        model.decision = dict(action="propose_note_edit")
         assert ask(client, follow(first, "early"), SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         generate(client, source, second, "notes/second.md")
         assert ask(client, follow(first, "two"), SAME)["result"]["reason"] == "CHAT_CONTINUE_AMBIGUOUS"
@@ -125,6 +137,7 @@ def test_confirm_recover_repeat_and_stale(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
+        model.decision = dict(action="propose_note_edit")
         assert ask(client, follow(first, "early"), SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         job = generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
@@ -137,7 +150,7 @@ def test_confirm_recover_repeat_and_stale(database, roots):
         assert result["task"]["revision_id"] == job["result"]["revision_id"]
         assert result["proposal"]["heading"] == "Learning question 2"
         assert len(model.calls[0]["headings"]) == 1
-        assert result["trace"]["model_steps"] == 2 and result["trace"]["model_sends"] == 0
+        assert result["trace"]["model_steps"] == 3 and result["trace"]["model_sends"] == 0
         assert [e["remaining_before"] for e in result["trace"]["tools"]] == [4, 3, 2]
         assert ask(client, follow(first, "waiting"), SAME)["result"]["reason"] == "CHAT_CONTINUE_PENDING"
         assert path.read_bytes() == original
@@ -161,7 +174,7 @@ def test_confirm_recover_repeat_and_stale(database, roots):
         assert resolve(client, outside, "confirm").status_code == 200
         stale = ask(client, follow(first, "late"), SAME)
         assert stale["result"]["reason"] == "NOTE_VERSION_CONFLICT"
-        assert stale["result"]["trace"]["model_steps"] == 0
+        assert stale["result"]["trace"]["model_steps"] == 1
 
 
 @windows
@@ -169,29 +182,34 @@ def test_ambiguity_and_tool_limits(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
+        model.decision = dict(action="propose_note_edit")
         generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
         original = path.read_bytes()
-        for key, extra, expected in [
-            ("denied", {"allow_generation_cloud": False}, "CHAT_CONTINUE_PERMISSION"),
-            ("all", {"browse_scope": {"kind": "all"}}, "CHAT_CONTINUE_SCOPE"),
-            ("missing", {"text": "精简第九节"}, "CHAT_EDIT_SECTION"),
-        ]:
-            assert ask(client, follow(first, key) | extra, SAME)["result"]["reason"] == expected
+        denied = follow(first, "denied") | {"allow_generation_cloud": False}
+        assert client.post(BASE + "/turns", json=denied, headers=SAME).status_code == 403
+        all_docs = follow(first, "all", docs=[]) | {"browse_scope": {"kind": "all"}}
+        assert ask(client, all_docs, SAME)["status"] == "needs_clarification"
+        missing = follow(first, "missing", "精简第九节")
+        assert ask(client, missing, SAME)["result"]["reason"] == "CHAT_EDIT_SECTION"
         assert not model.calls
-        for mode, reason, count in [("unknown", "CHAT_MODEL_CONTRACT", 1), ("invent", "CHAT_EDIT_PATCH", 1),
+        # A proposal before reading any evidence is outside the available tool set.
+        for mode, reason, count in [("unknown", "CHAT_MODEL_CONTRACT", 1), ("invent", "CHAT_MODEL_CONTRACT", 1),
                                     ("repeat", "CHAT_EDIT_REPEAT", 2), ("budget", "CHAT_EDIT_BUDGET", 3)]:
             model.mode = mode
             result = ask(client, follow(first, mode), SAME)["result"]
             assert result["trace"]["stop"] == reason, result
-            assert result["trace"]["model_steps"] == count
+            assert result["trace"]["model_steps"] == count + 1
             assert "write_file" not in str(result["trace"])
         assert path.read_bytes() == original
+        model.decision = dict(action="prepare_generation")
         again = ask(client, body("again", [source], "再生成一份笔记", first["thread_id"]), SAME)
+        model.decision = dict(action="propose_note_edit")
         generate(client, source, again, "notes/second.md")
         result = ask(client, follow(first, "two", docs=[source]), SAME)["result"]
         assert result["reason"] == "CHAT_CONTINUE_AMBIGUOUS"
-        assert result["trace"]["model_steps"] == 0
+        assert result["trace"]["model_steps"] == 1
+        assert [call["task"] for call in result["timing"]["model_calls"]] == ["agent_step"]
 
 
 @windows
@@ -199,6 +217,7 @@ def test_changed_pdf_blocks_confirm_and_resume(database, roots):
     model = Model()
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
+        model.decision = dict(action="propose_note_edit")
         generate(client, source, first)
         path = roots[0] / "notes/lecture.md"
         original = path.read_bytes()
@@ -210,5 +229,6 @@ def test_changed_pdf_blocks_confirm_and_resume(database, roots):
         assert stale.status_code == 409 and stale.json()["code"] == "WORKBENCH_SCOPE_CHANGED"
         assert resolve(client, pending, "reject").status_code == 200
         late = ask(client, follow(first, "later"), SAME)["result"]
-        assert late["reason"] == "WORKBENCH_SCOPE_CHANGED" and late["trace"]["model_steps"] == 0
+        assert late["reason"] == "WORKBENCH_SCOPE_CHANGED" and late["trace"]["model_steps"] == 1
+        assert [call["task"] for call in late["timing"]["model_calls"]] == ["agent_step"]
         assert path.read_bytes() == original

@@ -2,7 +2,7 @@
 
 from test_hybrid_search import SyntheticEmbeddings, indexed_documents
 from test_pdf_ingest import FIXTURES, FakeParser, complete
-from test_workbench_chat import BASE, FakeModel, body, client_for, public
+from test_workbench_chat import BASE, ScriptedAgent, FakeModel, body, client_for, public
 from test_workbench_session import SAME, login_with_models
 
 
@@ -82,9 +82,10 @@ def test_enhanced_answers_read_the_rest_of_one_hit_page_and_follow_up_in_scope(d
         assert submit("new", "What about its title?")["status"] == "insufficient"
 
 
-def test_workbench_reuses_fast_with_query_only_consent(database, roots):
+def test_workbench_reuses_fast_only_with_query_consent(database, roots):
     model = FakeModel()
-    with client_for(database, roots, model) as client:
+    agent = ScriptedAgent("search_knowledge", model)
+    with client_for(database, roots, agent) as client:
         service = client.app.state.service
         provider = SyntheticEmbeddings(service)
         provider.install()
@@ -100,7 +101,7 @@ def test_workbench_reuses_fast_with_query_only_consent(database, roots):
 
         def submit(key, question, *, consent=False, thread=None, selected=scope):
             response = client.post(f"{BASE}/turns", headers=SAME,
-                json=body(key, selected, question, thread) | {"allow_query_cloud": consent})
+                json=body(key, selected, question, thread) | {"allow_query_cloud": consent, "allow_generation_cloud": True})
             assert response.status_code == 202, response.text
             handle = response.json()
             return handle, public(client, handle)["result"]
@@ -120,18 +121,20 @@ def test_workbench_reuses_fast_with_query_only_consent(database, roots):
 
         submit("fast", query, consent=True)
         assert len(provider.calls) == 1
-        conflict = client.post(f"{BASE}/turns", headers=SAME, json=body("fast", scope, query))
+        conflict = client.post(f"{BASE}/turns", headers=SAME, json=body("fast", scope, query) | {"allow_generation_cloud": True})
         assert conflict.status_code == 409
 
-        _, followup = submit("rewritten", "What about the other one?", consent=True,
-                             thread=handle["thread_id"])
-        assert followup["retrieval"] == {"mode": "lexical", "reason": "rewritten_query_local"}
-        assert len(provider.calls) == 1
+        query2 = "What about the other one?"
+        _, followup = submit("followup", query2, consent=True, thread=handle["thread_id"])
+        assert followup["retrieval"]["mode"] == "fast"
+        assert provider.calls[-1]["input"] == [query2]
 
         before = len(model.calls)
+        agent.step = dict(action="find_items", mode="lookup")
         _, lookup = submit("lookup", "找 Orchid", consent=True)
         assert lookup["status"] == "found" and len(model.calls) == before
-        assert len(provider.calls) == 1
+        assert len(provider.calls) == 2
+        agent.step = dict(action="search_knowledge")
 
         # A failed explicit cloud request must never turn into a lexical answer.
         provider.fail = True
@@ -164,6 +167,7 @@ def test_workbench_reuses_fast_with_query_only_consent(database, roots):
         (roots[0] / "lecture.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
         pdf = complete(service, FakeParser(), service.sync_pdf("lecture.pdf", allow_cloud=True)["job_id"])
         before = len(provider.calls), len(model.calls)
+        agent.step = dict(action="read_content", mode="page", page=1)
         _, page = submit("direct-page", "Read page 1", consent=True, selected=[pdf])
         assert page["page_only"] and page["physical_page"] == 1
         assert all(row["revision_id"] == pdf["revision_id"] for row in page["evidence"])
@@ -176,7 +180,7 @@ def test_enhanced_uses_selected_units_only_and_checks_turn_before_egress(databas
     from test_rag_search import FakePlanning
 
     model = FakeModel()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("search_knowledge", model)) as client:
         service = client.app.state.service
         provider = SyntheticEmbeddings(service)
         provider.install()

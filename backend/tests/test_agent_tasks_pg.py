@@ -10,7 +10,7 @@ from noodlekb.generation_models import GenerationJob
 from noodlekb.note_models import NoteOperation, NoteRevision
 from noodlekb.workbench_chat_store import ChatStore
 from test_generation_api import FakeGenerationModel, source_pdf
-from test_workbench_chat import BASE, body, client_for, public
+from test_workbench_chat import BASE, authorized_turn as body, client_for, public
 from test_workbench_chat_edit import resolve
 from test_workbench_chat_followup import Model, follow, generate, start, windows
 from test_workbench_chat_generation import GEN, ask, settings
@@ -32,11 +32,12 @@ def resume(turn, source):
         "resume_turn_id": turn["turn_id"], "allow_generation_cloud": True}
 
 
-def status(client, source, turn, key, question="刚才生成的笔记保存成功了吗？"):
+def status(client, model, source, turn, key, question="刚才生成的笔记保存成功了吗？", kind="generation"):
+    model.decision = dict(action="get_task_status", mode=kind)
     result = ask(client, body(key, [source], question, turn["thread_id"]), SAME)
     assert result["status"] == "task_status", result
     payload = result["result"]
-    assert payload["trace"]["model_sends"] == payload["trace"]["model_steps"] == 0
+    assert payload["trace"]["model_steps"] == 1 and payload["trace"]["model_sends"] == 0
     assert payload["trace"]["decisions"][0]["action"] == "get_task_status"
     assert not payload.get("generation")
     return payload["task_status"]
@@ -50,12 +51,12 @@ def test_status_is_read_only_even_if_save_finished_before_job_receipt(database, 
     with client_for(database, roots, model) as client:
         source, first = start(client, roots)
         generator = client.app.state.generation
-        assert status(client, source, first, "prepared")["state"] == "prepared"
+        assert status(client, model, source, first, "prepared")["state"] == "prepared"
         assert counts(database) == (0, 0, 0)
         request = settings(client, source, first)
         assert client.post(GEN, headers=SAME, json=request).status_code == 202  # lose response body
         job_id = public(client, first, SAME)["result"]["generation"]["job_id"]
-        queued = status(client, source, first, "queued", "刚才那篇笔记生成到哪一步了？")
+        queued = status(client, model, source, first, "queued", "刚才那篇笔记生成到哪一步了？")
         assert queued["state"] == "queued" and queued["job_id"] == job_id
         assert counts(database) == (1, 0, 0)
         with monkeypatch.context() as patch:
@@ -64,21 +65,22 @@ def test_status_is_read_only_even_if_save_finished_before_job_receipt(database, 
                 generator.run(job_id)
         before = generator.get_job(job_id)
         calls = list(generator.model.calls)
-        lost = status(client, source, first, "lost")
+        lost = status(client, model, source, first, "lost")
         assert lost["state"] == "receipt_pending" and lost["version"] == 1
         assert generator.get_job(job_id) == before
         assert counts(database) == (1, 1, 1) and not model.calls
         generator.resume(job_id)
         generator.run(job_id)
-        saved = status(client, source, first, "saved", "刚才那份笔记保存了吗？")
+        saved = status(client, model, source, first, "saved", "刚才那份笔记保存了吗？")
         assert saved["state"] == "saved" and saved["revision_id"] == lost["revision_id"]
         assert generator.model.calls == calls and counts(database) == (1, 1, 1)
         unrelated = ask(client, body("new-thread", [source], "刚才那份笔记保存了吗？"), SAME)
-        assert unrelated["result"]["reason"] == "CHAT_CONTINUE_MISSING" and not model.calls
+        assert unrelated["status"] == "needs_clarification" and not model.calls
 
 
 def test_save_conflict_does_not_claim_a_formal_note(database, roots):
-    with client_for(database, roots, Model()) as client:
+    model = Model()
+    with client_for(database, roots, model) as client:
         source, first = start(client, roots)
         request = settings(client, source, first) | {"relative_path": "notes/occupied.md"}
         job = client.post(GEN, headers=SAME, json=request).json()
@@ -86,7 +88,7 @@ def test_save_conflict_does_not_claim_a_formal_note(database, roots):
         target.parent.mkdir(exist_ok=True)
         target.write_text("keep", encoding="utf8")
         client.app.state.generation.run(job["job_id"])
-        failed = status(client, source, first, "failed")
+        failed = status(client, model, source, first, "failed")
         assert failed["state"] == "save_failed" and not failed.get("note_id")
         assert target.read_text(encoding="utf8") == "keep"
         assert counts(database) == (1, 0, 0)
@@ -107,8 +109,10 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
             assert client.post(BASE + "/turns", json=invalid, headers=SAME).status_code == 409
         assert counts(database) == (1, 1, 1) and not model.calls
         current = generate(client, source, second, "notes/new.md")
+        model.decision = dict(action="get_task_status", mode="generation")
         ambiguous = ask(client, body("which", [source], "刚才生成的笔记保存了吗？", thread), SAME)
         assert ambiguous["result"]["reason"] == "CHAT_CONTINUE_AMBIGUOUS" and not model.calls
+        model.decision = dict(action="propose_note_edit")
         preview = ask(client, payload, SAME)
         assert preview["status"] == "edit_preview", preview
         assert "公式别动" in model.calls[0]["question"] and "三句话" in model.calls[0]["question"]
@@ -119,7 +123,7 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
         # Recovery cannot mean "confirm", even if the browser clock is fast.
         assert resolve(client, preview, "recover").status_code == 409
         assert len(model.calls) == 2 and counts(database) == (2, 2, 2)
-        assert status(client, source, second, "pending", "刚才那篇笔记的第二节改短了吗？")["state"] == "pending"
+        assert status(client, model, source, second, "pending", "刚才那篇笔记的第二节改短了吗？", kind="edit")["state"] == "pending"
         wrong = ask(client, body("wrong", [source], "刚才那篇笔记的第一节改短了吗？", thread), SAME)
         assert wrong["result"]["reason"] == "CHAT_EDIT_SECTION" and len(model.calls) == 2
         service = client.app.state.notes
@@ -132,7 +136,7 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
         with monkeypatch.context() as patch:
             patch.setattr(service, "edit_note", interrupted)
             assert resolve(client, preview, "confirm").status_code == 503
-        recovered = status(client, source, second, "lost", "刚才改的保存了吗？")
+        recovered = status(client, model, source, second, "lost", "刚才改的保存了吗？", kind="edit")
         assert recovered["state"] == "receipt_pending" and recovered["version"] == 2
 
         class Later(datetime):
@@ -149,19 +153,22 @@ def test_generate_then_edit_binds_new_note_once_and_recovers_edit_receipt(databa
             assert result.json()["result"]["proposal"]["receipt"]["revision_id"] == recovered["revision_id"]
             assert resolve(client, preview, "recover").json() == result.json()
             assert resolve(client, preview, "confirm").json() == result.json()
-        saved = status(client, source, second, "saved", "刚才的修改保存了吗？")
+        saved = status(client, model, source, second, "saved", "刚才的修改保存了吗？", kind="edit")
         assert saved["state"] == "saved" and saved["revision_id"] == recovered["revision_id"]
         assert counts(database) == (2, 3, 3)
 
 
 @windows
 def test_unresolved_controls_survive_history_window_until_rejected_or_cancelled(database, roots, monkeypatch):
-    with client_for(database, roots, Model()) as client:
+    model = Model()
+    with client_for(database, roots, model) as client:
         source, first = start(client, roots)
         thread = first["thread_id"]
         generate(client, source, first)
         monkeypatch.setattr("noodlekb.workbench_chat_edit.PROPOSAL_TTL", timedelta(seconds=-1))
+        model.decision = dict(action="propose_note_edit")
         preview = ask(client, follow(first), SAME)
+        model.decision = dict(action="prepare_generation")
         pending = ask(client, body("prepare", [source], COMPOSITE, thread) | {"allow_generation_cloud": True}, SAME)
         assert preview["status"] == "edit_preview" and pending["result"]["continuation"]["state"] == "waiting"
         store = ChatStore(database)
@@ -191,6 +198,8 @@ def test_conditional_zero_one_or_several_and_cancel_pending_goal(database, roots
         client.app.state.generation.model = FakeGenerationModel()
 
         def conditional(key):
+            from test_model_loop_pg import choose_from_observation
+            model.decision = choose_from_observation
             return ask(client, body(key, [source], CONDITIONAL) | {"allow_generation_cloud": True}, SAME)
 
         none = conditional("none")
@@ -199,6 +208,7 @@ def test_conditional_zero_one_or_several_and_cancel_pending_goal(database, roots
         one = conditional("one")
         assert one["status"] == "edit_preview", one
         assert one["result"]["proposal"]["base_revision"] == saved["result"]["revision_id"]
+        model.decision = dict(action="prepare_generation")
         pending = ask(client, body("next", [source], COMPOSITE) | {"allow_generation_cloud": True}, SAME)
         thread = pending["thread_id"]
         cancel = body("stop", [source], "取消后续修改", thread) | {"continuation_turn_id": pending["turn_id"]}
@@ -212,7 +222,8 @@ def test_conditional_zero_one_or_several_and_cancel_pending_goal(database, roots
 
 @windows
 def test_manual_continue_after_refresh_rechecks_permission_and_target(database, roots):
-    with client_for(database, roots, Model()) as client:
+    model = Model()
+    with client_for(database, roots, model) as client:
         login_with_models(client)
         source = source_pdf(client, roots)
         client.app.state.generation.model = FakeGenerationModel()
@@ -222,9 +233,11 @@ def test_manual_continue_after_refresh_rechecks_permission_and_target(database, 
         assert ask(client, body("too-early", [source], "继续", thread) | {"allow_generation_cloud": True},
                    SAME)["result"]["reason"] == "CHAT_CONTINUE_UNSAVED"
         generate(client, source, origin)
-        status(client, source, origin, "only-status")
+        status(client, model, source, origin, "only-status")
         assert public(client, origin, SAME)["result"]["continuation"]["state"] == "waiting"
-        assert ask(client, body("denied", [source], "继续", thread), SAME)["result"]["reason"] == "CHAT_CONTINUE_PERMISSION"
+        denied = body("denied", [source], "继续", thread) | {"allow_generation_cloud": False}
+        assert client.post(BASE + "/turns", headers=SAME, json=denied).status_code == 403
+        model.decision = dict(action="propose_note_edit")
         manual = body("manual", [source], "继续", thread) | {"allow_generation_cloud": True}
         preview = ask(client, manual, SAME)
         assert preview["status"] == "edit_preview", preview
@@ -245,7 +258,8 @@ def test_automatic_resume_cannot_cross_thread_scope_or_reuse_authority(database,
         payload = resume(origin, source)
         for reject in ({"thread_id": elsewhere["thread_id"]}, {"allow_generation_cloud": False},
                        {"selected_sources": []}, {"text": "把第二节替换成其他内容"}):
-            assert client.post(BASE + "/turns", json=payload | reject, headers=SAME).status_code == 409
+            expected = 403 if "allow_generation_cloud" in reject else 409
+            assert client.post(BASE + "/turns", json=payload | reject, headers=SAME).status_code == expected
         file = roots[0] / "other.md"
         file.write_text("# Other", encoding="utf8")
         other = client.app.state.service.sync_markdown(file.name)

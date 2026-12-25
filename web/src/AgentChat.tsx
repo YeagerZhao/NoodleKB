@@ -262,6 +262,8 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       {states[turn.status] && !(value?.retrieval?.mode==='overview' && turn.status==='partial') &&
         <p role="status">{value?.reason==='no_evidence' && value.retrieval?.mode==='fast'
           ? 'Fast 没有找到足够相关的片段。可切换到 Enhanced 双语混合检索后再问一次。'
+          : turn.status==='insufficient' && ['model_found_no_support','no_evidence'].includes(value?.reason || '')
+            ? '本次在所选资料里没有找到能回答「'+turn.question+'」的依据。可打开原文或补充相关资料后再查。'
           : turn.resumable ? '本轮已中断。可从上个保存点继续，已完成的操作会先核对回执。'
           : issues[value?.reason || ''] || states[turn.status]}</p>}
       {value?.retrieval?.mode==='overview' && <p className="discover-hint retrieval-label">{retrievalLabel(value.retrieval)}</p>}
@@ -370,7 +372,7 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
   </article>
 }
 
-export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, editTarget, clearEdit, editing, generate, receipts, observedJob, record,project,historySlot,home,refresh,show:showPanel,collapseRail,compare}:{
+export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, readingNote, editTarget, clearEdit, editing, generate, receipts, observedJob, record,project,historySlot,home,refresh,show:showPanel,collapseRail,compare}:{
   compare(item:Evidence):void
   project?:Project;historySlot:HTMLElement|null;home:boolean;refresh():void;show(p:SpacePanel):void;collapseRail():void
   record?:RecordAnswer
@@ -378,7 +380,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   readFailed?:boolean; visible:boolean; following?:boolean; onSaved?:(note:NoteDigest)=>void; files:SourceFile[];cloud:boolean
   generate(intent:GenerationIntent):void;receipts:Record<string,string>;observedJob?:Generation
   source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void;
-  editTarget?:{note:NoteDigest;source:FixedSource};clearEdit():void;editing:boolean
+  readingNote?:{note:NoteDigest;source:FixedSource;section?:{line?:number}}
+  editTarget?:{note:NoteDigest;source:FixedSource;section?:{line?:number;title:string}};clearEdit():void;editing:boolean
 }) {
   const [turns,setTurns]=useState<ChatTurn[]>([])
   const [panel,setPanel]=useState<'scope'|'recent'>()
@@ -519,7 +522,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   const locked=busy || selecting || !!organization.busy || !!tracking.current.pending
   const requiresSource=!owner && !selected.length && !browse
   const blocked=locked || editing || separatePlan || !!organization.unknown || !!organization.hold ||
-    requiresSource || (!!editTarget && !cloud) || (auto && !current)
+    requiresSource || !cloud || (auto && !current)
   const disabled=blocked || !query.trim()
   async function send(input:ChatInput) {
     await operate(async signal=>{
@@ -620,7 +623,10 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       ...conversationScope(selected.map(item=>item.ref),browse,folder,auto,editTarget?.source),
       allow_generation_cloud:cloud,
       ...chatRetrieval(queryCloud,tier),
-      edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id} : undefined})
+      reading_note:auto && readingNote && current && readingNote.source.file_id===current.ref.file_id &&
+        readingNote.source.revision_id===current.ref.revision_id && readingNote.source.view_id===current.ref.view_id
+        ? {note_id:readingNote.note.note_id,revision_id:readingNote.note.revision_id,section_line:readingNote.section?.line} : undefined,
+      edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id,section_line:editTarget.section?.line} : undefined})
   }
   function closeSeparatePlan() {
     if (!organization.close()) return
@@ -699,7 +705,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
         <button type="button" className="quiet-button" disabled={busy||selecting||!!organization.busy||!!organization.hold||!!organization.unknown} onClick={newThread}><Icon name="plus" size={14}/>新对话</button>
       </div>
       {panel==='recent' && (owner?<div className="scope-menu">{recent(false)}</div>:recent(false))}
-      {editTarget ? <div className="edit-subject"><span>{editTarget.note.title} · 修订 {editTarget.note.revision_id.slice(0,8)}</span>
+      {editTarget ? <div className="edit-subject"><span>{editTarget.section?.title || editTarget.note.title} · 修订 {editTarget.note.revision_id.slice(0,8)}</span>
         <button disabled={busy} onClick={clearEdit}>取消修改</button></div> :
       <ul className="agent-scope-list">
         {auto && reading && <li><Icon name="file" size={15}/>
@@ -743,7 +749,11 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     <div className="discover-thread-area">
       <div className="discover-thread" role="log" aria-label="资料对话" tabIndex={0} ref={list}
         onScroll={event=>{const el=event.currentTarget;pinned.current=el.scrollHeight-el.scrollTop-el.clientHeight<48}}>
-        {!turns.length && !organization.prefix && (home&&!editTarget&&!selected.length&&!browse?
+        {!turns.length && !organization.prefix && (!cloud ?
+          <div className="discover-empty">
+            <h3>当前可在本机阅读和查找</h3>
+            <p>{owner?'如需与资料助手对话，请重新登录并授权模型。':'只读访问不支持模型对话。'}</p>
+          </div> : home&&!editTarget&&!selected.length&&!browse?
           <div className="discover-empty conversation-start">
             <h3>{project?'想从哪份资料开始？':'今天想查什么？'}</h3>
             <p>{project?'只在「'+project.name+'」中查找。点击引用可回到笔记与原文。':'选定资料开始提问，或新建项目，集中整理一组文件。'}</p>
@@ -781,6 +791,11 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
                 await watchChat(next,signal,show)
               })}>恢复任务</button>}
             {turn.result?.project_message&&<p>{turn.result.project_message}</p>}
+            {project && turn.result?.project_proposal?.project_id===project.id && turn===turns.at(-1) &&
+              <button className="primary" type="button" disabled={locked || editing || !owner || (turn.result.project_proposal.allow_cloud && !cloud)}
+                onClick={()=>void operate(async signal=>show(await resumeAgent(turn.turn_id,'confirm-project',signal)))}>
+                {turn.result.project_proposal.action==='resume'?'确认恢复':'确认'}{turn.result.project_proposal.organize?'整理原件并建索引':'仅建索引'}
+              </button>}
             {project && turn.result?.after_project==='batch' && <button type="button" disabled={locked || editing}
               onClick={()=>void operate(async signal=>show(await resumeAgent(turn.turn_id,'continue-project',signal)))}>
               核对待生成的课件</button>}
@@ -813,8 +828,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
         <button type="button" disabled={busy} onClick={closeSeparatePlan}>关闭并继续对话</button>
       </div>}
       <div className="discover-composer">
-        <textarea aria-label="对话问题" rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
-          placeholder={editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':owner?'提问、整理资料或接着上一步…':'查找资料或笔记…'} onKeyDown={event=>{
+        <textarea aria-label="对话问题" disabled={!cloud} rows={2} maxLength={512} value={query} onChange={event=>setQuery(event.target.value)}
+          placeholder={!cloud?'对话需要模型授权':editTarget?'例如，按原文第 2 页把“共享范围”一节改短…':'提问、整理资料或接着上一步…'} onKeyDown={event=>{
             if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode!==229) {
               event.preventDefault();if(!disabled)form.current?.requestSubmit()
             }
@@ -826,7 +841,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
               <option value="fast">Fast · 向量</option>
               <option value="enhanced">Enhanced · 双语混合</option>
             </select></label>}
-          {!cloud && <span className="discover-hint">仅本地操作，未启用云模型</span>}
+          {!cloud && <span className="discover-hint">未启用模型，可在资料库本地查找</span>}
           <button type="submit" className="primary" disabled={disabled} aria-label="发送" title="发送 (Enter)">发送</button>
         </div>
       </div>

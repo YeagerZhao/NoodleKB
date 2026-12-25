@@ -23,11 +23,9 @@ def test_task_status_does_not_replace_document_questions_or_search():
     for text in ("手册中的修改如何保存？", "原文提到的笔记能自动保存吗？", "查找含保存的笔记",
                  "笔记里提到了哪些概念？", "文中的数据是如何生成的？", "第三项为什么没有归位？"):
         assert task_request(text) is None
-    for text in ("刚才那篇笔记生成到哪一步了？", "刚生成的笔记保存了吗？", "我刚才生成的笔记存了吗？"):
-        assert task_request(text).kind == "generation"
-    assert task_request("如果有笔记就仅本地修改第二节，否则生成笔记").action == "clarify"
-    assert task_request("刚才改的保存了吗").kind == "edit"
-    assert task_request("刚才那篇笔记的第二节改短了吗？").number == 2
+    for text in ("刚才那篇笔记生成到哪一步了？", "刚生成的笔记保存了吗？", "我刚才生成的笔记存了吗？",
+                 "刚才改的保存了吗", "刚才那篇笔记的第二节改短了吗？", "如果有笔记就修改第二节，否则生成笔记"):
+        assert task_request(text) is None
 
 
 def test_preserved_formulas_protect_order_and_values_without_allowing_new_markup():

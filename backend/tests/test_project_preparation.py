@@ -75,6 +75,9 @@ def test_project_range_and_incomplete_discovery(desk, monkeypatch):
     assert [row["file_id"] for row in service.list_files()] == [b_row["file_id"]]
     local = submit(client, a, dict(action="prepare", request_id="index", organize=False))
     assert local["summary"]["indexed"] == 1
+    snapshot = submit(client, a, dict(action="preview", request_id="check-index"))
+    assert snapshot["summary"]["indexed"] == 1 and snapshot["summary"]["ready"] == 0
+    assert "本地可搜，向量未就绪" in snapshot["items"][0]["reason"]
     (root / a["prefix"] / "same.md").unlink()
     with monkeypatch.context() as m:
         def deny(_):
@@ -88,6 +91,40 @@ def test_project_range_and_incomplete_discovery(desk, monkeypatch):
     assert [row["file_id"] for row in service.list_files()] == [b_row["file_id"]]
     foreign_path = URL + "/" + b["id"] + "/runs/" + retry["id"]
     assert client.get(foreign_path, headers=AUTH).status_code == 404
+
+
+def test_content_suggestions_use_only_frozen_project_sources_without_preparing_or_moving(desk, monkeypatch):
+    from types import SimpleNamespace
+    from noodlekb.project_chat import ProjectTurn
+
+    client, service, root = desk
+    project = create(client, "Course")
+    client.put(f"{URL}/{project['id']}/permissions", headers=AUTH, json={"allow_moves": False}).raise_for_status()
+    project["allow_moves"] = False
+    folder = root / project["prefix"]
+    (folder / "01.md").write_text("# 第一讲\n\n光谱和星云。", encoding="utf8")
+    doc = service.sync_markdown(project["prefix"] + "/01.md")
+    (folder / "02.md").write_text("# 不应外发的新增资料", encoding="utf8")
+    seen, calls = [], []
+
+    def classify(self, task, data, *, guard):
+        guard()
+        seen.append(data)
+        return dict(action="place", folder_id=0, new_folder="天文", signal="星云"), {"total_tokens": 32}
+
+    monkeypatch.setattr("noodlekb.organization_graph.OrganizationModel.invoke", classify)
+    runtime = SimpleNamespace(service=service, actor=OWNER, guard=lambda: None, allow_cloud=True,
+                              scope=[tuple(doc[k] for k in ("file_id", "revision_id", "view_id"))],
+                              observe=lambda *args: calls.append(args), meter={"sends": 0})
+    turn = ProjectTurn(client.app, project, "root", "这门课的资料怎么分好？先不要操作。")
+    result = turn.selected(runtime, {"action": "prepare_project", "mode": "suggest"})["outcome"]
+    assert "01.md → 天文" in result["project_message"] and "星云" in result["project_message"]
+    assert "02.md → 保留原位" in result["project_message"]
+    assert len(seen) == 1 and "不应外发" not in json.dumps(seen, ensure_ascii=False)
+    assert calls[0][-1]["total_tokens"] == 32
+    assert sorted(p.name for p in folder.iterdir()) == ["01.md", "02.md"]
+    assert len(service.list_files(prefix=project["prefix"])) == 1
+    assert not client.get(f"{URL}/{project['id']}/runs", headers=AUTH).json()["runs"]
 
 
 def test_content_move_replay_and_index_recovery(desk, monkeypatch):
@@ -120,6 +157,8 @@ def test_content_move_replay_and_index_recovery(desk, monkeypatch):
     assert retry["state"] == "completed" and retry["summary"]["ready"] == 1, retry
     assert retry["items"][0]["operation_id"] == first["items"][0]["operation_id"]
     assert len(embeddings) == 1 and "SECRET-B" not in embeddings[0]
+    snapshot = submit(client, a, dict(action="preview", request_id="check-vectors"))
+    assert snapshot["summary"]["ready"] == 1 and "本地可搜，向量就绪" in snapshot["items"][0]["reason"]
     rescan = submit(client, a, req | {"request_id": "rescan"})
     assert rescan["id"] != first["id"] and rescan["summary"]["moved"] == 0
     assert rescan["summary"]["ready"] == 1

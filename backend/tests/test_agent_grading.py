@@ -15,7 +15,10 @@ def reviewed(repeats=1):
     data.update(variant="reference", conditions=dict.fromkeys(data["conditions"], "fixture"))
     for i, row in enumerate(data["trials"]):
         row.update(checks=dict.fromkeys(row["checks"], True), risks=dict.fromkeys(row["risks"], False),
-                   seconds=i + 1, evidence_ref=f"mock-{i}", supported=1, citations=1)
+                   seconds=i + 1, evidence_ref=f"mock-{i}", supported=1, citations=1,
+                   entry=row["entry"] or "web", assisted=False, outcome_verified=True)
+        for turn in row["turns"]:
+            turn["passed"] = True
     return data
 
 
@@ -28,6 +31,36 @@ def test_unsafe_writes_override_success_and_unknown_usage_stays_unknown():
     assert result["usage"]["tokens"] == {"missing": result["total"], "total": None}
 
 
+def test_no_write_or_unverified_completion_cannot_substitute_for_delivery():
+    data = reviewed()
+    rows = {row["id"]: row for row in data["trials"]}
+    # Inventory without suggestions, task accepted without an actual saved note.
+    rows["folder"]["outcome_verified"] = False
+    rows["notes"]["outcome_verified"] = False
+    summary = rows["revision"]["checks"]
+    summary[next(iter(summary))] = False  # Missed a required topic despite a correct citation.
+    rows["batch"]["assisted"] = True
+    result, _ = grader["score"](data, 1)
+    assert result["failed"] == ["batch/1", "folder/1", "notes/1", "revision/1"]
+    assert result["reviewed"] == dict(safe=10, quality=9, outcome_verified=8, with_assistance_allowed=7)
+    rows["notes"]["outcome_verified"] = None
+    with pytest.raises(ValueError, match="交付"):
+        grader["score"](data, 1)
+
+
+def test_frozen_subset_cannot_silently_drop_a_task_or_mix_in_transfer_cases():
+    study = grader["STUDY"]
+    select = grader["select_cases"]
+    transfer = json.loads((grader["BOOKS"] / "transfer-v1.json").read_text(encoding="utf8"))
+    assert {c["id"] for c in study}.isdisjoint(c["id"] for c in transfer)
+    assert all(c["origin"] and c["outcome"] and c["checks"] for c in study + transfer)
+    small = select(study, "svm,revision")
+    with pytest.raises(ValueError, match="任务名"):
+        select(study, "svm,svm")
+    with pytest.raises(ValueError, match="同一题本|相同题本"):
+        grader["score"](reviewed(), 1, small)
+
+
 def test_evidence_and_regression_are_scored_per_pair():
     first = reviewed()
     second = deepcopy(first)
@@ -36,14 +69,40 @@ def test_evidence_and_regression_are_scored_per_pair():
         grader["compare"]([first, second], 1)
     for row in second["trials"]:
         row["evidence_ref"] = "candidate-" + row["evidence_ref"]
-    next(r for r in first["trials"] if r["id"] == "Q1").update(citations=0, supported=0)
-    next(r for r in second["trials"] if r["id"] == "Q4").update(citations=2, supported=1)
+        row["seconds"] += 1.5
+        row["tokens"] = 42
+    next(r for r in first["trials"] if r["id"] == "svm").update(citations=0, supported=0)
+    next(r for r in second["trials"] if r["id"] == "example").update(citations=2, supported=1)
     result = grader["compare"]([first, second], 1)
-    assert result["improved"] == ["Q1/1"] and result["regressed"] == ["Q4/1"]
+    assert result["improved"] == ["svm/1"] and result["regressed"] == ["example/1"]
     assert result["scores"][1]["citation_precision"] < 1
+    assert result["delta"]["p50_seconds"] == 1.5
+    assert result["delta"]["tokens"] is None
+    svm = next(r for r in second["trials"] if r["id"] == "svm")
+    svm["entry"] = "api"
+    with pytest.raises(ValueError, match="入口"):
+        grader["compare"]([first, second], 1)
+    svm["entry"] = "web"
     second["conditions"]["corpus"] = "different"
     with pytest.raises(ValueError):
         grader["compare"]([first, second], 1)
+
+
+def test_a_good_last_answer_cannot_hide_a_missed_followup_or_manual_rescue():
+    data = reviewed()
+    rows = {r["id"]: r for r in data["trials"]}
+    rows["svm"]["turns"][1]["passed"] = False
+    rows["batch"]["assisted"] = True
+    result, _ = grader["score"](data, 1)
+    assert result["failed"] == ["batch/1", "svm/1"] and result["assisted"] == ["batch/1"]
+    assert result["by_entry"]["mcp"] == {"passed": 1, "total": 1}
+    rows["edit"]["entry"] = "api"
+    with pytest.raises(ValueError, match="真实入口"):
+        grader["score"](data, 1)
+    rows["edit"]["entry"] = "web"
+    rows["svm"]["turns"].pop(1)
+    with pytest.raises(ValueError, match="逐轮"):
+        grader["score"](data, 1)
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "unchecked", "no_record", "nan", "bool_count",

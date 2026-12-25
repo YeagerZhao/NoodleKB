@@ -199,7 +199,7 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
   const assistant = useRef<HTMLDialogElement>(null)
   const [editing,setEditing]=useState(false)
   const [notesPanel,setNotesPanel]=useState<'catalog'|{title:string;markdown:string}>()
-  const {page,visit,readSource,setReadSource,homeSearch,setHomeSearch,recent,positions,editTarget,setEditTarget,
+  const {page,visit,readSource,setReadSource,homeSearch,setHomeSearch,recent,positions,readingNote,editTarget,setEditTarget,
     onNoteChange,onSaved,openFailure,setOpenFailure,backLabel,entryIndex}=useReaderNavigation(editing)
   const reading=page?.file
   const chatHome=talk&&!page
@@ -422,8 +422,8 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
     key={String(entryIndex)+'-'+(page.preferred?.note.revision_id||'')}
     file={reading} local={page.local} owner={owner} cloud={cloud} positions={positions} initialMode={page.mode}
     leftOpen={foldersOpen} setLeftOpen={setFoldersOpen} onOpenDiscovery={discovery ? undefined : toggleDiscovery}
-    onProposeEdit={cloud ? (note,source)=>{
-      setEditTarget({note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
+    onProposeEdit={cloud ? (note,source,section)=>{
+      setEditTarget({section,note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title},
         source:{file_id:source.file_id,revision_id:source.revision_id,view_id:source.view_id}})
       setDiscovery(true)
     }:undefined} preferred={page.preferred} fixed={fixed} locator={page.locator}
@@ -542,7 +542,7 @@ function Desktop({session,onEnd,projects,initialLibrary}:{
     </header>}
     <AgentChat organization={organization} visible={chatHome||discovery} project={project} refresh={refresh}
       home={chatHome} historySlot={chatHome&&rail?threadSlot:null} show={show} collapseRail={()=>{if(railCompact)setRail(false)}}
-      files={files} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
+      files={files} readingNote={readingNote} following={Boolean(reading)} onSaved={note=>{notesChanged();onSaved(note)}}
       compare={item=>openEvidence(item,false,true)} record={owner&&!project ? setNotesPanel : undefined}
       source={reading || (!page ? selected : undefined)} fixed={readSource ?? undefined} readFailed={readSource===null}
       receipts={receipts} observedJob={observedJob} generate={intent=>{

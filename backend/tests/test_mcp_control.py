@@ -33,6 +33,41 @@ def call(c, token, tool, **args):
     return rpc(c, token, "tools/call", {"name": "NoodleKB_" + tool, "arguments": args}).json()["result"]
 
 
+def test_search_discovery_matches_each_client_and_does_not_change_dispatch(project):
+    c, _, docs, _ = project
+
+    def issue(cid, caps):
+        return bearer(c.post(CLIENTS, headers=SAME, json=dict(
+            client_id=cid, capabilities=caps, grants=docs, project_ids=[])))
+
+    def search(token):
+        definitions = rpc(c, token, "tools/list").json()["result"]["tools"]
+        return next(item for item in definitions if item["name"] == "NoodleKB_Search")
+
+    full = issue("all-read", ["sources", "notes", "enhanced"])
+    fast = issue("sources-only", ["sources"])
+    notes = issue("notes-only", ["notes"])
+    initial = search(full)
+    props = initial["inputSchema"]["properties"]
+    assert set(props["target"]["enum"]) == {"sources", "notes"}
+    assert set(props["preset"]["anyOf"][0]["enum"]) == {"fast", "enhanced"}
+
+    restricted = search(notes)["inputSchema"]
+    assert "target" in restricted["required"]
+    assert restricted["properties"]["target"]["enum"] == ["notes"]
+    assert "preset" not in restricted["properties"]
+    limited = search(fast)
+    props = limited["inputSchema"]["properties"]
+    assert props["target"]["enum"] == ["sources"]
+    assert props["preset"]["anyOf"][0]["enum"] == ["fast"]
+    assert "enhanced" not in limited["description"].lower()
+    assert "notes" not in limited["description"].lower()
+    # An SDK may cache the most recent discovery. The live caller's rights govern.
+    assert structured(call(c, notes, "Search", query="phrase", target="notes"))["results"]
+    assert search(full) == initial
+    assert call(c, fast, "Search", query="phrase", target="notes")["isError"]
+
+
 @pytest.fixture
 def project(database, roots):
     with TestClient(app_for(database, roots), base_url=ORIGIN) as c:

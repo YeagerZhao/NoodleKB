@@ -3,7 +3,7 @@ import type { SourceFile, NoteDigest } from './api'
 import type { FixedSource } from './readerModel'
 import type { Locator } from './discoveryTransport'
 
-type Edition = { source: FixedSource; note: NoteDigest }
+type Edition = { source: FixedSource; note: NoteDigest; section?: {line?:number;title:string} }
 type Page = {
   file: SourceFile
   preferred?: Edition
@@ -33,6 +33,7 @@ export function useReaderNavigation(editing:boolean) {
   const [recent,setRecent] = useState<string[]>([])
   const positions = useRef(new Map<string,number>())
   const [editTarget,setEditTarget] = useState<Edition>()
+  const [readingNote,setReadingNote]=useState<Edition>()
   const [openFailure,setOpenFailure] = useState('')
   // A confirmation response may arrive after manual editing has started.
   const editingNow=useRef(editing)
@@ -41,6 +42,7 @@ export function useReaderNavigation(editing:boolean) {
   const show = useCallback((entry:Entry)=>{
     setReadSource(undefined)
     setEditTarget(undefined)
+    setReadingNote(undefined)
     setOpenFailure('')
     setHomeSearch(Boolean(entry.search))
     setPage(entry.page)
@@ -80,7 +82,7 @@ export function useReaderNavigation(editing:boolean) {
 
   // Remember the actual version chosen in the reader, including manual saves.
   // Do not remount the active reader while the user selects another edition.
-  const onNoteChange=useCallback((note?:NoteDigest,source?:FixedSource,mode?:'source'|'note'|'compare')=>{
+  const onNoteChange=useCallback((note?:NoteDigest,source?:FixedSource,mode?:'source'|'note'|'compare',section?:Edition['section'])=>{
     const entry=pages.current[current.current]
     const active=entry.page
     if (!active?.file || !source || active.file.file_id!==source.file_id ||
@@ -88,6 +90,7 @@ export function useReaderNavigation(editing:boolean) {
     const fixed={file_id:source.file_id, revision_id:source.revision_id, view_id:source.view_id}
     const preferred=note ? {source:fixed, note:{note_id:note.note_id,revision_id:note.revision_id,title:note.title}} : undefined
     entry.page={file:active.file, fixed, preferred,mode,locator:active.locator}
+    setReadingNote(preferred && mode!=='source' ? {...preferred,section} : undefined)
     setEditTarget(old=>old?.note.note_id===note?.note_id && old?.note.revision_id===note?.revision_id ? old : undefined)
   },[])
 
@@ -101,6 +104,6 @@ export function useReaderNavigation(editing:boolean) {
   }
 
   return {page,visit,readSource,setReadSource,homeSearch,setHomeSearch,recent,positions:positions.current,entryIndex:current.current,
-    editTarget,setEditTarget,onNoteChange,onSaved,openFailure,setOpenFailure,
+    readingNote,editTarget,setEditTarget,onNoteChange,onSaved,openFailure,setOpenFailure,
     backLabel:pages.current[current.current-1]?.search ? '返回搜索结果' : current.current>1 ? '返回上次阅读' : '返回资料'}
 }

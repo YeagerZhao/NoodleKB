@@ -64,6 +64,7 @@ COOKIE_ROUTES = frozenset({
     ("POST", "/v1/workbench/ask"),
     ("POST", "/v1/workbench/chat/turns"),
     ("POST", "/v1/workbench/chat/turns/{turn_id}/resume"),
+    ("POST", "/v1/workbench/chat/turns/{turn_id}/confirm-project"),
     ("POST", "/v1/workbench/chat/turns/{turn_id}/continue-project"),
     ("POST", "/v1/workbench/chat/turns/{turn_id}/edit-decision"),
     ("GET", "/v1/workbench/chat/threads/{thread_id}"),

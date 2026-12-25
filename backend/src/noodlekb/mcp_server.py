@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .errors import KnowledgeError
 from .generation_vision_material import VisualPage
+from .mcp_policy import profile_for
 
 
 def _allowed(name, caps):
@@ -37,10 +38,43 @@ def _allowed(name, caps):
 class ScopedMCP(FastMCP):
     """Discovery is per request. Never mutate the SDK's shared tool registry."""
 
+    def _search_tool(self, tool, state):
+        # Describe exactly the choices allowed by the same grant snapshot used
+        # at dispatch. Older clients may retain a cached schema, so call_tool
+        # and search_evidence must still enforce the policy independently.
+        tool = tool.model_copy(deep=True)
+        schema = tool.inputSchema
+        props = schema["properties"]
+        targets = [name for name in ("sources", "notes") if name in state.mcp_caps]
+        props["target"]["enum"] = targets
+        description = ["Search authorized material. Optional prefix limits the library-relative path."]
+        if "sources" in targets:
+            profile = profile_for(self.library, state.noodle_actor, state.mcp_policy)
+            presets = [p for p in ("fast", "enhanced") if p in profile.allowed_presets]
+            props["preset"]["anyOf"] = [{"type": "string", "enum": presets}, {"type": "null"}]
+            description.append(f"Sources return text, source_path and source_ref. Default preset is {profile.default_preset}.")
+            if "fast" in presets:
+                description.append("Fast matches up to five passages by vector similarity.")
+            if "enhanced" in presets:
+                description.append("Enhanced combines lexical and vector search, reranking and evidence review.")
+        else:
+            # The wire default is sources. A notes-only client must explicitly
+            # select notes, for which no search preset is accepted.
+            props["target"].pop("default", None)
+            schema["required"].append("target")
+            del props["preset"]
+        if "notes" in targets:
+            description.append("Use target=notes without preset for local search of saved note titles and text.")
+        description.append("Cite only returned locations. If searches stop yielding new evidence, report the gap "
+                           "within the accessible material, not global absence.")
+        tool.description = " ".join(description)
+        return tool
+
     async def list_tools(self):
         tools = await super().list_tools()
-        caps = self.get_context().request_context.request.state.mcp_caps
-        return [tool for tool in tools if _allowed(tool.name, caps)]
+        state = self.get_context().request_context.request.state
+        return [self._search_tool(tool, state) if tool.name == "NoodleKB_Search" else tool
+                for tool in tools if _allowed(tool.name, state.mcp_caps)]
 
     async def call_tool(self, name, arguments):
         from .mcp_control import record_call

@@ -3,14 +3,14 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .errors import KnowledgeError
 from .file_lifecycle import path_key
 from .folder_sync import _discover, sync_folder
 from .indexing import index_documents
-from .models import SourceFile
+from .models import ChunkEmbedding, KnowledgeChunk, SourceFile
 from .organization_plan import organization_policy
 from .organization_store import read_plan
 from .parsing.ingest import retry_pdf_job, set_pdf_permission
@@ -24,20 +24,97 @@ def _item(path):
     return dict(path=path, parse="pending", organization="pending", indexed=False, vectors=0, chunks=0)
 
 
+def project_indexes(service, actor, prefix):
+    """Count current, visible lexical and vector chunks with G2's publication filters."""
+    from .retrieval import _current_conditions, _joined_query
+
+    client = service.embedding_client
+    profile = client.config.profile_hash if client else None
+    vectors = func.count(ChunkEmbedding.chunk_id).filter(
+        SourceFile.vector_view_id == KnowledgeChunk.view_id, SourceFile.vector_profile_hash == profile,
+        ChunkEmbedding.embedding_profile_hash == profile)
+    query = _joined_query(SourceFile.relative_path, func.count(KnowledgeChunk.chunk_id), vectors)
+    query = query.outerjoin(ChunkEmbedding, ChunkEmbedding.chunk_id == KnowledgeChunk.chunk_id).where(
+        *_current_conditions(actor, path_key(prefix), None, service.index_profile.hash)
+    ).group_by(SourceFile.file_id).order_by(SourceFile.path_key)
+    with service.engine.connect() as db:
+        return {path: (chunks, count) for path, chunks, count in db.execute(query)}
+
+
+def index_label(chunks, vectors):
+    if chunks:
+        return "本地可搜，向量就绪" if chunks == vectors else "本地可搜，向量未就绪"
+    return "待建索引"
+
+
 def _preview_paths(service, prefix, report):
+    from .access import OWNER
+
     with service._inventory_lock:
         paths, _, unsupported = _discover(service, report["errors"], prefix)
     report["unsupported"] = unsupported
     rules = organization_policy(service)[0]
+    indexed = project_indexes(service, OWNER, prefix)
     for path in paths:
         row = _item(path.as_posix())
+        chunks, vectors = indexed.get(row["path"], (0, 0))
+        if chunks:
+            row.update(parse="parsed", indexed=True, chunks=chunks, vectors=vectors)
         destinations = {r.destination.split("/")[-1] for r in rules if r.matches(path.name)}
         if len(destinations) == 1:
             row["suggestion"] = prefix + "/" + destinations.pop()
             row["reason"] = "仅按文件名前缀建议，尚未移动。"
         else:
             row["reason"] = "未读取正文，内容归属待判断。"
+        row["reason"] = index_label(chunks, vectors) + "。" + row["reason"]
         report["items"].append(row)
+
+
+def suggest_project(runtime, prefix, goal):
+    """Read a fixed project scope. Never sync, enqueue work, or publish an executable plan."""
+    from .organization_graph import enrich_plan
+    from .organization_plan import build_plan
+    from .workbench_chat_edit import check_current_source
+
+    service = runtime.service
+    report = {"items": [], "errors": []}
+    _preview_paths(service, prefix, report)
+    items = {row["path"]: row for row in report["items"]}
+    refs = runtime.scope
+    stop = ""
+    if refs and runtime.allow_cloud and service.allow_generation_cloud and service.answer_client:
+        check_current_source(service, runtime.actor, refs)
+        plan = build_plan(service, runtime.actor, prefix=prefix, file_ids=[ref[0] for ref in refs], autonomous=True)
+        current = {(i["file_id"], i["revision_id"], i["view_id"]) for i in plan["items"]}
+        if (plan.get("project_prefix") != prefix or current != set(map(tuple, refs))
+                or any(i["from_path"] not in items for i in plan["items"])):
+            raise KnowledgeError("PROJECT_SOURCE_CHANGED", "项目内容已变化，请重新盘点。", 409)
+        # Use the same title, excerpts and category checks as project preparation.
+        # Do not call _preview: that stores a move plan.
+        plan = enrich_plan(service, runtime.actor, plan, allow_cloud=True, goal=goal,
+                           max_calls=24, timeout_seconds=120, check_permission=runtime.guard, suggest_only=True)
+        trace = plan["trace"]
+        for step in trace["steps"]:
+            if "usage" in step:
+                runtime.observe("project_" + step["tool"], step["seconds"], step["usage"])
+        runtime.meter["sends"] += trace["model_sends"]
+        stop = trace["stop"]
+        for item in plan["items"]:
+            row = items[item["from_path"]]
+            row["reason"] = item["reason"]
+            row["suggestion"] = (item["to_path"].rsplit("/", 1)[0] if item["to_path"]
+                                 and item["status"] in {"ready", "suggested"} else None)
+    runtime.guard()
+    lines = [f"盘点到 {len(items)} 份资料。以下仅为分类建议，未移动、解析或建立索引。"]
+    for path, row in items.items():
+        target = row.get("suggestion")
+        destination = target.removeprefix(prefix + "/") if target else "保留原位"
+        lines.append(f"{path.removeprefix(prefix + '/')} → {destination}。{row['reason']}")
+    if report["errors"] or report["unsupported"]:
+        lines.append(f"另有 {len(report['errors'])} 项未核实，{report['unsupported']} 项格式不支持。")
+    if stop:
+        lines.append(stop)
+    return "\n".join(lines)
 
 
 def _inventory(service, prefix, report):

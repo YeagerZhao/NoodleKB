@@ -7,7 +7,7 @@ from noodlekb.workbench_chat_edit import section_parts, replacement_text, _prose
 from noodlekb.errors import KnowledgeError
 from test_note_api import note_body, create_note
 from test_read_access import OWNER, create_client
-from test_workbench_chat import BASE, body, client_for, library, public
+from test_workbench_chat import BASE, ScriptedAgent, body, client_for, library, public
 
 NOTE = "# Orchid\r\n\r\n## Result\r\n\r\nOld result.\r\n\r\n## Other\r\n\r\nUnchanged.\r\n"
 
@@ -42,7 +42,7 @@ def fixture(client, roots):
 
 def make_proposal(client, a, saved, key):
     target = {k: saved[k] for k in ("note_id", "revision_id")}
-    request = body(key, [a], "Make the Result section a single sentence.") | {"edit_target": target}
+    request = body(key, [a], "Make the Result section a single sentence.") | {"edit_target": target, "allow_generation_cloud": True}
     response = client.post(BASE + "/turns", json=request, headers=OWNER)
     assert response.status_code == 202, response.text
     return public(client, response.json())
@@ -56,7 +56,7 @@ def resolve(client, turn, decision, digest=None):
 @pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
 def test_edit_confirmation_exact_and_idempotent(database, roots):
     model = Model()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         a, b, saved, original = fixture(client, roots)
         target = roots[0] / original["relative_path"]
         pending = make_proposal(client, a, saved, "edit")
@@ -82,7 +82,7 @@ def test_edit_confirmation_exact_and_idempotent(database, roots):
 @pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
 def test_edit_denied_and_malformed_dont_write(database, roots):
     model = Model()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         a, b, saved, original = fixture(client, roots)
         denied = make_proposal(client, b, saved, "different")
         assert denied["result"]["reason"] == "CHAT_EDIT_SOURCE"
@@ -114,7 +114,7 @@ def test_edit_keeps_citations_from_distinct_searches(database, roots):
                     "evidence_ids": [refs[i] for i in self.selected]}, {}
 
     model = Compare()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         sections = ("# First\nalpha\n", "# Second\nbeta\n")
         (roots[0] / "results.md").write_text("".join(sections), encoding="utf-8", newline="")
         service = client.app.state.service
@@ -152,13 +152,13 @@ def test_rejected_slot_shape_uses_same_evidence_and_only_one_more_attempt(databa
             return cmd, usage
 
     model = Reshape()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         a, _ = library(client, roots)
         markdown = "# Orchid\r\n\r\n## Result\r\n\r\nOld.\r\n\r\n$$x=1$$\r\n\r\nOther.\r\n"
         original = note_body(a) | {"markdown": markdown}
         saved = create_note(client, original)
         target = {k: saved[k] for k in ("note_id", "revision_id")}
-        request = body("reshape", [a], "把 Result 改为三句话") | {"edit_target": target}
+        request = body("reshape", [a], "把 Result 改为三句话") | {"edit_target": target, "allow_generation_cloud": True}
         turn = public(client, client.post(BASE + "/turns", json=request, headers=OWNER).json())
         assert turn["status"] == "edit_preview" and len(model.calls) == 4
         after = turn["result"]["proposal"]["after"]
@@ -183,10 +183,10 @@ def test_shorter_edit_gets_one_correction_and_never_saves_a_noop(database, roots
             return cmd, usage
 
     model = Shorten()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         source, _, saved, original = fixture(client, roots)
         target = {k: saved[k] for k in ("note_id", "revision_id")}
-        request = body("shorten", [source], "把 Result 改短") | {"edit_target": target}
+        request = body("shorten", [source], "把 Result 改短") | {"edit_target": target, "allow_generation_cloud": True}
         turn = public(client, client.post(BASE + "/turns", json=request, headers=OWNER).json())
         assert len(model.calls) == 4
         if first == second:
@@ -241,7 +241,7 @@ def test_derivation_keeps_inline_and_display_math_without_asking_model_to_copy()
 @pytest.mark.skipif(os.name != "nt", reason="G3-A editor requires Windows")
 def test_save_receipt_recovers_after_lost_outer_commit(database, roots, monkeypatch):
     model = Model()
-    with client_for(database, roots, model) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", model)) as client:
         a, _, saved, original = fixture(client, roots)
         pending = make_proposal(client, a, saved, "lost-after-file-save")
         service = client.app.state.notes
@@ -266,7 +266,7 @@ def test_save_receipt_recovers_after_lost_outer_commit(database, roots, monkeypa
 def test_expired_preview_does_not_create_note_operation(database, roots, monkeypatch):
     from datetime import timedelta
     monkeypatch.setattr("noodlekb.workbench_chat_edit.PROPOSAL_TTL", timedelta(seconds=-1))
-    with client_for(database, roots, Model()) as client:
+    with client_for(database, roots, ScriptedAgent("propose_note_edit", Model())) as client:
         a, _, saved, original = fixture(client, roots)
         pending = make_proposal(client, a, saved, "expired")
         response = resolve(client, pending, "confirm")

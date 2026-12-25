@@ -17,11 +17,11 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
   onNotesChanged():void
   initialMode?:ReadingMode; positions?:Map<string,number>; cloud?:boolean; backLabel:string
   onSource?(source:FixedSource|null):void
-  onNoteChange?(note?:NoteDigest,source?:FixedSource,mode?:ReadingMode):void
+  onNoteChange?(note?:NoteDigest,source?:FixedSource,mode?:ReadingMode,section?:Heading):void
   leftOpen:boolean; setLeftOpen(open:boolean):void
   file?: SourceFile; local?: {name:string; markdown:string}; close(): void; owner?:boolean;
   preferred?:{source:FixedSource; note:NoteDigest}; fixed?:FixedSource; locator?:Locator; onEditing?(edit:boolean):void; onOpenDiscovery?():void;
-  onProposeEdit?(note:NoteDigest, source:FixedSource):void
+  onProposeEdit?(note:NoteDigest, source:FixedSource, section?:Heading):void
 }) {
   const [source,setSource] = useState<FixedRead>()
   const [notes,setNotes] = useState<NoteDigest[]>([])
@@ -114,8 +114,8 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
     if (!source || noteId!==(note?.note_id || '') || (revision && note?.revision_id!==revision)) return
     const {file_id, revision_id, view_id}=source
     reportNote.current?.(note && {note_id:note.note_id,revision_id:note.revision_id,title:note.title},
-      {file_id,revision_id,view_id},mode)
-  },[mode,revision,noteId,note?.note_id,note?.revision_id,source?.file_id,source?.revision_id,source?.view_id])
+      {file_id,revision_id,view_id},mode,mode==='source' ? undefined : headings.find(h=>h.id===activeHeading))
+  },[mode,activeHeading,headings,revision,noteId,note?.note_id,note?.revision_id,source?.file_id,source?.revision_id,source?.view_id])
   useEffect(() => {
     if (!historyOpen || !noteId || !source) return
     const cancel = new AbortController()
@@ -331,7 +331,7 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
       {canEdit && notes.some(n=>n.note_id===note.note_id && n.revision_id===note.revision_id) &&
         edit===undefined && <button onClick={()=>{setHistoryOpen(false);setOptionsOpen(false);setSavedRevision('');setEdit(note.markdown)}}>编辑 Markdown</button>}
       {cloud && canEdit && source && onProposeEdit && edit===undefined && notes.some(n=>n.note_id===note.note_id && n.revision_id===note.revision_id) &&
-        <button onClick={()=>{setOptionsOpen(false);onProposeEdit(note, source)}}>让资料助手提议修改</button>}
+        <button onClick={()=>{setOptionsOpen(false);onProposeEdit(note, source, showNote ? headings.find(h=>h.id===activeHeading) : undefined)}}>让资料助手提议修改</button>}
       {historyOpen && <>
         <label>查看版本 <select value={note.revision_id} onChange={e=>setRevision(e.target.value)}>
           {!history.some(r=>r.revision_id===note.revision_id) && <option value={note.revision_id}>第 {note.version} 版</option>}

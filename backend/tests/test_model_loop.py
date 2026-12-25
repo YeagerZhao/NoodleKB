@@ -176,7 +176,9 @@ def test_partial_search_can_read_only_a_bound_gap_before_one_answer(monkeypatch,
     assert qa.search_preset_in_scope.call_count == 1 and local.called == read
     assert [c.args[0] for c in r.model.invoke.call_args_list] == ["agent_step", "agent_step", "answer"]
     assert r.model.prompts[1]["observations"][0]["retrieval"]["questions"][1]["question"] == "所需材料"
-    assert not any(x in str(r.model.prompts) for x in (*SOURCE, EVIDENCE["quote"]))
+    assert not any(x in str(r.model.prompts) for x in SOURCE)
+    assert r.model.prompts[1]["context"]["read_so_far"] == [{"source": 1, "text": EVIDENCE["quote"]}]
+    assert EVIDENCE["quote"] not in str(r.decisions)
     assert "所需材料" not in str(r.decisions) and "所需材料" not in str(result)
     public = r.decisions[0]["observation"]
     assert public["limitations"] == ["retrieval_partial"]
@@ -187,6 +189,29 @@ def test_partial_search_can_read_only_a_bound_gap_before_one_answer(monkeypatch,
     if read:
         assert sent[-1]["quote"] == "Further fact" and check.call_count == 2
         local.assert_called_once_with(r.service, r.actor, (SOURCE,), "所需材料", top_k=3)
+
+
+@pytest.mark.parametrize("source", [2, 3])
+def test_compare_keeps_supplement_inside_selected_documents(monkeypatch, source):
+    from noodlekb import workbench_agent_loop as loop
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced"),
+                dict(action="read_content", mode="gap", question_id=1, source=source, keywords=["model", "definition"]))
+    other = ("lecture", "current", "parsed")
+    r.scope, r.preset, r.following = (SOURCE, other), "auto", False
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="matched", complete=True),
+        coverage=[dict(id=1, question="定义", status="matched")])
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    local = Mock(return_value={"evidence": [dict(EVIDENCE, **dict(zip(SOURCE_KEYS, other)), quote="Definition")]})
+    monkeypatch.setattr(loop, "search_in_scope", local)
+    r.invoke("请结合讲义里的定义，解释例题为什么这么算。")
+    if source == 2:
+        local.assert_called_once_with(r.service, r.actor, (other,), "model definition", top_k=3)
+    else:
+        local.assert_not_called()
+    assert [c.args[0] for c in r.model.invoke.call_args_list].count("answer") == 1
+    assert {e["source"] for e in r.model.invoke.call_args.args[1]["evidence"]} == ({1, 2} if source == 2 else {1})
 
 
 def test_same_evidence_stops_without_a_second_attempt(monkeypatch):
@@ -232,7 +257,7 @@ def test_page_binding_cannot_be_changed_by_model(monkeypatch, page):
 
 
 @pytest.mark.parametrize("step", [
-    {"action": "finish"}, {"action": "prepare_generation"}, {"action": "plan_organization"},
+    {"action": "finish"}, {"action": "prepare_generation", "confirmed": True}, {"action": "plan_organization"},
     {"action": "search_knowledge", "query": "rewritten"}, {"action": "read_content", "mode": "files"},
     {"action": "propose_note_edit", "confirmed": True},
 ])
@@ -247,7 +272,7 @@ def test_generation_with_preferences_is_only_a_proposal_for_the_selected_source(
     target = {"label": "选择生成设置"}
     lookup = Mock(return_value=target)
     monkeypatch.setattr(qa, "generation_source", lookup)
-    request = "给这份实验讲义生成笔记，突出图表和思路。"
+    request = "能帮我把这份课件做成复习笔记吗？例题别只写答案，我想知道每一步怎么算的。"
     result = r.invoke(request)
     assert result["status"] == "generation_ready" and result["generation"] == target
     assert r.model.prompts[0]["question"] == request
@@ -259,10 +284,41 @@ def test_generation_with_preferences_is_only_a_proposal_for_the_selected_source(
     "给这份课件生成笔记，是否会覆盖旧稿？", "给这份课件生成笔记，直接保存",
     "别给这份讲义生成笔记，保留原件", "这篇论文是怎么生成笔记的？",
 ])
-def test_model_cannot_treat_a_question_or_extra_effect_as_a_generation_request(monkeypatch, request_text):
-    r = runtime(monkeypatch, {"action": "prepare_generation"})
-    assert r.invoke(request_text)["status"] != "generation_ready"
+def test_inquiry_and_request_get_same_tools_but_the_model_can_read_instead(monkeypatch, request_text):
+    r = runtime(monkeypatch, {"action": "search_knowledge"})
+    lookup = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(qa, "generation_source", lookup)
+    result = r.invoke(request_text)
+    assert result["status"] == "answered" and not lookup.called
+    assert "prepare_generation" in r.model.prompts[0]["available_actions"]
     assert not agent.run_command.called
+
+
+def test_concept_count_is_not_a_file_count(monkeypatch):
+    r = runtime(monkeypatch, {"action": "search_knowledge"})
+    assert r.invoke("这两个参数一般怎么选？")["status"] == "answered"
+    assert qa.search_preset_in_scope.call_args.args[2] == (SOURCE,)
+
+
+def test_followup_can_fill_new_fact_beside_the_previous_reference(monkeypatch):
+    from noodlekb import workbench_agent_loop as loop
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced", anchor=1),
+                dict(action="read_content", mode="gap", question_id=1))
+    r.preset = "auto"
+    r.store.model_history.return_value = [dict(question="什么叫软间隔？", answer="见定义", evidence=[EVIDENCE])]
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[], budget_limited=False, retrieval=dict(mode="enhanced", status="no_results", complete=True),
+        coverage=[dict(id=1, question="核函数的参数", status="no_match")])
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    local = Mock(return_value=dict(evidence=[EVIDENCE, dict(EVIDENCE, quote="New fact", locator=dict(page=6))]))
+    monkeypatch.setattr(loop, "search_in_scope", local)
+    r.invoke("那它跟核函数的参数有什么区别？")
+    assert r.model.prompts[1]["observations"][0]["retrieval"]["status"] == "no_results"
+    assert local.call_args.args[2:] == ((SOURCE,), "核函数的参数")
+    assert qa.search_preset_in_scope.call_count == 1
+    assert [item["quote"] for item in r.model.invoke.call_args.args[1]["evidence"]] == ["Reference fact", "New fact"]
+    assert [c.args[0] for c in r.model.invoke.call_args_list].count("answer") == 1
 
 
 def test_no_evidence_stops_without_new_query_or_answer(monkeypatch):
@@ -282,10 +338,27 @@ def test_budget_gives_only_control_actions_and_cannot_be_overridden(monkeypatch)
 
 def test_model_capability_does_not_override_local_mode(monkeypatch):
     r = runtime(monkeypatch, selected=False, cloud=False)
-    r.service.list_files.return_value = []
     result = r.invoke("列出收件箱里的文件")
-    assert result["status"] == "no_matches" and not r.model.invoke.called
-    assert r.decisions[0]["selected_by"] == "runtime"
+    assert result["status"] == "forbidden"
+    r.model.invoke.assert_not_called()
+    r.service.list_files.assert_not_called()
+    assert not r.decisions
+
+
+@pytest.mark.parametrize("text", ["仅本地查一下资料", "不要上传，整理收件箱", "别调用模型，生成笔记"])
+def test_privacy_veto_precedes_model_and_file_actions(monkeypatch, text):
+    r = runtime(monkeypatch, {"action": "plan_organization"}, selected=False)
+    assert r.invoke(text)["status"] == "forbidden"
+    r.model.invoke.assert_not_called()
+    agent.run_command.assert_not_called()
+
+
+def test_question_about_saving_can_still_use_search(monkeypatch):
+    r = runtime(monkeypatch, {"action": "search_knowledge"})
+    result = r.invoke("手册里说的生成笔记和保存笔记有什么区别？")
+    assert result["status"] == "answered"
+    assert set(r.model.prompts[0]["available_actions"]) >= {"search_knowledge", "prepare_generation"}
+    assert [d["action"] for d in r.decisions] == ["search_knowledge"]
 
 
 @pytest.mark.parametrize("switch", [True, False])
@@ -530,3 +603,29 @@ def test_empty_eligible_corpus_does_not_imply_subquestion_evaluation(monkeypatch
     result = adapter.search_preset_in_scope(Mock(), OWNER, (SOURCE,), "范围内有记录吗？", "enhanced", Mock())
     assert not result["evidence"] and "coverage" not in result
     assert result["retrieval"]["status"] == "no_results"
+
+
+@pytest.mark.parametrize("search_first", [False, True])
+def test_combined_read_keeps_both_scoped_sources_even_when_the_second_read_is_narrow(monkeypatch, search_first):
+    second = ("second", "v2", "view2")
+    other = dict(zip(SOURCE_KEYS, second), evidence_id="E1", quote="Second document", locator={"page": 1})
+    overview = dict(action="read_content", mode="overview")
+    search = dict(action="search_knowledge")
+    steps = [dict(search, then="review"), overview, dict(action="finish")] if search_first else [overview, search]
+    r = runtime(monkeypatch, *steps)
+    r.scope = (SOURCE, second)
+    qa.overview_evidence.return_value = [other]
+
+    def decide(task, data, *, guard):
+        if task == "agent_step":
+            return steps.pop(0), {}
+        return dict(status="answered", paragraphs=[
+            dict(text=row["quote"], evidence_ids=[row["id"]]) for row in data["evidence"]]), {}
+
+    r.model.invoke.side_effect = decide
+    result = r.invoke("对照两份讲义，整理各自的复习重点。")
+    assert {row["quote"] for row in result["evidence"]} == {"Reference fact", "Second document"}
+    assert len({row["evidence_id"] for row in result["evidence"]}) == 2
+    assert {p["text"] for p in result["paragraphs"]} == {"Reference fact", "Second document"}
+    assert "opening_only" in result["limitations"]
+    assert "Second document" not in str(r.decisions)

@@ -1,10 +1,14 @@
 """D3 through the real browser routes and database, with local model doubles."""
 from test_generation_api import FakeGenerationModel, request_for, source_pdf
 from test_read_access import OWNER, create_client, grant
-from test_workbench_chat import BASE, FakeModel, body, client_for, library, public
+from test_workbench_chat import BASE, ScriptedAgent, body as message, client_for, library, public
 from test_workbench_session import SAME, login_with_models
 
 GEN = "/v1/note-generation"
+
+def body(*args, **kwargs):
+    return message(*args, **kwargs) | {"allow_generation_cloud": True}
+
 
 
 def ask(client, payload, headers=OWNER):
@@ -22,7 +26,7 @@ def settings(client, source, turn):
 
 
 def test_recover_lost_acceptance_and_run_again_without_overwrite(database, roots):
-    chat = FakeModel()
+    chat = ScriptedAgent("prepare_generation")
     with client_for(database, roots, chat) as client:
         source = source_pdf(client, roots)
         generation = client.app.state.generation
@@ -43,7 +47,7 @@ def test_recover_lost_acceptance_and_run_again_without_overwrite(database, roots
         # Another turn can finish before the first PDF has even started.
         again = ask(client, body("again", [source], "再生成一份笔记", turn["thread_id"]), SAME)
         new = settings(client, source, again)
-        assert new["idempotency_key"] != post["idempotency_key"] and not chat.calls
+        assert new["idempotency_key"] != post["idempotency_key"] and len(chat.calls) == 2
         done = generation.run(job_id)
         assert done["state"] == "COMPLETED" and done["result"]["revision_id"], done
         history = client.get(f"{BASE}/threads/{turn['thread_id']}", headers=SAME).json()["turns"]
@@ -63,19 +67,23 @@ def test_recover_lost_acceptance_and_run_again_without_overwrite(database, roots
 
 def test_intent_scope_permissions_preview_and_version(database, roots, monkeypatch):
     from noodlekb import generation
-    with client_for(database, roots) as client:
+    agent = ScriptedAgent("prepare_generation")
+    with client_for(database, roots, agent) as client:
         md = library(client, roots)[0]
         pdf = source_pdf(client, roots)
         model = client.app.state.generation.model = FakeGenerationModel()
         reader = create_client(client, "reader")
         grant(client, "reader", pdf)
-        assert ask(client, body("reader", [pdf], "生成笔记"), reader)["status"] == "forbidden"
+        assert client.post(BASE + "/turns", json=body("reader", [pdf], "生成笔记"), headers=reader).status_code == 403
         for key, docs in (("empty", []), ("md", [md]), ("many", [md, pdf])):
-            assert ask(client, body(key, docs, "生成笔记"))["result"]["reason"] == "select_generation_pdf"
+            turn = ask(client, body(key, docs, "生成笔记"))
+            assert turn["status"] == "needs_clarification" and "generation" not in turn["result"]
         browse = body("browse", [], "生成笔记") | {"browse_scope": {"kind": "all"}}
         assert ask(client, browse)["status"] == "needs_clarification"
+        agent.step = {"action": "clarify"}
         for key, question in (("how", "如何生成笔记？"), ("no", "不要生成笔记")):
             assert ask(client, body(key, [md], question))["status"] != "generation_ready"
+        agent.step = {"action": "prepare_generation"}
         login_with_models(client)
         turn = ask(client, body("ok", [pdf], "生成笔记"), SAME)
         post = settings(client, pdf, turn)
@@ -98,7 +106,7 @@ def test_chat_text_consent_does_not_authorize_page_images(database, roots):
     from test_generation_visual_flow import FakeVision, SectionModel, VisualParser
     from test_pdf_ingest import FIXTURES, complete
 
-    with client_for(database, roots) as client:
+    with client_for(database, roots, ScriptedAgent("prepare_generation")) as client:
         (roots[0] / "lecture.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
         service = client.app.state.service
         source = complete(service, VisualParser(), service.sync_pdf("lecture.pdf", allow_cloud=True)["job_id"])

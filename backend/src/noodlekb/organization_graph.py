@@ -225,7 +225,8 @@ def _usage(value):
     return "unknown"
 
 
-def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_calls=6, timeout_seconds=60, goal="", check_permission=None):
+def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_calls=6, timeout_seconds=60, goal="",
+                check_permission=None, suggest_only=False):
     """Plan per original with at most one evidence request and one collision adjustment."""
     require_organizer(actor)
     if plan.get("trace"):
@@ -414,8 +415,15 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
         certain = bool(autonomous and item["view_id"] and choice.action == "place")
         if not item["view_id"] and not re.search(r"[^\W\d_]", choice.signal.replace(".pdf", "")):
             return {"result": dict(item, code="not_prepared", reason="缺少可用的内容依据，请先准备 PDF。")}
-        checked = check_destination(service, item, folder, suggested=not certain, dynamic=autonomous,
-                                    create_folder=create)
+        if suggest_only:
+            # A topic is not a filesystem destination. _target and the quoted
+            # evidence were checked above. Never produce a ready move or a
+            # directory identity for a read-only chat suggestion.
+            checked = dict(item, status="suggested", code="model_suggestion",
+                           to_path=folder + "/" + Path(item["from_path"]).name)
+        else:
+            checked = check_destination(service, item, folder, suggested=not certain, dynamic=autonomous,
+                                        create_folder=create)
         if checked["status"] in ("suggested", "ready") and checked["to_path"].casefold() in reserved:
             checked.update(status="conflict", code="target_exists", reason="计划内已有同名目标。")
         log(item, "check_destination", checked["code"], folder_id=choice.folder_id)
@@ -432,7 +440,7 @@ def enrich_plan(service, actor, plan, *, allow_cloud=False, model=None, max_call
                 basis = "第 2 页" if later else "第 1 页"
             else:
                 basis = "后续片段" if later else "开头片段"
-            checked["code"] = "agent_classified" if certain else "model_suggestion"
+            checked["code"] = "agent_classified" if certain and not suggest_only else "model_suggestion"
             checked["reason"] = (("原目标占用，已改选。" if "feedback" in state else "")
                                  + f"依据{basis}中的「{choice.signal.strip()}」"
                                  + ("归类。" if certain else "提出建议，请确认归属。"))
