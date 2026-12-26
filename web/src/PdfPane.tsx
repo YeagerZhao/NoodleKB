@@ -1,3 +1,5 @@
+import { ReadingOutline } from './ArticlePane'
+import type { PdfDirectory } from './readerModel'
 import { useReadingPlace } from './ReadingTools'
 import type { ReadingPlace } from './ReadingTools'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -43,8 +45,8 @@ function PdfPage({pdf, page, ratio}: {pdf: PDFDocumentProxy; page: number; ratio
     </div>
   </div>
 }
-export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidden = false, showOutline = true, jump, onCurrent, onCount}: ReadingPlace & {
-  navOpen:boolean; setNavOpen(open:boolean):void
+export function PdfPane({directory,positions, positionKey, navOpen, setNavOpen, url, hidden = false, showOutline = true, jump, onCurrent, onCount}: ReadingPlace & {
+  directory?:PdfDirectory; navOpen:boolean; setNavOpen(open:boolean):void
   url: string; hidden?: boolean; showOutline?:boolean; jump?: {page: number; serial: number}; onCurrent(page: number, manual: boolean): void; onCount?(count: number): void
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy>()
@@ -54,6 +56,7 @@ export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidde
   useReadingPlace(area,{positions,positionKey},Boolean(pdf) && !hidden)
   const suppressed = useRef(false)
   const active = useRef(0)
+  const [picked,setPicked]=useState('')
   const [currentPage, setCurrentPage] = useState(1)
   const outline = useRef<HTMLElement>(null)
   const follow = useRef(true)
@@ -95,7 +98,7 @@ export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidde
     if (!area.current || !pdf || hidden || !jump || jump.serial === lastJump.current) return
     if (jump.page <= pdf.numPages) {
       lastJump.current = jump.serial
-      go(jump.page, false)
+      setPicked('');go(jump.page, false)
     }
   }, [jump, pdf, hidden])
   useEffect(() => {
@@ -107,7 +110,11 @@ export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidde
   }, [currentPage, hidden, navOpen])
   const manual = () => {suppressed.current = false; follow.current = true}
   return <div className={'reader-article reader-pdf'+(showOutline?'':' no-outline')} hidden={hidden} data-outline-open={navOpen}>
-    {showOutline && <nav hidden={!navOpen} id={hidden ? undefined : "reader-outline"} ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
+    {showOutline&&directory&&<ReadingOutline navOpen={navOpen} hidden={hidden} navId="reader-outline" label="PDF "
+      headings={directory.headings} follow={follow} targets={directory.targets} setNavOpen={setNavOpen}
+      active={directory.targets[picked]?.page===currentPage?picked:directory.active(currentPage)}
+      select={h=>{setPicked(h.id);go(directory.targets[h.id].page,true)}}/>}
+    {showOutline && !directory && <nav hidden={!navOpen} id={hidden ? undefined : "reader-outline"} ref={outline} aria-label="PDF 页码目录" onWheel={()=>{follow.current=false}} onTouchStart={()=>{follow.current=false}}>
       <h2>PDF 页码</h2>
       {pdf && Array.from({length:pdf.numPages}, (_,i) => <button key={i} aria-current={currentPage === i+1 ? 'page' : undefined} onClick={() => {
         follow.current = true; go(i+1, true); if(window.innerWidth<=820)setNavOpen(false)
@@ -121,7 +128,7 @@ export function PdfPane({positions, positionKey, navOpen, setNavOpen, url, hidde
           if (!root?.clientHeight || suppressed.current) return
           const current = Number(readingIndex(root,[...root.querySelectorAll<HTMLElement>('[data-page]')])?.dataset.page)
           if (Number.isInteger(current) && active.current !== current) {
-            active.current = current; setCurrentPage(current); onCurrent(current, true)
+            setPicked('');active.current = current; setCurrentPage(current); onCurrent(current, true)
           }
         })
       }}>

@@ -1,5 +1,6 @@
 """Small durable job ledger; no scheduler, provider retry, or note file writes."""
 from copy import deepcopy
+from typing import NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -18,6 +19,40 @@ def record(row):
     return result | {"created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 
+class BatchNote(NamedTuple):
+    current: bool
+    full_range: bool
+    version: int
+
+    def blocks(self, intent):
+        # Old offers and manual batches did not request a second note.
+        if intent == "missing":
+            return self.current and self.full_range
+        return intent != "new"
+
+
+def batch_notes(session, sources):
+    """One representative saved revision per PDF, preferring current, full-range notes."""
+    from .models import ParseJob
+    from .note_models import Note, NoteRevision
+
+    refs = {item["file_id"]: (item["revision_id"], item["view_id"]) for item in sources}
+    rows = session.execute(select(
+        Note.source_file_id, NoteRevision.source_revision_id, NoteRevision.source_view_id,
+        NoteRevision.source_scope, NoteRevision.version, ParseJob.page_count,
+    ).join(NoteRevision, Note.current_revision_id == NoteRevision.revision_id)
+      .outerjoin(ParseJob, ParseJob.view_id == NoteRevision.source_view_id)
+      .where(Note.source_file_id.in_(refs)))
+    result = {}
+    for file_id, revision, view, scope, version, pages in rows:
+        current = refs[file_id] == (revision, view)
+        full = scope == {"page_start": 1, "page_end": pages}
+        note = BatchNote(current, full, version)
+        if file_id not in result or note > result[file_id]:
+            result[file_id] = note
+    return result
+
+
 def _check_batch(session, key, inputs):
     from .models import SourceFile
     from .project_scope import projects, within
@@ -25,12 +60,16 @@ def _check_batch(session, key, inputs):
 
     parts = key.split(":")
     project_id = None
+    intent = None
     if len(parts) == 3:
         batch = session.execute(select(threads.c.project_id, turns.c.result["batch_sources"])
                                 .join(turns).where(turns.c.turn_id == parts[1])).first()
-        if batch and any(all(ref.get(k) == inputs[k] for k in ("file_id", "revision_id", "view_id"))
-                         for ref in (batch[1] or [])):
-            project_id = batch.project_id
+        if batch:
+            for ref in batch[1] or []:
+                if all(ref.get(k) == inputs[k] for k in ("file_id", "revision_id", "view_id")):
+                    project_id = batch.project_id
+                    intent = ref.get("generation_intent")
+                    break
     elif len(parts) == 5 and parts[1] == "manual":
         project_id = parts[2]
     prefix = session.scalar(select(projects.c.prefix).where(projects.c.id == project_id))
@@ -38,6 +77,11 @@ def _check_batch(session, key, inputs):
     if (not prefix or parts[-1] != inputs["file_id"] or not file or file.withdrawn_at
             or file.observed_revision_id != inputs["revision_id"] or not within(file.relative_path, prefix)):
         raise KnowledgeError("PROJECT_SCOPE", "批量生成的清单、项目或来源版本已变化，请重新选择。", 409)
+    # Only a server-issued offer can request another note. Recheck after
+    # locking the source: a note could have been published since preview.
+    existing = batch_notes(session, [inputs]).get(file.file_id)
+    if existing and existing.blocks(intent):
+        raise KnowledgeError("BATCH_NOTE_EXISTS", "该资料已有符合条件的笔记，请刷新后查看。", 409)
 
 
 class GenerationJobs:
@@ -68,14 +112,12 @@ class GenerationJobs:
                     raise KnowledgeError("IDEMPOTENCY_CONFLICT", "同一幂等键不能用于其他生成输入。", 409)
                 return record(row)
             if key.startswith("batch:"):
-                from .note_models import Note
                 _check_batch(session, key, inputs)
-                if (session.scalar(select(Note.note_id).where(Note.source_file_id == inputs["file_id"]).limit(1))
-                    or session.scalar(select(GenerationJob.job_id).where(
+                if session.scalar(select(GenerationJob.job_id).where(
                         GenerationJob.input["file_id"].astext == inputs["file_id"],
                         GenerationJob.idempotency_key.startswith("batch:"),
-                        GenerationJob.state.in_(("QUEUED", "RUNNING"))).limit(1))):
-                    raise KnowledgeError("BATCH_NOTE_EXISTS", "该资料已有笔记或正在生成，请刷新后查看。", 409)
+                        GenerationJob.state.in_(("QUEUED", "RUNNING"))).limit(1)):
+                    raise KnowledgeError("BATCH_NOTE_EXISTS", "该资料正在生成笔记，请刷新后查看。", 409)
             job_id = str(uuid4())
             row = GenerationJob(job_id=job_id, idempotency_key=key, request_digest=digest,
                 state="QUEUED", input=inputs, progress={"material_hash": inputs["material_hash"],

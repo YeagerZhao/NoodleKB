@@ -68,6 +68,146 @@ def actions(turn):
 
 
 @windows
+def test_new_inbox_pdf_from_previous_move_binds_the_original_turn_after_parse(database, roots):
+    root = roots[0]
+    (root / "00_inbox").mkdir()
+    (root / "sources/courses").mkdir(parents=True)
+    name = "课程-lecture.pdf"
+    path = "00_inbox/" + name
+    (root / path).write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    model = DecisionModel(lambda _: dict(action="plan_organization", mode="preview", target="inbox"))
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        service = client.app.state.service
+        source = service.sync_pdf(path, allow_cloud=True)
+        client.app.state.generation.model = FakeGenerationModel()
+        preview = ask(client, body("preview", question="帮我看看收件箱里的文件该放哪。") |
+                      {"allow_generation_cloud": True}, SAME)
+        plan = preview["result"]["organization"]["plan_id"]
+
+        def follow(key, text):
+            return ask(client, body(key, [], text, preview["thread_id"]) |
+                       {"allow_generation_cloud": True, "expected_plan_id": plan}, SAME)
+        model.choose = lambda _: dict(action="plan_organization", mode="confirm")
+        confirm = follow("confirm", "嗯，这个方案我觉得可以。")
+        assert confirm["result"]["organization"]["plan_id"] == plan and (root / path).exists()
+        assert model.steps[-1]["context"]["last_plan"]["pending"] == 1
+        moved = follow("move", "执行刚才的整理计划")
+        assert moved["result"]["organization"]["plan_id"] == plan
+        assert (root / "sources/courses" / name).exists()
+        model.choose = lambda data: (dict(action="get_task_status") if not data["observations"]
+                                     else dict(action="prepare_generation"))
+        prepare = follow("prepare", "这份课件做成一篇复习笔记吧，例子也讲一讲。")
+        assert prepare["status"] == "preparation_ready", prepare
+        assert prepare["result"]["preparation"]["source"]["file_id"] == source["file_id"]
+        assert "prepare_generation" in model.steps[-1]["available_actions"]
+        url = f"{BASE}/turns/{prepare['turn_id']}/generation-source"
+        assert client.post(url, headers=SAME, json={"view_id": "unrelated"}).status_code == 409
+        parsed = complete(service, FakeParser(), source["job_id"])
+        view = {"view_id": parsed["view_id"]}
+        ready = client.post(url, headers=SAME, json=view).json()
+        assert ready["status"] == "generation_ready" and ready["source_count"] == 1
+        job = client.post(GEN, headers=SAME, json=settings(client, parsed, ready)).json()
+        duplicate = client.post(url, headers=SAME, json=view).json()
+        assert duplicate["result"]["generation"]["job_id"] == job["job_id"]
+        assert client.post(url, headers=SAME, json={"view_id": "unrelated"}).status_code == 409
+
+
+def test_index_selected_pdf_is_not_a_generation_request(course, database):
+    client, source, model = course
+    model.choose = lambda _: dict(action="prepare_index")
+    turn = ask(client, cloud_request("index", source, "先让我能搜到这份文档里的内容吧，建个索引。"), SAME)
+    assert turn["status"] == "index_ready", turn
+    assert turn["result"]["index"]["source"] == {k: source[k] for k in ("file_id", "revision_id", "view_id")}
+    assert "generation" not in turn["result"] and counts(database)[0] == 0
+
+
+def test_classification_after_preparation_cannot_add_new_inbox_files(database, roots, monkeypatch):
+    from uuid import uuid4
+    from noodlekb import organization_graph
+    from test_organization_graph import Classifier, suggest
+
+    root = roots[0]
+    (root / "00_inbox").mkdir()
+    (root / "sources/courses").mkdir(parents=True)
+    path = "00_inbox/Week12.pdf"
+    (root / path).write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    model = DecisionModel(lambda _: dict(action="plan_organization", mode="suggest", target="inbox"))
+    classifier = Classifier({"action": "clarify"}, suggest(1, "lecture evidence"))
+    monkeypatch.setattr(organization_graph, "OrganizationModel", lambda _: classifier)
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        service = client.app.state.service
+        service.answer_client = classifier
+        service.allow_generation_cloud = True
+        source = service.sync_pdf(path, allow_cloud=True)
+        turn = ask(client, body("suggest", question="收件箱的新资料该放哪儿？") |
+                   {"allow_generation_cloud": True}, SAME)
+        plan = turn["result"]["organization"]["plan"]
+        assert plan["items"][0]["code"] == "not_prepared"
+        (root / "00_inbox/other.md").write_text("# Other", encoding="utf8")
+        other = service.sync_markdown("00_inbox/other.md")
+        parsed = complete(service, FakeParser("lecture"), source["job_id"])
+        args = dict(plan_id=plan["plan_id"], request_id=str(uuid4()),
+                    **{k: parsed[k] for k in ("file_id", "revision_id", "view_id")})
+        url = f"{BASE}/turns/{turn['turn_id']}/classification"
+        assert client.post(url, headers=SAME, json=args | {"file_id": other["file_id"]}).status_code == 409
+        for _ in range(2):
+            reply = client.post(url, headers=SAME, json=args)
+            assert reply.status_code == 200, reply.text
+            revised = reply.json()["result"]["organization"]["plan"]
+            assert revised["plan_id"] == args["request_id"]
+            item, = revised["items"]
+            assert item["view_id"] == parsed["view_id"] and item["status"] == "suggested"
+        for field in ("file_id", "revision_id", "view_id", "plan_id"):
+            assert client.post(url, headers=SAME, json=args | {field: str(uuid4())}).status_code == 409
+        model.choose = lambda _: dict(action="plan_organization", mode="confirm")
+        follow = body("assent", [parsed], "可以，就放到课程文件夹里。", turn["thread_id"])
+        assent = ask(client, follow | {"allow_generation_cloud": True, "expected_plan_id": revised["plan_id"]}, SAME)
+        assert assent["status"] == "organization", assent
+        assert assent["result"]["organization"]["plan_id"] == revised["plan_id"]
+        assert model.steps[-1]["context"]["last_plan"] == {"pending": 1, "target_folder": "courses"}
+        assert revised["plan_id"] not in str(model.steps[-1]) and "sources/courses" not in str(model.steps[-1])
+        model.choose = lambda _: dict(action="clarify")
+        unrelated = body("other", [other], "这份也可以。", turn["thread_id"])
+        ask(client, unrelated | {"allow_generation_cloud": True, "expected_plan_id": revised["plan_id"]}, SAME)
+        assert "last_plan" not in model.steps[-1]["context"]
+        assert len(classifier.calls) == 2 and (root / path).exists()
+        service.answer_client = None
+
+
+def test_named_material_is_bound_only_for_unique_ready_source(database, roots):
+    root = roots[0]
+    model = DecisionModel(lambda data: (dict(action="find_items", mode="filename", keywords="Week12")
+                                        if not data["observations"] else
+                                        dict(action="read_content", mode="overview", then="finish")))
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        service = client.app.state.service
+        (root / "Week12.pdf").write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+        src = service.sync_pdf("Week12.pdf", allow_cloud=True)
+        def find(key, text="Week12 主要讲了什么？"):
+            return ask(client, body(key, question=text) | {"allow_generation_cloud": True}, SAME)
+        assert find("guessed", "这周讲了什么？")["status"] == "needs_clarification"
+        unready = find("new")
+        assert unready["source_count"] == 0 and unready["status"] == "found"
+        assert unready["result"]["items"]["entries"][0]["revision_id"] == src["revision_id"]
+        complete(service, FakeParser("lecture"), src["job_id"])
+        service.index_documents()
+        ready = find("ready")
+        assert ready["source_count"] == 1 and ready["result"]["evidence"][0]["file_id"] == src["file_id"]
+        choose = model.choose
+        model.choose = lambda _: dict(action="find_items", mode="filename", keywords="PDF")
+        assert find("generic", "我新加入的 PDF 讲了什么？")["status"] == "needs_clarification"
+        model.choose = choose
+        (root / "Week12 review.md").write_text("# Another file", encoding="utf8")
+        service.sync_markdown("Week12 review.md")
+        multiple = find("multiple")
+        assert multiple["source_count"] == 0 and len(multiple["result"]["items"]["entries"]) == 2
+        assert len(model.reader.calls) == 1
+
+
+@windows
 def test_worker_and_browser_share_one_preview_for_the_saved_revision(course, database):
     client, source, model = course
     model.choose = lambda _: CHAIN
@@ -280,6 +420,35 @@ def test_same_request_branches_on_formal_notes_and_replays_without_replanning(co
     assert (roots[0] / "notes/lecture.md").read_bytes() == original
     receipt = resolve(client, preview, "confirm").json()["result"]["proposal"]["receipt"]
     assert receipt["version"] == 2 and counts(database) == (1, 2, 2)
+
+
+@windows
+def test_reading_note_by_title_does_not_require_a_chat_generation_receipt(database, roots):
+    from test_workbench_chat_edit import Model, fixture
+    from test_note_api import create_note
+
+    model = DecisionModel(lambda _: {"action": "propose_note_edit"})
+    model.editor = Model()
+    with client_for(database, roots, model) as client:
+        login_with_models(client)
+        source, other, note, original = fixture(client, roots)
+        create_note(client, original | {"relative_path": "notes/another.md", "idempotency_key": "another"})
+        target = {k: note[k] for k in ("note_id", "revision_id")}
+        def request(key, doc, reading, thread=None):
+            return ask(client, body(key, [doc], "想把「Result」这个小标题下的内容精简一点。", thread)
+                       | {"following_source": True, "reading_note": reading, "allow_generation_cloud": True}, SAME)
+        stale = request("changed", source, target | {"revision_id": "stale"})
+        assert stale["result"]["reason"] == "NOTE_VERSION_CONFLICT"
+        switched = request("different", other, target)
+        assert switched["result"]["reason"] == "NOTE_VERSION_CONFLICT"
+        assert not model.editor.calls
+        preview = request("direct", source, target, switched["thread_id"])
+        assert preview["status"] == "edit_preview", preview
+        proposal = preview["result"]["proposal"]
+        assert proposal["heading"] == "Result" and proposal["note_id"] == target["note_id"]
+        assert proposal["base_revision"] == target["revision_id"] and proposal["state"] == "pending"
+        assert actions(preview) == [("propose_note_edit", "model")]
+        assert (roots[0] / original["relative_path"]).read_bytes() == original["markdown"].encode()
 
 
 @windows

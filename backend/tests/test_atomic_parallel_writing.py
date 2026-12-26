@@ -1,4 +1,5 @@
 import json
+import os
 from collections import Counter
 from contextlib import closing
 from threading import Event
@@ -17,7 +18,7 @@ from noodlekb.generation_planning import SECTION_PLAN_VERSION, compiled_atoms
 from noodlekb.jobs.note_generation import NoteGenerationWorker
 from test_atomic_outline_planning import sample
 from test_generation_api import request_for, source_pdf
-from test_read_access import OWNER, app_for
+from test_read_access import OWNER, app_for, create_client
 
 
 def test_outline_only_fans_out_at_atomic_boundaries():
@@ -169,3 +170,23 @@ def test_owner_route_persists_parallel_success_then_only_retries_missing_atom(da
             "# 学习笔记", "## 第一条主线", "## 第二条主线", "### 要点"]
         assert "**模型附加标题**" in note
         assert "快速导航" not in note and "noodlekb-block" not in note
+        url = '/v1/notes/' + done["result"]["note_id"] + '?include_outline=true'
+        assert client.get(url, headers=create_client(client, "no-pdf")).status_code == 404
+        published = client.get(url, headers=OWNER).json()
+
+        def page_map(result):
+            headings = result["markdown"].splitlines()
+            return {headings[int(line) - 1]: pages for line, pages in result["pdf_outline"].items()}
+
+        mapping = page_map(published)
+        assert mapping["## 第一条主线"] == [1]
+        assert mapping["### 要点"] == mapping["## 第二条主线"] == [2, 3, 4]
+        if os.name == "nt":
+            # An edit alters the line offsets, but the same note + source + unique
+            # title path still provides a reading anchor (not proof of new prose).
+            fields = {k: published[k] for k in ("relative_path", "title", "source_file_id",
+                                                 "source_revision_id", "source_view_id", "source_scope")}
+            edit = dict(fields, markdown=note.replace("### 要点", "补充。\n\n### 要点"),
+                        base_revision_id=published["revision_id"], idempotency_key="reflow")
+            assert client.put(url, headers=OWNER, json=edit).status_code == 200
+            assert page_map(client.get(url, headers=OWNER).json()) == mapping

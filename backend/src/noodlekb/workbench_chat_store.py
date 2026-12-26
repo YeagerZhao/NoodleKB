@@ -58,6 +58,7 @@ _PUBLISHED_PLANS = select(plans.c.plan_id).where(plans.c.state.in_(("READY", "RE
 TERMINAL = {
     "answered", "partial", "found", "no_matches", "insufficient", "needs_clarification", "unsupported",
     "forbidden", "failed", "interrupted", "edit_preview", "generation_ready", "organization", "task_status",
+    "index_ready", "preparation_ready",
 }
 
 
@@ -83,11 +84,16 @@ def authorized(session, actor, scope):
 def authorize_turn(session, actor, row):
     scope = row["scope"]
     authorized(session, actor, scope)
-    if scope:
-        from .project_chat import check_project_scope
+    preparing = (row.get("result") or {}).get("prepare_sources")
+    if scope or preparing:
+        from .project_chat import check_preparation_sources, check_project_scope
         from .project_scope import projects
         prefix = session.scalar(select(projects.c.prefix).join(threads, threads.c.project_id == projects.c.id)
                                 .where(threads.c.thread_id == row["thread_id"]))
+        if preparing:
+            if not prefix or not actor.is_owner:
+                raise missing()
+            check_preparation_sources(session, prefix, preparing)
         if prefix:
             try:
                 check_project_scope(session, prefix, scope)
@@ -102,6 +108,42 @@ def _superseded(session, row):
     ).limit(1)) is not None
 
 
+def _project_plan(session, row, result):
+    """Project only the human-readable fields of an authorized, frozen proposal."""
+    plan = result.get("project_suggestion")
+    proposal = result.get("project_proposal") or {}
+    confirming = proposal.get("plan_id") == row["turn_id"]
+    if confirming:
+        # Adoption rechecks collisions. Show the actual pending destinations,
+        # never the earlier model suggestions or a new classification.
+        plan = session.scalar(select(plans.c.data).where(
+            plans.c.plan_id == row["turn_id"], plans.c.state == "READY",
+            plans.c.data["project_approval"].astext == proposal["project_id"]))
+    if not plan or not plan.get("project_prefix") or not plan.get("items"):
+        return None
+    prefix = plan["project_prefix"] + "/"
+    scope = set(map(tuple, row["scope"]))
+    items = []
+    for item in plan["items"]:
+        if ((item["file_id"], item["revision_id"], item["view_id"]) not in scope
+                or not item["from_path"].startswith(prefix)):
+            return None
+        entry = dict(path=item["from_path"].removeprefix(prefix), reason=item["reason"])
+        if item.get("to_path") and (item["status"] == "ready" or (
+                not confirming and item["status"] == "suggested")):
+            if not item["to_path"].startswith(prefix):
+                return None
+            entry["folder"] = item["to_path"].removeprefix(prefix).rpartition("/")[0] or "项目根目录"
+        items.append(entry)
+    view = dict(phase="confirm" if confirming else "suggest", items=items, notices=[])
+    if not confirming:
+        view["notices"] = plan.get("preview_notices", [])
+        if "preview_notices" not in plan or plan.get("preview_incomplete"):
+            # Older snapshots did not retain inventory exceptions separately.
+            view["inventory"] = result.get("project_message")
+    return view
+
+
 def project(session, actor, row):
     data = {key: row[key] for key in ("thread_id", "turn_id", "status", "stage", "sequence")}
     try:
@@ -109,6 +151,12 @@ def project(session, actor, row):
     except KnowledgeError:
         return {**data, "status": "forbidden", "question": None, "result": None}
     result = row["result"]
+    if result and actor.is_owner and row["status"] == "task_status":
+        if view := _project_plan(session, row, result):
+            result = dict(result, project_plan=view)
+    if result and "project_suggestion" in result:
+        # Private source identities bind later adoption. Clients only need the visible proposal.
+        result = {k: v for k, v in result.items() if k != "project_suggestion"}
     if result and row["status"] in ("failed", "interrupted"):
         # Keep a completed move when its follow-up answer failed. Suppress a
         # reservation that never produced a plan, including in pre-fix history.
@@ -319,8 +367,8 @@ class ChatStore:
                 raise missing()
             return tuple(map(tuple, row["scope"]))
 
-    def model_history(self, actor, thread_id, turn_id, scope):
-        """Filter before LIMIT. A thread never transfers context across scopes or revisions."""
+    def model_history(self, actor, thread_id, turn_id, scope, *, root_id=None):
+        """Only a project-root conversation may retain its history after adding files."""
         if not scope:
             return []
         with Session(self.engine) as session, session.begin():
@@ -329,16 +377,34 @@ class ChatStore:
                 turns.c.turn_id != turn_id)
             order = (turns.c.created_at.desc(), turns.c.turn_id.desc())
             previous = session.scalar(select(turns.c.turn_id).where(same).order_by(*order).limit(1))
+            snapshot = [list(ref) for ref in scope]
+            compatible = turns.c.scope == snapshot
+            if root_id and actor.is_owner:
+                same &= turns.c.thread_id.in_(select(threads.c.thread_id).where(
+                    threads.c.project_id == root_id, threads.c.owner_id == owner(actor)))
+                # Filter before LIMIT. Losing even one original file, revision or view
+                # invalidates the entire turn, including prose about uncited material.
+                compatible = (turns.c.scope != []) & turns.c.scope.contained_by(snapshot)
             rows = session.execute(select(
-                turns.c.turn_id, turns.c.question, turns.c.result["paragraphs"].label("paragraphs"),
-                turns.c.result["evidence"].label("evidence")
-            ).where(same, turns.c.scope == [list(ref) for ref in scope],
+                turns.c.turn_id, turns.c.scope, turns.c.question, turns.c.result["paragraphs"].label("paragraphs"),
+                turns.c.result["evidence"].label("evidence"), turns.c.result["trace"]["decisions"].label("decisions")
+            ).where(same, compatible,
                     turns.c.status.in_(("answered", "partial")))
                 .order_by(*order).limit(HISTORY_WINDOW)).mappings().all()
-            return [{"question": row["question"], "answer": "\n".join(
-                p["text"] for p in row["paragraphs"] or ()),
-                "immediate": row["turn_id"] == previous, "evidence": row["evidence"]}
-                for row in reversed(rows)]
+            positions = {ref: i for i, ref in enumerate(scope, 1)}
+            history = []
+            for row in reversed(rows):
+                # JSONB containment is order-insensitive. Verify exact triples and
+                # remap each old document number through its pinned identity.
+                old = [tuple(ref) for ref in row["scope"]]
+                if any(ref not in positions for ref in old):
+                    continue
+                focus = next((d["focus"] for d in reversed(row["decisions"] or []) if d.get("focus")), [])
+                history.append({"question": row["question"], "answer": "\n".join(
+                    p["text"] for p in row["paragraphs"] or ()),
+                    "immediate": row["turn_id"] == previous, "evidence": row["evidence"],
+                    "focus": [positions[old[i - 1]] for i in focus if type(i) is int and 1 <= i <= len(old)]})
+            return history
 
     def last_focus(self, actor, thread_id, turn_id):
         with Session(self.engine) as session:
@@ -365,7 +431,7 @@ class ChatStore:
                 turns.c.owner_id == owner(actor), turns.c.turn_id == turn_id,
                 turns.c.execution_id == execution_id, turns.c.status == ACTIVE,
                 turns.c.lease_expires_at > func.clock_timestamp(),
-            ).values(scope=scope, result={"organization": organization}))
+            ).values(scope=scope, result={"organization": organization} if organization else None))
             if not changed.rowcount:
                 raise ExecutionEnded
 

@@ -70,7 +70,7 @@ def _preview_paths(service, prefix, report):
         report["items"].append(row)
 
 
-def suggest_project(runtime, prefix, goal):
+def suggest_project(runtime, prefix, goal, *, snapshot=None):
     """Read a fixed project scope. Never sync, enqueue work, or publish an executable plan."""
     from .organization_graph import enrich_plan
     from .organization_plan import build_plan
@@ -99,6 +99,8 @@ def suggest_project(runtime, prefix, goal):
                 runtime.observe("project_" + step["tool"], step["seconds"], step["usage"])
         runtime.meter["sends"] += trace["model_sends"]
         stop = trace["stop"]
+        if snapshot is not None:
+            snapshot.update(plan)
         for item in plan["items"]:
             row = items[item["from_path"]]
             row["reason"] = item["reason"]
@@ -110,11 +112,17 @@ def suggest_project(runtime, prefix, goal):
         target = row.get("suggestion")
         destination = target.removeprefix(prefix + "/") if target else "保留原位"
         lines.append(f"{path.removeprefix(prefix + '/')} → {destination}。{row['reason']}")
+    notices = []
     if report["errors"] or report["unsupported"]:
-        lines.append(f"另有 {len(report['errors'])} 项未核实，{report['unsupported']} 项格式不支持。")
+        notices.append(f"另有 {len(report['errors'])} 项未核实，{report['unsupported']} 项格式不支持。")
+    if len(refs) < len(items):
+        notices.append(f"其中 {len(items) - len(refs)} 份未纳入正文分类，本次不能按建议移动。"
+                       "请先在「资料准备」完成解析和索引，再查看分类建议。")
     if stop:
-        lines.append(stop)
-    return "\n".join(lines)
+        notices.append(stop)
+    if snapshot and "items" in snapshot:
+        snapshot.update(preview_notices=notices, preview_incomplete=len(refs) < len(items))
+    return "\n".join(lines + notices)
 
 
 def _inventory(service, prefix, report):
@@ -254,6 +262,20 @@ def _guard(stop):
         raise KnowledgeError("PROJECT_STOPPED", "服务关闭，重新打开后可继续。", 409)
 
 
+def bind_plan(service, project, plan_id, report):
+    """Freeze the project run before scheduling. A resume can never widen this scope."""
+    from .workbench_organization import _check_plan
+
+    plan = read_plan(service, plan_id)
+    _check_plan(service, plan, project_id=project["id"])
+    if plan.get("project_prefix") != project["prefix"]:
+        raise KnowledgeError("PROJECT_SCOPE", "整理计划不属于本项目。", 409)
+    items = [dict(_item(item["from_path"]), file_id=item["file_id"], revision_id=item["revision_id"],
+                  view_id=item["view_id"]) for item in plan["items"]]
+    report.update(scanned=True, scan_pending=False, items=items, adopted_plan=plan_id, active_plan=plan_id,
+                  plans=[dict(id=plan_id, suggestion_turn_id=plan["suggestion_turn_id"])])
+
+
 def _finish_plan(service, prefix, report, save, stop):
     # Save the plan ID before taking the first filesystem action. Replaying it uses
     # the same plan/file idempotency keys even after a lost response or restart.
@@ -271,14 +293,17 @@ def _finish_plan(service, prefix, report, save, stop):
             try:
                 with service._organization_decisions:
                     current = read_plan(service, plan["plan_id"])
-                    result = _execute(service, current, [row["file_id"]], guard=lambda: _guard(stop))
+                    result = _execute(service, current, [row["file_id"]], guard=lambda: _guard(stop),
+                                      project_id=plan.get("project_approval"))
                 entry = next(i for i in result["items"] if i["file_id"] == row["file_id"])
                 receipt = entry.get("operation", {})
                 if receipt.get("state") == "COMPLETED":
                     row.update(organization="moved", path=receipt["to_path"], from_path=receipt["from_path"],
                                operation_id=receipt["operation_id"])
                 else:
-                    row.update(organization="unresolved", decision=receipt.get("error_code") or "MOVE_PENDING")
+                    code = receipt.get("error_code") or "MOVE_PENDING"
+                    row.update(organization="unresolved", decision=code,
+                               reason=f"未能按计划归位，请核对原件、权限和目标位置（{code}）。")
             except KnowledgeError as exc:
                 row.update(organization="unresolved", reason=exc.message, decision=exc.code)
             save("organize")
@@ -397,5 +422,7 @@ def prepare(app, project, report, save, stop):
     elif report["action"] == "resume":
         _retry_rejected(service, prefix, report)
     _parse(app, prefix, report, save, stop)
-    _organize(app, prefix, report, save, stop)
+    # Unresolved items in an accepted suggestion stay put, even on resume.
+    if not report.get("adopted_plan"):
+        _organize(app, prefix, report, save, stop)
     _index(app, prefix, report, save, stop)

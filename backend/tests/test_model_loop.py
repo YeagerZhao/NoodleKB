@@ -1,10 +1,12 @@
 """Public decision-loop probes. No filesystem, database or external model access."""
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
 from langsmith import tracing_context
 
 from noodlekb import workbench_agent as agent
+from noodlekb import workbench_chat_evidence as evidence_adapter
 from noodlekb import workbench_chat_graph as qa
 from noodlekb.access import OWNER
 from noodlekb.workbench_chat_evidence import SOURCE_KEYS
@@ -35,6 +37,7 @@ def runtime(monkeypatch, *actions, selected=True, cloud=True):
         "evidence": [EVIDENCE], "budget_limited": False, "retrieval": {"mode": "fast"}}))
     monkeypatch.setattr(qa, "overview_evidence", Mock(return_value=[EVIDENCE]))
     monkeypatch.setattr(qa, "lookup_in_scope", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(evidence_adapter, "Session", lambda _: nullcontext(Mock(execute=Mock(return_value=[]))))
     monkeypatch.setattr(agent, "run_command", Mock(side_effect=AssertionError))
     return agent.Runtime(Mock(), OWNER, store, {"thread_id": "t", "turn_id": "u"}, "x",
                          (SOURCE,) if selected else (), model, Mock(), Mock(), Mock(),
@@ -46,6 +49,65 @@ def runtime(monkeypatch, *actions, selected=True, cloud=True):
 def no_tracing():
     with tracing_context(enabled=False):
         yield
+
+
+def test_project_compares_named_documents_without_pinning_next_turn(monkeypatch):
+    from noodlekb import workbench_agent_loop as loop
+    other, unrelated = ("week1", "rev1", "view1"), ("other", "rev2", "view2")
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced", focus=[3, 1]),
+                dict(action="finish"))
+    r.scope, r.preset, r.browse, r.following = (SOURCE, unrelated, other), "auto", True, False
+    r.project = {"allow_moves": False}
+    r.project_turn = Mock(intent="root", project=r.project)
+    r.project_turn.context.return_value = {}
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    rows = [(*ref, f"private/{title}.pdf") for ref, title in zip(r.scope, ("实验", "附录", "原理"))]
+    monkeypatch.setattr(evidence_adapter, "Session", lambda _: nullcontext(Mock(execute=Mock(return_value=rows))))
+    monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="matched", complete=True),
+        coverage=[dict(id=1, question="条件", status="matched")])
+    result = r.invoke("原理和实验这两份讲义里的条件有什么不同？")
+    assert r.model.prompts[0]["context"]["documents"] == {"1":"实验.pdf", "2":"附录.pdf", "3":"原理.pdf"}
+    assert qa.search_preset_in_scope.call_args.args[2] == (other, SOURCE)
+    assert r.model.prompts[1]["context"]["missing_sources"] == [1]
+    assert result["status"] == "partial" and r.decisions[0]["observation"]["missing_sources"] == [3]
+    r.store.bind_context.assert_not_called()
+    assert "private/" not in str(r.model.prompts)
+
+
+@pytest.mark.parametrize("focus", [[1, 1], [2], [True], ["1"], []])
+def test_bad_project_selection_cannot_edit_or_escape(monkeypatch, focus):
+    from noodlekb import workbench_agent_loop as loop
+    bad = dict(action="propose_note_edit", focus=focus)
+    r = runtime(monkeypatch, bad, bad)
+    r.project, r.browse, r.following = {"allow_moves": False}, True, False
+    r.project_turn = Mock(intent="root", project=r.project)
+    r.project_turn.context.return_value = {}
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    monkeypatch.setattr(loop, "answer_source_names", Mock(return_value={"1":"报告.pdf"}))
+    r.edit = Mock(side_effect=AssertionError)
+    assert r.invoke("把这篇笔记的第一章改短。")["status"] == "needs_clarification"
+    assert not r.decisions and not r.edit.called
+
+
+def test_invalid_answer_reuses_evidence_without_repeating_retrieval(monkeypatch):
+    r = runtime(monkeypatch, {"action": "search_knowledge"})
+    original = r.model.invoke.side_effect
+    attempts = []
+
+    def answer(task, data, *, guard):
+        if task == "answer":
+            attempts.append(data)
+            if len(attempts) == 1:
+                return {"status": "answered", "paragraphs": [{"text": "unverified", "evidence_ids": "E1"}]}, {}
+        return original(task, data, guard=guard)
+
+    r.model.invoke.side_effect = answer
+    result = r.invoke("实验的结果是多少？")
+    assert result["status"] == "answered" and "unverified" not in str(attempts[1])
+    assert attempts[0]["evidence"] == attempts[1]["evidence"] and "correction" in attempts[1]
+    assert len(attempts) == 2 and qa.search_preset_in_scope.call_count == 1
 
 
 @pytest.mark.parametrize("choice", [
@@ -198,6 +260,10 @@ def test_compare_keeps_supplement_inside_selected_documents(monkeypatch, source)
                 dict(action="read_content", mode="gap", question_id=1, source=source, keywords=["model", "definition"]))
     other = ("lecture", "current", "parsed")
     r.scope, r.preset, r.following = (SOURCE, other), "auto", False
+    # Query order and database order both differ from the internal source numbers.
+    rows = [(*other, r"private\Week11.pdf"), (*SOURCE, "private/Week13.pdf"),
+            (*SOURCE[:2], "old-view", "private/obsolete.pdf")]
+    monkeypatch.setattr(evidence_adapter, "Session", lambda _: nullcontext(Mock(execute=Mock(return_value=rows))))
     monkeypatch.setattr(qa, "read_source_page", Mock(return_value=dict(zip(SOURCE_KEYS, SOURCE), blocks=[EVIDENCE])))
     qa.search_preset_in_scope.return_value = dict(
         evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="matched", complete=True),
@@ -211,7 +277,38 @@ def test_compare_keeps_supplement_inside_selected_documents(monkeypatch, source)
     else:
         local.assert_not_called()
     assert [c.args[0] for c in r.model.invoke.call_args_list].count("answer") == 1
-    assert {e["source"] for e in r.model.invoke.call_args.args[1]["evidence"]} == ({1, 2} if source == 2 else {1})
+    sent = r.model.invoke.call_args.args[1]
+    assert {e["source"] for e in sent["evidence"]} == ({1, 2} if source == 2 else {1})
+    assert sent["source_names"] == ({"1": "Week13.pdf", "2": "Week11.pdf"} if source == 2 else {"1": "Week13.pdf"})
+    assert "private" not in str(sent)
+
+
+def test_repeated_slide_heading_from_supplement_keeps_steps_on_distinct_pages(monkeypatch):
+    from noodlekb import workbench_agent_loop as loop
+    r = runtime(monkeypatch, dict(action="search_knowledge", mode="enhanced"),
+                dict(action="read_content", mode="gap", question_id=2, source=2, keywords="classification 分类"))
+    other = ("lecture", "current", "parsed")
+    r.scope, r.preset, r.following = (SOURCE, other), "auto", False
+    monkeypatch.setattr(loop, "check_current_source", Mock())
+    monkeypatch.setattr(evidence_adapter, "Session", lambda _: nullcontext(
+        Mock(execute=Mock(return_value=[(*other, "tutorial.pdf"), (*SOURCE, "lecture.pdf")]))))
+    qa.search_preset_in_scope.return_value = dict(
+        evidence=[EVIDENCE], budget_limited=False, retrieval=dict(mode="enhanced", status="partial", complete=True),
+        coverage=[dict(id=1, question="第一种算法", status="matched"), dict(id=2, question="第二种算法", status="no_match")])
+    headers = [dict(zip(SOURCE_KEYS, other), locator={"page": p}, quote="Classification") for p in (6, 7)]
+    monkeypatch.setattr(loop, "search_in_scope", Mock(return_value={"evidence": headers}))
+
+    def original_page(service, actor, scope, ref, page):
+        assert ref in scope == r.scope
+        body = {(SOURCE, 4): "Reference fact", (other, 6): "Training samples", (other, 7): "Prediction"}
+        return dict(zip(SOURCE_KEYS, ref), blocks=[dict(locator={"page": page}, quote=body[ref, page])])
+
+    monkeypatch.setattr(qa, "read_source_page", original_page)
+    r.invoke("这两份讲义里的分类例题做法相同吗？")
+    sent = r.model.invoke.call_args.args[1]["evidence"]
+    assert {(e["page"], e["quote"]) for e in sent if e["source"] == 2} >= {
+        (6, "Training samples"), (7, "Prediction")}
+    assert qa.search_preset_in_scope.call_count == 1
 
 
 def test_same_evidence_stops_without_a_second_attempt(monkeypatch):
@@ -360,6 +457,46 @@ def test_question_about_saving_can_still_use_search(monkeypatch):
     assert result["status"] == "answered"
     assert set(r.model.prompts[0]["available_actions"]) >= {"search_knowledge", "prepare_generation"}
     assert [d["action"] for d in r.decisions] == ["search_knowledge"]
+
+
+def test_decision_can_correct_one_bad_argument_without_repeating_a_read(monkeypatch):
+    r = runtime(monkeypatch, dict(action="find_items", mode="notes"),
+                dict(action="propose_note_edit", section="第二节"), dict(action="propose_note_edit", section=2))
+    r.linked_notes = Mock(return_value=[dict(note_id="a", revision_id="b", title="Case")])
+    monkeypatch.setattr("noodlekb.workbench_agent_loop.check_current_source", Mock())
+    from unittest.mock import MagicMock
+    session = MagicMock()
+    session.return_value.__enter__.return_value.scalar.return_value = None
+    monkeypatch.setattr("noodlekb.workbench_agent_loop.Session", session)
+    r.edit = Mock(return_value={"outcome": {"status": "edit_preview"}})
+    result = r.invoke("把刚才问的例子加到笔记第二节里。")
+    assert result["status"] == "edit_preview"
+    assert [d["action"] for d in r.decisions] == ["find_items", "propose_note_edit"]
+    assert r.edit.call_count == 1 and r.edit.call_args.args[0]["edit_context"] == "7"
+    assert len(r.model.prompts) == 3 and "correction" in r.model.prompts[-1]
+    assert "第二节" not in str(r.control)
+
+
+def test_extra_metadata_requires_new_valid_order_before_organizing(monkeypatch):
+    step = dict(action="plan_organization", mode="suggest", target="inbox")
+    r = runtime(monkeypatch, dict(step, explanation="private text"), step, selected=False)
+    r.turn_id = "16ac2651-dbb8-4bbf-935d-a3b3c29fb2e9"
+    agent.run_command.side_effect = None
+    agent.run_command.return_value = dict(action="preview", message="建议", plan=dict(plan_id=r.turn_id))
+    result = r.invoke("刚放进收件箱的讲义，帮我看看该放哪。")
+    assert result["status"] == "organization" and len(r.model.prompts) == 2
+    assert "correction" in r.model.prompts[-1] and "private text" not in str(r.model.prompts)
+    assert agent.run_command.call_count == 1
+    assert agent.run_command.call_args.kwargs["resolved_action"] == "intelligent"
+    assert r.control[0]["reason"] == "unknown_field"
+
+
+def test_invalid_decision_stops_after_one_correction(monkeypatch):
+    invalid = dict(action="plan_organization", mode="invented-mode", target="inbox")
+    r = runtime(monkeypatch, invalid, invalid, selected=False)
+    assert r.invoke("帮忙归一下类吧")["reason"] == "CHAT_MODEL_CONTRACT"
+    assert len(r.model.prompts) == 2 and not agent.run_command.called
+    assert [entry["action"] for entry in r.control] == ["correct_step", "reject_step"]
 
 
 @pytest.mark.parametrize("params", [
@@ -538,6 +675,9 @@ def test_old_history_yields_to_current_question_and_evidence_before_model_send()
     with pytest.raises(KnowledgeError) as error:
         client.invoke("answer", dict(data, evidence=[dict(quote="证据" * 2000)]), guard=lambda: None)
     assert error.value.code == "CHAT_MODEL_INPUT_BUDGET" and len(seen) == 1
+    names = {str(i): "名" * 96 for i in range(1, 8)}
+    client.invoke("answer", dict(data, source_names=names), guard=lambda: None)
+    assert seen[-1]["evidence"] == data["evidence"] and "source_names" not in seen[-1]
 
 
 def test_reasoning_and_final_answer_share_the_configured_comparison_budget():
@@ -574,6 +714,21 @@ def test_numeric_followup_uses_only_referenced_question_for_reasoning():
         history = [dict(question="两种费率有何区别？", referenced=referenced)]
         model.invoke("answer", dict(turn, history=history), guard=lambda: None)
         assert client.generate.call_args.kwargs.get("review_reasoning", False) is referenced
+
+
+def test_enhanced_synthesis_checks_distinct_sources_not_the_number_of_quotes():
+    from types import SimpleNamespace
+    client = SimpleNamespace(config=SimpleNamespace(input_token_limit=12000, max_output_tokens=1200),
+                             supports_review_reasoning=True, review_output_limit=4096,
+                             generate=Mock(return_value=SimpleNamespace(payload={}, usage={})))
+    model = qa.AnswerClientModel(client)
+    for mode, second, expected in [("fast", 2, False), ("enhanced", 1, False), ("enhanced", 2, True)]:
+        data = dict(question="我想复习无监督学习，先看哪几份？", retrieval_mode=mode,
+                    evidence=[dict(source=1, quote="Unsupervised learning"),
+                              dict(source=second, quote="Clustering")])
+        model.invoke("answer", data, guard=lambda: None)
+        assert client.generate.call_args.kwargs.get("review_reasoning", False) is expected
+    assert client.generate.call_count == 3
 
 
 def test_compressed_out_anchor_cannot_be_guessed():

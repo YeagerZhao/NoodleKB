@@ -2,6 +2,10 @@ import type { NoteDigest, SavedNote } from './api'
 import type { Evidence } from './discoveryTransport'
 
 export type FixedSource = { file_id: string; revision_id: string; view_id: string }
+// A parsed heading may wrap literal punctuation in math delimiters.
+export function noteLabel(title: string) {
+  return title.replace(/\$\\([&%#_])\$/g, '$1')
+}
 export type SourcePosition = {kind: 'page' | 'line'; value: number}
 export type Link = SourcePosition & {scope: FixedSource; lineEnd?:number}
 const ID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
@@ -66,4 +70,42 @@ export function jumpWithin(container: HTMLElement, target: HTMLElement, suppress
     suppressed.current = true
     container.scrollTop = y
   }
+}
+
+
+export type Heading = {id:string; title:string; depth:number; line?:number; refs:Link[]}
+export type PdfDirectory = {
+  headings:Heading[]
+  targets:Record<string,{page:number; chapter?:boolean}>
+  active(page:number):string
+}
+
+export function pdfDirectory(headings:Heading[], pages:Record<string,number[]>):PdfDirectory | undefined {
+  const targets:PdfDirectory['targets']={}
+  const stack:Heading[]=[]
+  for(const h of headings){
+    while(stack.length && stack.at(-1)!.depth>=h.depth)stack.pop()
+    const direct=pages[h.id]?.[0]
+    // A chapter may span many pages. Its first cited page is a navigation
+    // anchor only. A child without direct evidence is clearly labelled.
+    if(direct){
+      targets[h.id]={page:direct}
+      for(const parent of stack)targets[parent.id]??={page:direct}
+    }else {
+      const chapter=[...stack].reverse().find(parent=>parent.depth>1&&pages[parent.id]?.length)
+      if(chapter)targets[h.id]={page:pages[chapter.id][0],chapter:true}
+    }
+    stack.push(h)
+  }
+  if(!Object.keys(targets).length)return
+  return {headings,targets,active(page){
+    // Prefer an exact subsection. Tied siblings can only highlight the
+    // enclosing chapter when it independently cites the page.
+    const hits=headings.filter(h=>pages[h.id]?.includes(page))
+    const deepest=Math.max(...hits.map(h=>h.depth))
+    const candidates=hits.filter(h=>h.depth===deepest)
+    if(candidates.length===1)return candidates[0].id
+    const parents=hits.filter(h=>h.depth<deepest)
+    return parents.length===1?parents[0].id:''
+  }}
 }

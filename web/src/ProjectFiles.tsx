@@ -4,6 +4,7 @@ import {failureText, projectsApi,type Project,type ProjectRun,type Removed} from
 import {folderPath,projectLocation} from './projectLocations'
 import {fileName,canOpen,isPdf} from './LibraryHome'
 import {Icon} from './ui'
+import {prepareFile} from './PrepareSource'
 import {ProjectReport} from './ProjectRuns'
 import type {Evidence} from './discoveryTransport'
 
@@ -55,11 +56,15 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
   }
   async function generate(){
     const docs=[]
+    const {signal}=active.current
     for(const f of selected){
-      const state=await api.preparation(f.file_id,active.current.signal)
+      await prepareFile(f,signal,status=>setMessage(fileName(f.relative_path)+' · '+status),setError)
+      const state=await api.preparation(f.file_id,signal)
       if(!state.view_id || state.revision_id!==f.observed_revision_id)throw new Error('所选资料已变化，请刷新后重试。')
       docs.push({file_id:f.file_id,revision_id:state.revision_id,view_id:state.view_id,relative_path:f.relative_path,kind:'PDF' as const})
     }
+    signal.throwIfAborted()
+    refresh()
     batch(docs)
   }
   function change(action:'remove'|'restore'|'import',target?:Removed,confirm=false){
@@ -98,6 +103,7 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
       <button disabled={!idle||!!pending} onClick={()=>uploader.current?.click()}><Icon name="plus"/>添加文件</button>
       {cloud && <button disabled={!idle||!selected.length||!!pending||!!file} className="primary" onClick={()=>void handle(generate)}>生成笔记{selected.length?'（'+selected.length+'）':''}</button>}
     </div>
+    {selected.length>0 && cloud && <small>将按需解析所选 PDF 并建立原文索引，使用已授权的服务。</small>}
     {file && <section className="project-options">
       <strong>添加 {file.name}</strong>
       <p>导入至 {folderPath(project.path||project.prefix,'待整理')}，未占用的路径才会写入。</p>
@@ -122,7 +128,7 @@ export function ProjectFiles({project,files,cloud,refresh,read,batch,more,busy,l
         const readable=canOpen(row)
         return <li key={row.file_id}>
           {cloud&&<input type="checkbox" aria-label={'选择 '+path} checked={checked.has(row.file_id)}
-            disabled={!idle||!readable||!isPdf(row)||(!checked.has(row.file_id)&&checked.size>=20)}
+            disabled={!idle||!row.observed_revision_id||row.status==='OBSERVATION_FAILED'||!isPdf(row)||(!checked.has(row.file_id)&&checked.size>=20)}
             onChange={e=>{
               const next=new Set(checked)
               if(e.target.checked)next.add(row.file_id)

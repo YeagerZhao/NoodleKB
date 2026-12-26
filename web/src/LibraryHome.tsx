@@ -24,8 +24,8 @@ export function folderTree(files:SourceFile[]) {
   return root
 }
 
-export function FolderRail({files,current,expanded,partial,open,toggle,expandedRail,selected,read,recent=[],loadMore,busy}:{
-  selected:string;read(file:SourceFile):void
+export function FolderRail({shortcuts,files,current,expanded,partial,open,toggle,expandedRail,selected,read,recent=[],loadMore,busy}:{
+  shortcuts?:React.ReactNode;selected:string;read(file:SourceFile):void
   expandedRail:boolean;recent?:SourceFile[];loadMore?():void;busy?:boolean
   files:SourceFile[];current:string;expanded:Set<string>;partial:boolean;open(path:string):void;toggle(path:string):void
 }) {
@@ -58,6 +58,7 @@ export function FolderRail({files,current,expanded,partial,open,toggle,expandedR
       onClick={()=>readAt(file)}><Icon name="file" size={15}/><span>{fileName(file.relative_path)}</span></button></li>)}</ul>
   }
   return <aside className="rail" aria-label="资料目录" hidden={!expandedRail}>
+    {shortcuts}
     <label className="filter-files">
       <Icon name="search" size={16}/>
       <input id="library-filter" type="search" aria-label="筛选文件名或路径" placeholder="筛选文件名或路径" value={filter}
@@ -112,12 +113,12 @@ function FileDetails({file,prepare,expanded}:{
   </>
 }
 
-export function LibraryRows({active,files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath,cloud,updateStatus,notesEpoch,allowPreview,preview,previewBusy}:{
+export function LibraryRows({generating,active,files,folders,selected,owner,busy,select,openFolder,openFile,generate,showPath,cloud,updateStatus,notesEpoch,allowPreview,preview,previewBusy}:{
   allowPreview(name:string):boolean;preview(name:string):void;previewBusy:boolean
   notesEpoch:number
   cloud:boolean;updateStatus(id:string,status:string,revision?:string):void
   active:boolean;files:SourceFile[];folders:string[];showPath:boolean;selected:string;owner:boolean;busy:boolean;select(id:string):void;
-  openFolder(name:string):void;openFile(file:SourceFile,preference?:Preference):void;generate(file:SourceFile):void
+  generating:boolean;openFolder(name:string):void;openFile(file:SourceFile,preference?:Preference):void;generate(file:SourceFile):void
 }) {
   const [expanded,setExpanded]=useState('')
   const [preparing,setPreparing]=useState('')
@@ -182,12 +183,12 @@ export function LibraryRows({active,files,folders,selected,owner,busy,select,ope
             <td><div className="library-actions">
               {readable && <button type="button" className="quiet-button" title="查看关联笔记" aria-label={'关联笔记 '+name}
                 aria-expanded={open} onClick={()=>toggleNotes(row)}><Icon name="note" size={15}/>笔记</button>}
-              {owner && cloud && readable && isPdf(row) && <button type="button" className="quiet-button"
-                title="生成笔记" aria-label={'生成笔记 '+name} onClick={()=>generate(row)}><Icon name="spark" size={15}/>生成</button>}
-              {!readable && preparable && <button type="button" className="quiet-button" aria-label={'准备 '+name}
+              {preparable && cloud && isPdf(row) && <button type="button" className="quiet-button"
+                disabled={generating} title="生成笔记，按需解析并建立向量索引" aria-label={'生成笔记 '+name} onClick={()=>generate(row)}><Icon name="spark" size={15}/>生成笔记</button>}
+              {!readable && preparable && (!isPdf(row)||!cloud) && <button type="button" className="quiet-button" aria-label={'准备 '+name}
                 aria-expanded={preparingRow} onClick={()=>togglePreparation(row)}>准备</button>}
               <FileDetails file={row} expanded={preparingRow}
-                prepare={preparable && readable ? ()=>togglePreparation(row) : undefined}/>
+                prepare={preparable && (readable||cloud) ? ()=>togglePreparation(row) : undefined}/>
             </div></td>
           </tr>
           {preparable && preparingRow && <tr className="library-notes"><td colSpan={4}>

@@ -12,7 +12,7 @@ from langgraph.types import Command, interrupt
 from sqlalchemy import select, update
 
 from .errors import KnowledgeError
-from .workbench_agent_loop import ModelLoop
+from .workbench_agent_loop import ModelLoop, step_key
 from .workbench_agent_plan import RequestPlan
 from .workbench_chat_edit import Target, check_current_source
 from .workbench_chat_store import ACTIVE, ChatStore, ExecutionEnded, turns
@@ -47,7 +47,7 @@ def _progress(c):
     usage = dict(calls=meter["calls"].copy(), sends=meter["sends"],
                  previous=meter["previous"] + monotonic() - meter["start"])
     return dict(usage=usage, steps=r.steps, goals=dict(r.goals), admitted=[dict(key) for key in r.admitted],
-                scope=r.scope, previous=r.previous, organization=r.organization, choices=c.choices,
+                scope=r.scope, focus=c.focus, previous=r.previous, organization=r.organization, choices=c.choices,
                 batch=asdict(c.batch) if c.batch else None, pending_edit=c.pending, note_refs=c.note_refs,
                 decisions=r.decisions.copy(), tools=r.tools.copy(), control=r.control.copy(),
                 task=r.task, edit=r.edit_target.model_dump() if r.edit_target else None,
@@ -60,8 +60,17 @@ def _restore(c, data):
         return
     r.meter.update(data.get("usage", {}))
     r.steps, r.goals = data["steps"], dict(data["goals"])
-    r.scope = tuple(map(tuple, data["scope"]))
-    r.admitted = {tuple(sorted(item.items())) for item in data["admitted"]}
+    scope = tuple(map(tuple, data["scope"]))
+    if data.get("focus") and (r.scope != scope or len(scope) != 1):
+        if c.bind_focus(data["focus"]) or r.scope != scope:
+            raise KnowledgeError("CHAT_CONTINUE_SCOPE", "本轮资料范围已变化。", 409)
+    elif data.get("focus"):
+        # The previous attempt may already have persisted a single-source proposal.
+        c.focus, c.project_turn, r.browse = tuple(data["focus"]), None, False
+        if getattr(r, "reading_source", None) != scope[0]:
+            r.reading_note = None
+    r.scope = scope
+    r.admitted = {step_key(item) for item in data["admitted"]}
     if previous := data["previous"]:
         r.previous = previous[0], tuple(map(tuple, previous[1]))
     r.organization, r.org_trace = data["organization"], data["org_trace"]
@@ -89,6 +98,8 @@ def _gate(result, r):
         return dict(kind="project_approval", ref=r.turn_id)
     if result.get("after_project") == "batch":
         return dict(kind="project", ref=result["project_run"]["id"])
+    if result.get("prepare_sources"):
+        return dict(kind="project", ref=r.turn_id)
     if result.get("batch_sources"):
         return dict(kind="batch", ref=r.turn_id)
     if result["status"] == "organization" and r.organization and r.organization.get("plan_id") == r.turn_id:
@@ -230,11 +241,14 @@ def invoke_model(c):
             # are required even when the very same request is recovered.
             spec = dict(followup=r.followup, browse=r.browse, preset=r.preset, folder=r.folder,
                         following=r.following, expected_plan=r.expected_plan,
+                        reading_source=getattr(r, "reading_source", None),
                         reading_note=r.reading_note.model_dump() if r.reading_note else None,
                         binding=r.binding, edit=r.edit_target.model_dump() if r.edit_target else None,
                         project_intent=c.project_turn.intent if c.project_turn else None)
             if c.project_turn and c.project_turn.batch_refs is not None:
                 spec["batch_refs"] = c.project_turn.batch_refs
+                spec["prepare_refs"] = c.project_turn.prepare_refs
+                spec["scope_notice"] = c.project_turn.scope_notice
             with r.store.engine.begin() as db:
                 changed = db.execute(update(turns).where(
                     turns.c.turn_id == r.turn_id, turns.c.execution_id == r.execution_id,
@@ -246,7 +260,12 @@ def invoke_model(c):
         r.guard()
         with r.store.engine.connect() as db:
             staged = db.scalar(select(turns.c.agent).where(turns.c.turn_id == r.turn_id))
-        return staged["output"]
+        result = staged["output"]
+        if c.focus and result["status"] in {"edit_preview", "generation_ready", "index_ready"}:
+            # Only a proposal needs a persistent single-source binding. Ordinary QA
+            # keeps the project snapshot so the next turn can refer back to it.
+            r.checkpoint(None, r.scope)
+        return result
 
 
 def complete_pending(engine, turn_id, kind, ref, **receipt):

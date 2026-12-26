@@ -90,6 +90,15 @@ def _heads(session, *, file_ids=None):
     return {"note:" + note.note_id: (note, revision) for note, revision in session.execute(statement)}
 
 
+def reading_title(revision, markdown):
+    """Generated jobs may be named after a slide instead of the finished article."""
+    if revision.body_origin in {"INTERNAL_GENERATED", "USER_EDITED"}:
+        first = markdown.lstrip("\ufeff \t\r\n").partition("\n")[0].strip()
+        if first.startswith("# ") and 0 < len(first[2:].strip()) <= 256:
+            return first[2:].strip()
+    return revision.title
+
+
 def _generated_bindings(session, heads):
     # An edit replaces the manifest, but not the note's history. Never transfer
     # the attribution to a different source revision or parsed view.
@@ -114,7 +123,7 @@ def _project(service, session, sources, heads, rebuild, *, private=False, projec
     assigned = {}
     planned = set()
     incomplete = set()
-    if generated and project_id:
+    if generated:
         from .concept_store import incomplete_revisions, sets, supported_items
         from .generation_models import GenerationJob
         revision_ids = [rev.revision_id for _, rev in heads.values()]
@@ -124,7 +133,7 @@ def _project(service, session, sources, heads, rebuild, *, private=False, projec
             .where(NoteOperation.note_id.in_([note.note_id for note, _ in heads.values()]),
                    NoteOperation.state == "COMPLETED", GenerationJob.input["topic_policy"].astext.is_not(None))))
         assigned = {row.revision_id: row for row in session.execute(select(sets).where(
-            sets.c.project_id == project_id,
+            *([sets.c.project_id == project_id] if project_id else []),
             sets.c.revision_id.in_(revision_ids))).mappings()}
     records = {"source:" + key: {"revision_id": file.observed_revision_id} for key, file in sources.items()}
     names = defaultdict(set)
@@ -135,6 +144,8 @@ def _project(service, session, sources, heads, rebuild, *, private=False, projec
             data = {"revision_id": revision.revision_id, "topics": [] if private else list(parse_topics(text)),
                     "links": sorted(set(_links(text)))}
             digest = generated.get((note.note_id, revision.source_revision_id, revision.source_view_id))
+            if digest:
+                data["reading_title"] = reading_title(revision, text)
             if (digest and revision.revision_id not in incomplete
                     and revision.source_revision_id == sources[note.source_file_id].observed_revision_id):
                 try:
@@ -249,9 +260,10 @@ def _visible(service, session, actor, sources, heads, *, projection=None):
         if not actor.is_owner and (file.file_id, revision.source_revision_id, revision.source_view_id) not in grants:
             continue
         evidence = _evidence(file, revision.source_revision_id, revision.source_view_id)
-        evidence.update(note_id=note.note_id, note_revision_id=revision.revision_id, title=revision.title,
+        title = projection[0][key].get("reading_title", revision.title) if projection else revision.title
+        evidence.update(note_id=note.note_id, note_revision_id=revision.revision_id, title=title,
                         source_stale=revision.source_revision_id != file.observed_revision_id)
-        visible[key] = dict(kind="note", title=revision.title, evidence=evidence, unresolved=0)
+        visible[key] = dict(kind="note", title=title, evidence=evidence, unresolved=0)
 
     if projection:
         records, relations = projection
@@ -299,10 +311,16 @@ def install_navigation(app, require_actor, require_owner):
         from .file_lifecycle import path_key
 
         service = app.state.service
-        prefix = path_key(get_project(service, project_id)["prefix"])
+        return personal_graph(service, path_key(get_project(service, project_id)["prefix"]), project_id)
+
+    @app.get("/v1/workbench/library/graph", dependencies=[Depends(require_owner)])
+    def library_graph():
+        return personal_graph(app.state.service)
+
+    def personal_graph(service, prefix=None, project_id=None):
         with service.job_transaction() as session:
             sources = {f.file_id: f for f in session.scalars(select(SourceFile).where(
-                SourceFile.path_key.startswith(prefix + "/", autoescape=True),
+                *([SourceFile.path_key.startswith(prefix + "/", autoescape=True)] if prefix else []),
                 SourceFile.withdrawn_at.is_(None), SourceFile.observation_error.is_(None),
             ).order_by(SourceFile.path_key))}
             heads = _heads(session, file_ids=list(sources))

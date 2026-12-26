@@ -8,6 +8,7 @@ import { sameSource } from './readerModel'
 import { generationActions } from './generationActions'
 import type { FixedSource } from './readerModel'
 import type { GenerationIntent } from './workbenchChatTransport'
+import { prepareFile } from './PrepareSource'
 import { BookForm, Chapters, bookLabel, previewBook, submitBook } from './BookGeneration'
 import type { BookCounts, BookProgress, BookRequest } from './BookGeneration'
 const ArticlePane = lazy(()=>import('./ArticlePane').then(module=>({default:module.ArticlePane})))
@@ -26,6 +27,34 @@ export function DraftPreview({markdown,label,close}:{markdown:string;label?:stri
 }
 
 const SLOT = 'noodlekb.c2.task'
+const generationBase=(project?:string)=>project?SLOT+':'+project:SLOT
+type DialogRequest={history?:boolean;file?:SourceFile;offset?:number;detailId?:string}
+const pageSize=12
+
+// Only remember a visible dialog, never reopen a dismissed one. An unsubmitted
+// preview has no receipt, so refreshing cannot start or retry generation.
+function rememberDialog(request:DialogRequest,project?:string){
+  try{
+    sessionStorage.setItem(generationBase(project)+':visible',JSON.stringify({
+      history:request.history,offset:request.offset,detailId:request.detailId,fileId:request.file?.file_id
+    }))
+  }catch{ /* User can still open the task history. */ }
+}
+export function restoredGeneration(project?:string):DialogRequest|undefined {
+  if(location.hash)return
+  const base=generationBase(project)
+  try{
+    const active=JSON.parse(sessionStorage.getItem(base+':visible')||'null')
+    if(active?.history===true)return {history:true,offset:Number.isSafeInteger(active.offset)&&active.offset>=0?active.offset:0,
+      detailId:typeof active.detailId==='string'?active.detailId:undefined}
+    if(!active?.fileId)return
+    const record=restore(base+':file:'+active.fileId)
+    if(record?.source.file_id===active.fileId && !record?.turnId && record){
+      return {file:{file_id:record.source.file_id,observed_revision_id:record.source.revision_id,
+        relative_path:record.label,status:'READY'}}
+    }
+  }catch{ /* Ignore corrupt local metadata. */ }
+}
 type Tracked = {request?:GenerationRequest|BookRequest; jobId?:string; turnId?:string; source:FixedSource; label:string}
 function restore(slot:string): Tracked|undefined {
   try {
@@ -44,7 +73,8 @@ export function clearGenerationTracking(slot?:string) {
 function message(error:unknown) {
   if(error instanceof ApiError && (error.code==='TARGET_EXISTS' || error.code==='NOTE_TARGET_CONFLICT'))
     return '保存路径已被占用，原文件未变。请改用新的 .md 路径后再提交。'
-  return error instanceof ApiError ? error.message : '暂时连不上服务。确认提交结果前，不会新建任务。'
+  return error instanceof ApiError || (error instanceof Error && error.name==='Error') ? error.message :
+    '暂时连不上服务。确认提交结果前，不会新建任务。'
 }
 const stages:Record<string,string> = {source:'检查原文',visual:'视觉理解',plan:'结构规划',
   writing:'正文撰写',review:'审阅返修',figures:'图文组装',save:'保存'}
@@ -87,6 +117,7 @@ function errorReason(code:string) {
     GENERATION_ANSWER_TRANSPORT_ERROR:'服务连不上模型，请检查模型服务和网络。',
     GENERATION_ANSWER_PROVIDER_HTTP_ERROR:'模型服务拒绝请求，请检查额度、频率限制或配置。',
     GENERATION_SEND_BUDGET_EXHAUSTED:'本阶段的请求次数已用完，不会无限重试。',
+    GENERATION_STOPPED:'生成已中断。',
     GENERATION_INPUT_CHANGED:'原文或解析版本已经变化，不能沿用此任务。',
     TARGET_EXISTS:'保存路径已有文件，已保留原文件。请换一个路径重新生成。',
     NOTE_TARGET_CONFLICT:'保存路径已有笔记，已保留原笔记。请换一个路径重新生成。',
@@ -98,38 +129,50 @@ function errorReason(code:string) {
     GENERATION_INVALID_EVIDENCE:'引文未通过来源范围校验，未保存。请核对章节范围后重新生成。',
     GENERATION_INVALID_OUTPUT:'模型返回的正文结构无效，未保存。请重新生成。',
   }
-  return common[code] || '任务停止，请查看反馈或用错误码定位原因。'
+  return common[code] || '生成已中断，笔记尚未保存。'
 }
 const terminal = (state?:string) => state === 'FAILED' || state === 'COMPLETED' || state === 'CANCELLED'
 
-export function GenerateBar({cloud, reading, file:libraryFile, request, openSaved, onReceipt, onNotesChanged, dismiss,project}: {
+type GenerationProps = {
   project?:{id:string;prefix:string}
+  cloud:boolean
+  openSaved(source:FixedSource,label:string,note:NoteDigest):void
+  onReceipt(turn?:string,job?:Generation):void
   onNotesChanged():void
-  cloud:boolean; reading:boolean
-  file?:SourceFile; request?:{intent?:GenerationIntent}; openSaved(source:FixedSource,label:string,note:NoteDigest):void
-  onReceipt(turn?:string,job?:Generation):void; dismiss():void
+}
+
+// Chat turns own their submission keys. File actions and history must never
+// replace the receipt a different turn needs after a lost POST response.
+export function GenerationCard({cloud, file:libraryFile, intent, entry, openSaved, onReceipt, onNotesChanged,
+  project, disabled, latest=true, prepared=false}: GenerationProps & {
+  file?:SourceFile; intent?:GenerationIntent; entry?:GenerationSummary
+  disabled?:boolean; latest?:boolean; prepared?:boolean
 }) {
-  const [intent,setIntent]=useState<GenerationIntent>()
   const file:SourceFile|undefined=intent ? {file_id:intent.source.file_id,relative_path:intent.label,
     observed_revision_id:intent.source.revision_id,status:'READY'} : libraryFile
   const eligible = Boolean(cloud && file && canOpen(file) && isPdf(file))
-  const [expanded,setExpanded] = useState(false)
-  const slot=project?SLOT+':'+project.id:SLOT
-  const [detailsOpen,setDetailsOpen] = useState(()=>Boolean(restore(slot)))
-  const observedRequest = useRef<typeof request>(undefined)
-  const readingPreviously = useRef(reading)
-  const [input,setInput] = useState<{kind:Kind|'book'; path:string}>({kind:'auto',path:''})
+  const [expanded,setExpanded] = useState(latest)
+  const base=generationBase(project?.id)
+  const slot=base+(intent?':turn:'+intent.turn_id:':file:'+file?.file_id)
+  const title=fileName(file?.relative_path || '').replace(/\.pdf$/i,'')
+  const [input,setInput] = useState<{kind:Kind|'book'; path:string}>({kind:'auto',path:'notes/'+title+'-学习笔记.md'})
   const [preview,setPreview] = useState<Preview>()
-  const [tracked,setTracked] = useState(()=>restore(slot))
+  const [tracked,setTracked] = useState<Tracked|undefined>(()=>{
+    if (entry) return {jobId:entry.job_id,source:entry.source,label:entry.label}
+    if (intent?.job_id) return {jobId:intent.job_id,turnId:intent.turn_id,source:intent.source,label:intent.label}
+    const prior=restore(slot) ?? restore(base)
+    if (prior && prior.turnId===intent?.turn_id && prior.source.file_id===file?.file_id &&
+        prior.source.revision_id===file?.observed_revision_id && (!intent || sameSource(prior.source,intent.source))) return prior
+  })
   const [job,setJob] = useState<Generation & {book?:BookProgress}>()
   const [error,setError] = useState('')
+  const [preparing,setPreparing] = useState('')
+  const [warning,setWarning] = useState('')
+  const preparingRequest=useRef<AbortController|null>(null)
   const [watchError,setWatchError] = useState('')
   const [unknown,setUnknown] = useState(false)
   const [busy,setBusy] = useState(false)
   const [draft,setDraft] = useState<string>()
-  const [historyOpen,setHistoryOpen]=useState(false)
-  const [history,setHistory]=useState<(GenerationSummary & {book?:BookCounts})[]>()
-  const [historyError,setHistoryError]=useState('')
   const [watch,setWatch] = useState(0)
   const [reconnected,setReconnected] = useState(false)
   const interrupted = useRef(false)
@@ -138,49 +181,12 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
   const stopped = terminal(job?.state)
   const selected = file?.file_id
   const revision = file?.observed_revision_id
-  const relative = file?.relative_path
   const kind = input.kind
+  useEffect(()=>()=>preparingRequest.current?.abort(),[])
   useEffect(()=>{
-    if (reading && !readingPreviously.current) {
-      setDetailsOpen(false)
-      setHistoryOpen(false)
-      setDraft(undefined)
-    }
-    readingPreviously.current=reading
-  },[reading])
-  useEffect(()=>{
-    if (watchError || job?.error_code) setDetailsOpen(true)
-  },[watchError,job?.error_code])
-  useEffect(()=>{
-    onReceipt(tracked?.turnId,job)
+    if (job && tracked?.turnId) onReceipt(tracked.turnId,job)
   },[tracked,job,onReceipt])
-  useEffect(()=>{
-    if(!request || request===observedRequest.current) return
-    observedRequest.current=request
-    const next=request.intent
-    setHistoryOpen(false)
-    if (tracked && (!stopped || busy || (next && next.turn_id===tracked.turnId))) {
-      setDetailsOpen(true)
-      if (next ? next.turn_id!==tracked.turnId : tracked.source.file_id!==libraryFile?.file_id) {
-        setError('正在跟踪另一项任务。结束后再打开所需的生成设置或任务。')
-      }
-      return
-    }
-    if (next && !next.job_id && !cloud) return
-    if(tracked) forget()
-    setError('');setIntent(next)
-    if(next?.job_id) {
-      const record={jobId:next.job_id,turnId:next.turn_id,source:next.source,label:next.label}
-      try { sessionStorage.setItem(slot,JSON.stringify(record)) } catch { /* can reopen via chat */ }
-      setTracked(record);setDetailsOpen(true);setExpanded(false)
-    } else {
-      setExpanded(true)
-    }
-  },[request,tracked,libraryFile,stopped,busy,cloud])
-
-  useEffect(() => {
-    setInput({kind:'auto',path:relative ? 'notes/'+relative.split('/').at(-1)!.replace(/\.pdf$/i,'-学习笔记.md') : ''})
-  }, [selected, revision, relative, intent?.turn_id])
+  const fixedIntent=intent?.source
   useEffect(() => {
     setPreview(undefined)
     if (!expanded || tracked || !eligible || !selected || !revision) return
@@ -190,18 +196,18 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     const fixed = api.source(selected,revision,true,c.signal)
     fixed.then(source => (kind==='book'?previewBook(selected,c.signal):api.preview(selected,kind,c.signal)).then(value => {
       if (!sameSource(value.source,source) || source.revision_id !== revision ||
-          (intent && !sameSource(value.source,intent.source))) {
+          (fixedIntent && !sameSource(value.source,fixedIntent))) {
         throw new Error('资料版本已变化，请刷新列表后再预览。')
       }
       if (c.signal.aborted) return
       // The requested kind is part of the preview hash. Bind a book to its
       // explicit preview; chat submission keys stay single-note only.
-      if (!intent && kind==='auto' && value.document_kind==='book') {
+      if (!fixedIntent && kind==='auto' && value.document_kind==='book') {
         setInput(previous=>({...previous,kind:'book'}))
       } else setPreview(value)
     })).catch(err => { if (!c.signal.aborted) setError(err instanceof Error ? err.message : message(err)) })
     return () => c.abort()
-  }, [expanded,tracked,eligible,selected,revision,kind,intent])
+  }, [expanded,tracked,eligible,selected,revision,kind,fixedIntent])
 
   useEffect(() => {
     const online=()=>setWatch(x=>x+1)
@@ -221,7 +227,7 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
         if (!sameSource(value.source,tracked!.source)) {
           setWatchError('找回的任务不属于选定原文，已停止跟踪。'); return
         }
-        setJob(value); setUnknown(false); setWatchError('')
+        setJob(value); setUnknown(false); setWatchError(''); setError('')
         if (interrupted.current) { interrupted.current=false;setReconnected(true) }
         if (terminal(value.state)) return
       } catch (err) {
@@ -249,27 +255,17 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     return () => { c.abort(); clearTimeout(timer) }
   }, [tracked,jobId,stopped,watch])
 
+  // A failed job may also have been resumed from the task history dialog.
   useEffect(()=>{
-    if(!historyOpen)return
-    const abort=new AbortController()
-    let timer:ReturnType<typeof setTimeout>
-    async function load() {
-      try {
-        const rows=await api.generationHistory(abort.signal,project?.id)
-        if(abort.signal.aborted)return
-        setHistory(project?rows.filter(row=>row.label.toLowerCase().startsWith(project.prefix.toLowerCase()+'/')):rows);setHistoryError('')
-      } catch(err) {
-        if(abort.signal.aborted)return
-        setHistoryError('暂时读不到最新任务记录。')
-      }
-      timer=setTimeout(load,4500)
-    }
-    void load()
-    return ()=>{abort.abort();clearTimeout(timer)}
-  },[historyOpen,job?.state])
+    if (!stopped || !jobId) return
+    const refresh=()=>{ setJob(undefined);setDraft(undefined);setWatch(x=>x+1) }
+    const event='noodlekb:resumed:'+jobId
+    window.addEventListener(event,refresh)
+    return ()=>window.removeEventListener(event,refresh)
+  },[jobId,stopped])
 
   async function perform(fn:()=>Promise<void>) {
-    if (lock.current) return
+    if (lock.current || disabled) return
     lock.current = true; setBusy(true); setError('')
     try { await fn() }
     catch (err) { setError(message(err)) }
@@ -283,15 +279,15 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
       if (err instanceof ApiError && (([401,403,404,409,422].includes(err.status) && err.code!=='IDEMPOTENCY_CONFLICT') ||
           ['GENERATION_MODEL_UNAVAILABLE','GENERATION_VISION_UNAVAILABLE'].includes(err.code || ''))) {
         clearGenerationTracking(slot); setTracked(undefined); setWatchError(''); setUnknown(false)
-        setExpanded(Boolean(intent) || 'output_dir' in body)
+        setExpanded(true)
       }
       throw err
     })
     if (!sameSource(record.source,value.source)) throw new ApiError(409,'任务回执的资料版本不一致。')
-    setJob(value); setUnknown(false); setWatchError('');setDetailsOpen(true)
+    setJob(value); setUnknown(false); setWatchError('')
   }
   async function submit(book?:BookRequest) {
-    if (!preview || !eligible || tracked || !cloud ||
+    if (!preview || !eligible || tracked || !cloud || disabled ||
         preview.source.file_id !== selected || preview.source.revision_id !== revision) return
     let body:GenerationRequest|BookRequest
     if (book) {
@@ -304,39 +300,30 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
         relative_path:input.path.trim(), idempotency_key:intent?.key ?? crypto.randomUUID(), allow_visual_cloud:cloud}
     }
     await perform(async () => {
+      if (intent && !prepared) {
+        const c=new AbortController()
+        preparingRequest.current=c
+        setWarning('')
+        try {
+          await prepareFile(file!,c.signal,setPreparing,setWarning)
+          c.signal.throwIfAborted()
+        } finally {
+          preparingRequest.current=null
+          setPreparing('')
+        }
+      }
       const record:Tracked = {source:{file_id:preview.source.file_id,revision_id:preview.source.revision_id,
         view_id:preview.source.view_id},label:file!.relative_path, turnId:intent?.turn_id, request:body}
       try { sessionStorage.setItem(slot,JSON.stringify(record)) }
       catch { throw new ApiError(409,'浏览器未允许保留提交回执。为避免刷新后重复提交，本次没有发送。') }
-      setDetailsOpen(true);setTracked(record)
+      setTracked(record)
       await send(record)
     })
   }
   function forget() {
-    clearGenerationTracking(slot); setExpanded(false); setDetailsOpen(false); setDraft(undefined); setTracked(undefined)
+    clearGenerationTracking(slot); setExpanded(true); setDraft(undefined); setTracked(undefined)
     setJob(undefined); setUnknown(false); setWatchError(''); setError(''); setReconnected(false); interrupted.current=false
   }
-  // Re-open by server-issued job ID. Never replay a submission from history.
-  function inspect(entry:GenerationSummary) {
-    if (busy || (tracked && !stopped && jobId!==entry.job_id)) return
-    if (jobId!==entry.job_id) {
-      forget()
-      setIntent(undefined)
-      dismiss()
-      const record:Tracked={jobId:entry.job_id, source:entry.source, label:entry.label}
-      try { sessionStorage.setItem(slot,JSON.stringify(record)) } catch { /* History remains available. */ }
-      setTracked(record)
-    }
-    setDetailsOpen(true)
-    setHistoryOpen(false)
-  }
-  function readSaved(source:FixedSource,label:string,note:NoteDigest) {
-    setHistoryOpen(false)
-    setDetailsOpen(false)
-    setDraft(undefined)
-    openSaved(source,label,note)
-  }
-
   const result = job?.result
   const book=job?.book
   const allSaved=book && book.saved===book.total && job.state==='COMPLETED'
@@ -354,90 +341,160 @@ export function GenerateBar({cloud, reading, file:libraryFile, request, openSave
     job?.state === 'CANCELLED' ? '任务已取消' : job?.state === 'QUEUED' ? '已受理，排队中' :
     job ? (job.timing?.active ? '正在处理 · '+(stages[job.timing.active]||job.timing.active) : '正在生成') : '正在核对提交回执'
   const measured=job?.timing?.stages.find(s=>s.key===job.timing?.active)?.seconds
-  if (reading && !tracked && !intent && !error) return null
-  return <section className="generate-bar" aria-label="笔记生成栏" data-reading={reading}>
-    <div className="generate-row">
-      <strong className="generation-title"><Icon name="spark" />生成任务</strong>
-      {tracked ? <div className="generate-overview" role="status">
-        <span title={tracked.label}>{fileName(tracked.label)}</span>
-        <Status tone={partial?'warning':saved||allSaved?'success':job?.state==='FAILED'||watchError?'warning':'active'}>
-          {watchError ? (unknown?'回执待核对':'状态暂未更新 · 上次：'+summary) : summary}{!watchError && measured!==undefined && ' · 本阶段 '+duration(measured)}
-        </Status>
-        <TotalTime seconds={job?.elapsed_seconds} stale={Boolean(watchError)}/>
-      </div> : <span className="generate-hint">{!cloud ? '仅本地模式 · 可查看任务记录' : eligible ? fileName(file!.relative_path) : '从已解析的 PDF 发起生成'}</span>}
-      {tracked ? <button type="button" aria-controls="current-generation" aria-expanded={detailsOpen}
-        onClick={()=>setDetailsOpen(x=>!x)}><Icon name="down" size={15}/>{detailsOpen?'收起详情':'任务详情'}</button>:
-        cloud && <button type="button" className="primary" disabled={!eligible} aria-expanded={expanded}
-          aria-controls="generation-settings" onClick={()=>{setError('');setExpanded(!expanded)
-            if(expanded && intent){setIntent(undefined);dismiss()}}}>
-          {expanded?'收起设置':'设置生成'}</button>}
-      <button type="button" className="quiet-button" aria-controls="generation-history" aria-expanded={historyOpen}
-        onClick={()=>setHistoryOpen(x=>!x)}>{historyOpen?'收起记录':'任务记录'}</button>
-    </div>
-    {!tracked && expanded && eligible && <div id="generation-settings" className="generate-form">
-      {intent && <strong>对话选定的 PDF · {intent.label}</strong>}
-      <label>文档类型 <select value={kind} onChange={e=>{setError('');setPreview(undefined);setInput({...input,kind:e.target.value as Kind|'book'})}}>
+  const sections=job?.atomic_progress
+  return <section className="generation-card" aria-label="生成笔记">
+    <header className="generation-heading">
+      <Icon name="spark" size={17}/>
+      <strong title={tracked?.label || file?.relative_path}>{fileName(tracked?.label || file?.relative_path || '')}</strong>
+      {!tracked && eligible && !expanded && <button type="button" onClick={()=>setExpanded(true)}>查看生成设置</button>}
+    </header>
+    {!tracked && !eligible && <p role="status">{cloud?'请重新选择 PDF。':'授权模型后可生成笔记。'}</p>}
+    {!tracked && expanded && eligible && <div className="generate-form">
+      <details className="generation-options" open={kind==='book'||!!error||preview?.document_kind==='book'}>
+        <summary>生成设置</summary>
+      <label>文档类型 <select value={kind} disabled={busy || disabled} onChange={e=>{
+        setError('');setPreview(undefined);setInput({...input,kind:e.target.value as Kind|'book'})
+      }}>
         <option value="auto">自动识别</option><option value="lecture">课件</option><option value="paper">论文</option>
         {!intent && <option value="book">书籍（按章）</option>}
       </select></label>
-      <p>提交后将使用已授权的文本模型，必要时发送页图给视觉模型。</p>
+      {kind!=='book'&&<label>笔记路径<input value={input.path} maxLength={4096} required disabled={busy || disabled}
+          onChange={e=>{setError('');setInput({...input,path:e.target.value})}}/></label>}
+      </details>
       {kind==='book' && !intent ? preview?.document_kind==='book' ?
-        <BookForm key={preview.preview_hash} preview={preview} folder={'notes/books/'+fileName(file!.relative_path).replace(/\.pdf$/i,'')}
+        <BookForm key={preview.preview_hash} preview={preview} folder={'notes/books/'+title}
           cloud={cloud} disabled={busy || preview.source.file_id!==selected || preview.source.revision_id!==revision}
-          onSubmit={body=>void submit(body)}/> : <p role="status">正在读取书籍目录和页码…</p> :
+          onSubmit={body=>void submit(body)}/> : !error && <p role="status">正在读取书籍目录和页码…</p> :
       <form className="single-generation" onSubmit={e=>{e.preventDefault();void submit()}}>
-      <label>保存路径（库内相对路径）<input value={input.path} maxLength={4096} required
-        onChange={e=>{setError('');setInput({...input,path:e.target.value})}}/></label>
-      <p role="status">{!preview ? '等待固定版本的生成预览。' : preview.document_kind === 'book' ?
-        '对话仅发起单篇生成。请收起设置，从资料列表选择该 PDF，打开生成设置并选择书籍。' :
-        preview.state !== 'PLANNED' ? '无法自动确定类型，请手动选择文档类型重新预览。' :
-        '将使用当前解析版本，第 '+preview.outputs[0]?.start_page+'–'+preview.outputs[0]?.end_page+' 页。完成后自动保存，不覆盖已有文件。'}</p>
-      <button type="submit" className="primary" disabled={busy || !cloud || !input.path.trim() ||
-        preview?.state !== 'PLANNED' || preview.document_kind === 'book' ||
-        preview?.source.file_id !== selected || preview.source.revision_id !== revision}>开始生成</button>
+        <p role="status">{preparing || (!preview ? (!error && '正在核对原文和页码…') : preview.document_kind === 'book' ?
+          '书籍请从资料列表选择「生成笔记」，按章节生成。' :
+          preview.state !== 'PLANNED' ? '请选择课件或论文，重新核对生成范围。' :
+          '第 '+preview.outputs[0]?.start_page+'–'+preview.outputs[0]?.end_page+' 页 · 完成后自动保存。')}</p>
+        <small>使用已授权的模型处理正文和必要页图。</small>
+        <button type="submit" className="primary" disabled={disabled || busy || !cloud || !input.path.trim() ||
+          preview?.state !== 'PLANNED' || preview.document_kind === 'book' ||
+          preview?.source.file_id !== selected || preview.source.revision_id !== revision}>{busy?'正在准备…':'开始生成'}</button>
       </form>}
     </div>}
-    {tracked && <div id="current-generation" className="generate-task" hidden={!detailsOpen}>
-      {tracked.label.includes('/') && <small className="task-path">{tracked.label}</small>}
+    {tracked && <div className="generate-task">
+      <div className="generate-overview" role="status">
+        <Status tone={watchError || partial || job?.state==='FAILED'?'warning':saved||allSaved?'success':'active'}>
+          {watchError ? (unknown?'回执待核对':'上次状态 · '+summary) : summary}
+        </Status>
+        {!watchError && measured!==undefined && <small>本阶段 {duration(measured)}</small>}
+        {!stopped && !!sections?.total && <small>已写 {sections.completed}/{sections.total} 节</small>}
+        <TotalTime seconds={job?.elapsed_seconds} stale={Boolean(watchError)}/>
+      </div>
       {watchError && <p className="error" role="alert">{watchError}</p>}
-      {reconnected && !watchError && <span role="status">连接已恢复</span>}
-      {book && job?.timing && <strong>当前章节进度</strong>}
-      {job && (!book || job.timing) && <GenerationStages timing={job.timing} state={job.state} stale={Boolean(watchError)} sections={job.atomic_progress}/>}
+      {reconnected && !watchError && !stopped && <span role="status">连接已恢复</span>}
+      {job?.error_code && <p className="error">{errorReason(job.error_code)}</p>}
       {book && <Chapters book={book} stale={Boolean(watchError)} reason={errorReason}
-        read={note=>readSaved(tracked.source,tracked.label,note)}/>}
-      {job?.error_code && <p className="error">{errorReason(job.error_code)} <small>{job.error_code}</small></p>}
-      {job?.diagnostics?.feedback.length ? <ul>{job.diagnostics.feedback.map((line,i)=><li key={i}>{line}</li>)}</ul>:null}
-      {saved && <button className="primary" onClick={()=>readSaved(tracked.source,tracked.label,
-        {note_id:result!.note_id!,revision_id:result!.revision_id!,title:''})}>打开已保存笔记</button>}
-      {unknown && !job && <button disabled={busy || !cloud} onClick={()=>void perform(()=>send(tracked))}>用同一提交键重试</button>}
-      {tracked.jobId && !job && watchError && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>停止跟踪</button>}
+        read={note=>openSaved(tracked.source,tracked.label,note)}/>}
+      {saved && <button type="button" className="primary" onClick={()=>openSaved(tracked.source,tracked.label,
+        {note_id:result!.note_id!,revision_id:result!.revision_id!,title:''})}>打开笔记</button>}
+      {unknown && tracked.request && !job && <button disabled={disabled || busy || !cloud} onClick={()=>void perform(()=>send(tracked))}>重试原请求</button>}
       {!stopped && watchError && <button disabled={busy} onClick={()=>setWatch(x=>x+1)}>重新查询</button>}
       {book?.restart_blocked && <p>草稿受阻的章节需要整章重新调用模型，可能产生费用。已保存的章节不会重写。</p>}
-      {job && generationActions(job).resume && !figurePending && <button disabled={busy || !cloud} onClick={()=>void perform(async ()=>{
-        setDraft(undefined);setJob(await api.resume(job.job_id,book?.restart_blocked))
+      {job && generationActions(job).resume && !figurePending && <button disabled={disabled || busy || !cloud} onClick={()=>void perform(async ()=>{
+        const next=await api.resume(job.job_id,book?.restart_blocked)
+        if (next.job_id!==job.job_id || !sameSource(next.source,tracked.source)) throw new ApiError(409,'任务回执与原文不一致。')
+        window.dispatchEvent(new Event('noodlekb:resumed:'+job.job_id))
+        setDraft(undefined);setJob(next)
       })}>{book?.restart_blocked?'重新生成受阻章节并继续':'从已有进度继续'}</button>}
       {job && generationActions(job).draft &&
-        <button disabled={busy} onClick={()=>void perform(async()=>setDraft(await api.draft(job.job_id)))}>查看未保存草稿</button>}
-      {stopped && <button disabled={busy} onClick={()=>{forget();setIntent(undefined);dismiss()}}>关闭任务卡</button>}
+        <button disabled={disabled || busy} onClick={()=>void perform(async()=>setDraft(await api.draft(job.job_id)))}>查看未保存草稿</button>}
+      {!intent && !entry && stopped && <button disabled={busy} onClick={forget}>再生成一份</button>}
+      {job&&(!book||job.timing)&&<GenerationStages timing={job.timing} state={job.state} stale={Boolean(watchError)} sections={sections}/>}
     </div>}
-    {historyOpen && <section id="generation-history" className="generation-history" aria-label="最近生成任务">
-      <div className="generation-history-heading"><h2>最近生成任务</h2><span>{project?'当前项目最近 12 项':'仅显示当前服务记录'}</span></div>
-      {historyError && <p className="error" role="alert">{historyError}</p>}
-      {!history && !historyError && <p role="status">正在读取任务记录…</p>}
-      {history?.length===0 && <p>还没有生成任务。选择一份已解析 PDF 开始。</p>}
-      {history?.map(entry=><details key={entry.job_id} className="generation-history-item">
-        <summary><strong title={entry.label}>{fileName(entry.label)}</strong><Status tone={entry.generation_state==='incomplete'?'warning':entry.note_id || (entry.book && entry.book.saved===entry.book.total)?'success':entry.state==='FAILED'?'warning':'active'}>
-          {entry.generation_state==='incomplete' ? '已保存，正文待补' : entry.book ? bookLabel(entry.book,entry.state) : entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
-        </Status><TotalTime seconds={entry.elapsed_seconds}/><time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time></summary>
-        {!entry.book && <GenerationStages timing={entry.timing} state={entry.state}/>}
-        {tracked && !stopped && jobId!==entry.job_id ?
-          <p>当前正在跟踪其他任务，结束后可在此查看详情。</p> :
-          <button type="button" disabled={busy} onClick={()=>inspect(entry)}>查看任务详情</button>}
-        {entry.note_id&&entry.revision_id&&<button type="button" onClick={()=>readSaved(entry.source,entry.label,
-          {note_id:entry.note_id!,revision_id:entry.revision_id!,title:''})}>从记录打开笔记</button>}
-      </details>)}
-    </section>}
+    {warning && <p role="status" className="generation-warning">{warning}</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {draft !== undefined && <DraftPreview markdown={draft} close={()=>setDraft(undefined)}/>}
   </section>
+}
+
+export function GenerationHistory({initial,...props}:GenerationProps & {initial:DialogRequest}) {
+  const [offset,setOffset]=useState(initial.offset||0)
+  const [initialDetail,setInitialDetail]=useState(initial.detailId)
+  const {project,openSaved}=props
+  const [history,setHistory]=useState<(GenerationSummary & {book?:BookCounts})[]>()
+  const [historyError,setHistoryError]=useState('')
+  const [detail,setDetail]=useState<GenerationSummary>()
+  useEffect(()=>{
+    if (detail) return
+    const abort=new AbortController()
+    let timer:ReturnType<typeof setTimeout>
+    async function load() {
+      try {
+        const rows=await api.generationHistory(abort.signal,project?.id,offset,pageSize+1)
+        if(abort.signal.aborted)return
+        setHistory(rows);setHistoryError('')
+        if(initialDetail){
+          setDetail(rows.find(row=>row.job_id===initialDetail))
+          setInitialDetail(undefined)
+        }
+      } catch {
+        if(abort.signal.aborted)return
+        setHistoryError('暂时读不到最新任务记录。')
+      }
+      timer=setTimeout(load,4500)
+    }
+    void load()
+    return ()=>{abort.abort();clearTimeout(timer)}
+  },[project?.id,detail,offset,initialDetail])
+  useEffect(()=>{
+    rememberDialog({history:true,offset,detailId:detail?.job_id||initialDetail},project?.id)
+  },[project?.id,detail,offset,initialDetail])
+  function changePage(next:number){
+    setHistory(undefined)
+    setOffset(next)
+  }
+
+  return <section className="generation-history" aria-label="最近生成任务">
+    {historyError && <p className="error" role="alert">{historyError}</p>}
+    {!history && !historyError && <p role="status">正在读取任务记录…</p>}
+    {history?.length===0 && <p>{offset?'没有更早的记录。':'还没有生成任务。可从资料列表或对话发起生成。'}</p>}
+    {history?.slice(0,pageSize).map(entry=>entry.job_id===detail?.job_id ?
+      <div key={entry.job_id} className="history-expanded">
+        <button className="quiet-button" type="button" aria-expanded onClick={()=>setDetail(undefined)}>收起</button>
+        <GenerationCard {...props} entry={detail}/>
+      </div> : <div key={entry.job_id} className="generation-history-item">
+      <strong title={entry.label}>{fileName(entry.label)}</strong>
+      <div className="generate-overview">
+        <Status tone={entry.generation_state==='incomplete'?'warning':entry.note_id || (entry.book && entry.book.saved===entry.book.total)?'success':entry.state==='FAILED'?'warning':'active'}>
+          {entry.generation_state==='incomplete' ? '已保存，正文待补' : entry.book ? bookLabel(entry.book,entry.state) : entry.state==='COMPLETED' ? (entry.note_id && entry.revision_id ? '已保存' : '已结束，无保存回执') : entry.state==='FAILED' ? '未完成' : entry.state==='CANCELLED' ? '已取消' : entry.state==='RUNNING' ? '生成中' : entry.state==='QUEUED' ? '排队中' : entry.state}
+        </Status>
+        <time dateTime={entry.updated_at}>{new Date(entry.updated_at).toLocaleString()}</time>
+        <TotalTime seconds={entry.elapsed_seconds}/>
+      </div>
+      <button type="button" aria-expanded={false} onClick={()=>setDetail(entry)}>{entry.state==='COMPLETED'?'查看耗时':'查看进度'}</button>
+      {entry.note_id&&entry.revision_id&&<button type="button" onClick={()=>openSaved(entry.source,entry.label,
+        {note_id:entry.note_id!,revision_id:entry.revision_id!,title:''})}>打开笔记</button>}
+    </div>)}
+    {history && (offset>0||history.length>pageSize) && <footer className="project-flex">
+      <button type="button" disabled={!offset} onClick={()=>changePage(offset-pageSize)}>上一页</button>
+      第 {offset/pageSize+1} 页
+      <button type="button" disabled={history.length<=pageSize} onClick={()=>changePage(offset+pageSize)}>更早记录</button>
+    </footer>}
+  </section>
+}
+
+export function GenerateBar({request,file,dismiss,...props}:GenerationProps & {
+  file?:SourceFile; reading?:boolean; request?:DialogRequest; dismiss():void
+}) {
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{
+    if(request) {
+      dialog.current?.showModal()
+      rememberDialog(request,props.project?.id)
+    }else clearGenerationTracking(generationBase(props.project?.id)+':visible')
+  },[request,props.project?.id])
+  if (!request) return null
+  const selected=request.file || file
+  return <dialog ref={dialog} className="generation-dialog" aria-labelledby="generation-title" onCancel={dismiss}>
+    <header>
+      <h2 id="generation-title">生成笔记</h2>
+      <button type="button" className="quiet-button" aria-label="关闭" onClick={dismiss}><Icon name="close"/></button>
+    </header>
+    <GenerationCard key={selected?.file_id} {...props} file={selected}/>
+  </dialog>
 }

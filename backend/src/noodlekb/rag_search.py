@@ -87,6 +87,8 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
         if reranker is None:
             raise KnowledgeError("RERANK_NOT_CONFIGURED", "尚未配置重排服务。", 503)
         planner = planner_client(service) if planning else None
+    compare = (preset == "enhanced" and expansion == "passage" and actor.is_owner
+               and 1 < len(actor.selected_retrieval or ()) <= 5)
     owns_scope = scope is None
     stage_started = perf_counter()
     scope = scope or RequestScope.from_service(service, actor, prefix, need_vectors=True,
@@ -121,7 +123,7 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
             translation_hook = guarded_hook(service.translation_before_send, guard)
             if planning:
                 parts, plan = plan_query(planner, query, before_send=
-                    _permission(translation_hook, query), counter=counter)
+                    _permission(translation_hook, query), counter=counter, compare=compare)
                 audit["planning"] = plan
             else:
                 # Controlled original-query baseline: same bilingual route, no split
@@ -161,7 +163,9 @@ def search_knowledge(service, query, prefix=None, *, preset="fast", actor=OWNER,
                 "threshold_source": "mcp_default" if configured is None else "configured",
                 "embedding_profile_hash": getattr(scope, "embedding_profile_hash", None)}
             matches = _distinct_page_hits(matches, 5)
-        context = build_context(scope, matches, actor, counter, budget=None, expansion=expansion)
+        # For a cross-document workbench question the selector needs the work
+        # below a matched heading, before it can judge which source supports it.
+        context = build_context(scope, matches, actor, counter, budget=None, expansion=expansion, include_page=compare)
         for unit in context["units"]:
             citation = unit["citation"]
             metadata = scope.source_metadata[tuple(citation[k] for k in ("file_id", "revision_id", "view_id"))]

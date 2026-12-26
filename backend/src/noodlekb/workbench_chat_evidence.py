@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from .access import require_read
@@ -20,6 +20,23 @@ MAX_SOURCES = 20
 MAX_SCOPE_SNAPSHOT = 200
 SOURCE_KEYS = ("file_id", "revision_id", "view_id")
 DEFAULT_EVIDENCE_BUDGET = 12_000
+
+
+def answer_source_names(service, references):
+    """Label only the owner's actual evidence, pinned to the same current file and parsed view."""
+    identity = SourceFile.file_id, SourceFile.observed_revision_id, ParsedView.view_id
+    query = select(*identity, SourceFile.relative_path).join(
+        ParsedView, ParsedView.revision_id == SourceFile.observed_revision_id,
+    ).where(tuple_(*identity).in_(list(references)), SourceFile.withdrawn_at.is_(None),
+            SourceFile.observation_error.is_(None), ParsedView.status == "PARSED")
+    names = {}
+    with Session(service.engine) as session:
+        for file_id, revision_id, view_id, path in session.execute(query):
+            ref = file_id, revision_id, view_id
+            leaf = path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+            if ref in references and leaf and not any(key in leaf for key in ref):
+                names[str(references[ref])] = leaf[:96]
+    return names
 
 
 def _selection(actor, selected_sources):

@@ -4,9 +4,8 @@ import { Icon } from './ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from './markdown'
 import { jumpWithin, readingIndex, readRef } from './readerModel'
-import type { Link } from './readerModel'
+import type { Heading, Link, PdfDirectory } from './readerModel'
 
-type Heading = { id: string; title: string; depth: number; line?: number; refs: Link[] }
 export type ArticleReference = Link
 export type ArticleJump = {id?: string; line?: number; serial: number}
 type Props = ReadingPlace & {
@@ -19,7 +18,6 @@ type Props = ReadingPlace & {
 
 export function ArticlePane({positions, positionKey, finding, closeFind, navId="reader-outline", navOpen, setNavOpen, markdown, label, hidden = false, imageUrl, showOutline = true, jump, onCurrent, onReference, onHeadings}: Props) {
   const body = useRef<HTMLDivElement>(null)
-  const outline = useRef<HTMLElement>(null)
   useReadingPlace(body,{positions,positionKey},!hidden)
   const suppress = useRef(false)
   const follow = useRef(true)
@@ -27,7 +25,6 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
   const pinned = useRef('')
   const lastJump = useRef<number | undefined>(undefined)
   const [active, setActive] = useState('')
-  const [branches,setBranches]=useState<Record<string,{open:boolean; at:string|undefined}>>({})
   const [headings, setHeadings] = useState<Heading[]>([])
   const {html, headingLines} = useMemo(() => renderMarkdown(markdown, imageUrl), [markdown, imageUrl])
   const payload = useMemo(() => ({__html: html}), [html])
@@ -73,7 +70,13 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
     const manual = () => { follow.current = true; suppress.current = false; pinned.current = '' }
     scope.addEventListener('scroll', schedule, {passive:true})
     for (const event of ['wheel', 'pointerdown', 'touchstart', 'keydown']) scope.addEventListener(event, manual, {passive:true})
-    const resize = new ResizeObserver(schedule)
+    const resize = new ResizeObserver(() => {
+      // Switching to split view reflows all preceding paragraphs and images.
+      // Keep a selected heading in place until the reader scrolls manually.
+      const anchor = pinned.current && elements.find(el=>el.dataset.heading===pinned.current)
+      if (anchor && scope.clientHeight) jumpWithin(scope,anchor,suppress)
+      schedule()
+    })
     resize.observe(scope)
     if (scope.firstElementChild) resize.observe(scope.firstElementChild)
     schedule()
@@ -100,6 +103,32 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
       refs.current.onCurrent?.(entry, false)
     }
   }, [jump, headings, hidden])
+  return <div hidden={hidden} data-outline-open={navOpen} className={'reader-article' + (showOutline ? '' : ' no-outline')}>
+    {showOutline&&<ReadingOutline {...{navOpen,hidden,navId,label,headings,active,follow,setNavOpen}} select={h=>{
+      const node=selectors().find(el=>el.dataset.heading===h.id)
+      if(!node||!body.current)return
+      pinned.current=h.id;last.current=h.id;setActive(h.id)
+      jumpWithin(body.current,node,suppress)
+      refs.current.onCurrent?.(h,true)
+    }}/>}
+    <div className="article-text">
+    {finding && closeFind && <FindInArticle key={markdown.length} scope={body} close={closeFind}
+      onMove={()=>{suppress.current=false;pinned.current='';follow.current=true}}/>}
+    <div className="markdown-scroll" aria-label={label} tabIndex={0} ref={body} onClick={event => {
+      const element = (event.target as Element).closest<HTMLElement>('button[data-source]')
+      const ref = element?.dataset.source && readRef(element.dataset.source)
+      if (ref) onReference?.(ref)
+    }}><article className="markdown" dangerouslySetInnerHTML={payload} /></div>
+    </div>
+  </div>
+}
+
+export function ReadingOutline({navOpen,hidden,navId,label,headings,active,follow,setNavOpen,select,targets}:{
+  navOpen:boolean; hidden:boolean; navId:string; label:string; headings:Heading[]; active:string
+  follow:{current:boolean}; setNavOpen(open:boolean):void; select(h:Heading):void; targets?:PdfDirectory['targets']
+}){
+  const outline = useRef<HTMLElement>(null)
+  const [branches,setBranches]=useState<Record<string,{open:boolean; at:string|undefined}>>({})
   useEffect(() => {
     const nav = outline.current
     const current = nav?.querySelector<HTMLElement>('[aria-current="location"]')
@@ -121,8 +150,7 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
     return branch?.open ?? depth<2
   }
   const openRows=new Set(rows.filter(({h,depth})=>isOpen(h.id,depth)).map(({h})=>h.id))
-  return <div hidden={hidden} data-outline-open={navOpen} className={'reader-article' + (showOutline ? '' : ' no-outline')}>
-    {showOutline && <nav hidden={!navOpen} id={hidden ? undefined : navId} aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
+  return <nav hidden={!navOpen} id={hidden ? undefined : navId} aria-label={label + '目录'} ref={outline} onWheel={() => {follow.current = false}}
       onTouchStart={() => {follow.current = false}} onPointerDown={() => {follow.current = false}} onKeyDown={() => {follow.current = false}}>
       <h2>目录</h2>{!headings.length && <p>没有可定位的标题。</p>}
       <ul className="outline-list">{rows.filter(({parents})=>parents.every(id=>openRows.has(id))).map(({h,depth,hasChildren})=>
@@ -133,25 +161,14 @@ export function ArticlePane({positions, positionKey, finding, closeFind, navId="
             onClick={()=>setBranches(previous=>({...previous,[h.id]:{open:!openRows.has(h.id),at:active}}))}>
             <Icon name={openRows.has(h.id)?'down':'chevronRight'} size={15}/></button>
           : <span className="outline-branch-spacer" aria-hidden="true"/>}
-          <button type="button" className="outline-link" aria-current={active===h.id?'location':undefined} onClick={()=>{
-            const node=selectors().find(el=>el.dataset.heading===h.id)
-            if(!node||!body.current)return
+          <button type="button" className="outline-link" disabled={!!targets&&!targets[h.id]}
+            title={targets&&!targets[h.id]?'没有可核对的原文页码':undefined}
+            aria-current={active===h.id?'location':undefined} onClick={()=>{
             follow.current=true
-            pinned.current=h.id;last.current=h.id;setActive(h.id)
-            jumpWithin(body.current,node,suppress)
-            refs.current.onCurrent?.(h,true)
+            select(h)
             if(window.innerWidth<=820)setNavOpen(false)
-          }}>{h.title}</button>
+          }}>{h.title}{targets&&<small>{targets[h.id]?
+            (targets[h.id].chapter?'本章 ':'')+'第 '+targets[h.id].page+' 页':'暂无页码'}</small>}</button>
         </li>)}</ul>
-    </nav>}
-    <div className="article-text">
-    {finding && closeFind && <FindInArticle key={markdown.length} scope={body} close={closeFind}
-      onMove={()=>{suppress.current=false;pinned.current='';follow.current=true}}/>}
-    <div className="markdown-scroll" aria-label={label} tabIndex={0} ref={body} onClick={event => {
-      const element = (event.target as Element).closest<HTMLElement>('button[data-source]')
-      const ref = element?.dataset.source && readRef(element.dataset.source)
-      if (ref) onReference?.(ref)
-    }}><article className="markdown" dangerouslySetInnerHTML={payload} /></div>
-    </div>
-  </div>
+  </nav>
 }

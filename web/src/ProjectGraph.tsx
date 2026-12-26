@@ -11,7 +11,7 @@ const SpatialGraph=lazy(()=>import('./SpatialGraph'))
 
 type Network=ReturnType<typeof layoutGraph>
 type NoteNode=MapNode & {can_extract_topics?:boolean}
-type Props={project:Project;open(item:Evidence):void;cloud:boolean}
+type Props={project?:Project;open(item:Evidence):void;cloud:boolean}
 
 function displayName(node:MapNode) {
   if(node.kind!=='source')return node.title
@@ -78,14 +78,15 @@ function Graph({graph,project,open,cloud,refresh}:Props & {graph:Projection;refr
     if(selected&&!full.nodes.has(selected))setSelected('')
     if(focus&&!full.nodes.has(focus))setFocus('')
   },[full,focus,selected])
-  if(!active)return <p className="graph-empty">这里还没有已保存的笔记。原文可在「项目文件」中查看。</p>
+  if(!active)return <div className="graph-empty"><p>保存第一篇笔记后，这里会显示它与原文的连线。两份独立原文有共同主题时，还会显示主题节点。</p>
+    {graph.nodes.filter(node=>node.kind==='source').map(node=><button key={node.id} disabled={!node.evidence} onClick={()=>read(node)}>{displayName(node)}</button>)}</div>
 
   function read(node:MapNode,item=node.evidence){
     if(item){setFocus(node.id);open(item)}
   }
   async function extract(node:NoteNode){
     const item=node.evidence
-    if(!item?.note_id||!item.note_revision_id||busy||!cloud)return
+    if(!project||!item?.note_id||!item.note_revision_id||busy||!cloud)return
     setBusy(true)
     setMessage('')
     try{
@@ -109,7 +110,7 @@ function Graph({graph,project,open,cloud,refresh}:Props & {graph:Projection;refr
         <Icon name="note" size={19}/><span>{note.title}</span>
       </button>
       {edge&&<BoundSource note={note} edge={edge} open={item=>read(note,item)}/>}
-      {note.can_extract_topics&&revision&&confirm!==revision&&<button type="button" className="graph-extract" disabled={busy||!cloud}
+      {project&&note.can_extract_topics&&revision&&confirm!==revision&&<button type="button" className="graph-extract" disabled={busy||!cloud}
         title={cloud?'从这篇已保存的笔记中提取主题':'需先授权使用模型'}
         onClick={()=>{setMessage('');setConfirm(revision)}}>提取主题</button>}
       {revision&&confirm===revision&&<div className="graph-consent">
@@ -158,10 +159,7 @@ function Graph({graph,project,open,cloud,refresh}:Props & {graph:Projection;refr
         </div>)}
       </div>
     </div>}
-    {!!network.groups.length&&<p className="graph-caption">{view==='space'?
-      <>{compact?'拖动旋转，双指缩放。':'拖动空白处旋转，滚轮缩放。'}{shared?'点主题高亮，点笔记或原文阅读。':'当前范围暂无共享主题。'}
-        {network.groups.some(g=>g.files.some(f=>f.notes.some((n:NoteNode)=>n.can_extract_topics)))&&'可在列表中提取主题。'}</>:
-      <>{shared?'选择主题可高亮相关笔记，再选一次取消。':'当前范围暂无共享主题。'}点击标题阅读。</>}</p>}
+    {!!network.groups.length&&!shared&&<p className="graph-caption">暂时没有两份原文共享的主题。</p>}
   </div>
 }
 export function ProjectGraph({project,open,cloud,epoch}:Props & {epoch:number}) {
@@ -171,11 +169,11 @@ export function ProjectGraph({project,open,cloud,epoch}:Props & {epoch:number}) 
   useEffect(()=>{
     const controller=new AbortController()
     setError('')
-    request<Projection>(projectPath(project.id)+'/graph',{signal:controller.signal})
+    request<Projection>(project?projectPath(project.id)+'/graph':'/v1/workbench/library/graph',{signal:controller.signal})
       .then(data=>{if(!controller.signal.aborted)setGraph(data)})
       .catch(e=>{if(!controller.signal.aborted){setGraph(undefined);setError(failureText(e))}})
     return ()=>controller.abort()
-  },[project.id,attempt,epoch])
+  },[project?.id,attempt,epoch])
   if(error)return <p className="error" role="alert">{error} <button onClick={()=>setAttempt(v=>v+1)}>重试</button></p>
   return graph?<Graph graph={graph} project={project} open={open} cloud={cloud} refresh={()=>setAttempt(v=>v+1)}/>:<p role="status">正在读取项目关联…</p>
 }

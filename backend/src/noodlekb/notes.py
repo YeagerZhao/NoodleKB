@@ -183,7 +183,7 @@ class NoteService:
                     error_code=None, created_at=now(), updated_at=now()))
             return self.operations._apply_locked(operation_id)
 
-    def read_note(self, note_id, revision_id=None, *, actor=OWNER):
+    def read_note(self, note_id, revision_id=None, *, actor=OWNER, include_outline=False):
         self.service._require_running()
         with Session(self.service.engine) as session:
             note = session.get(Note, note_id)
@@ -214,6 +214,9 @@ class NoteService:
                       "assembly_manifest": revision.assembly_manifest}
             if note.source_file_id is None:
                 result["note_kind"] = "STANDALONE"
+            elif include_outline and "page_start" in revision.source_scope:
+                from .note_outline import pdf_outline
+                result["pdf_outline"] = pdf_outline(session, revision, content)
             _require_note_read(session, actor, note, revision)
             return result
 

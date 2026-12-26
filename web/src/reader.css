@@ -24,6 +24,8 @@
   border:0; border-left:3px solid transparent; border-radius:3px; overflow-wrap:anywhere; padding:6px 8px }
 .reader-article nav button[aria-current] { background:var(--accent-soft); color:var(--accent-strong); border-left-color:var(--accent); font-weight:650 }
 .reader-article nav .outline-branch,.outline-branch-spacer { flex:none; width:26px; text-align:center; min-height:35px; padding:0; border:0; color:var(--muted) }
+.reader-pdf .outline-link small { display:inline-block; margin-left:6px; font-size:12px; color:var(--muted); font-weight:400 }
+.reader-pdf .outline-link[aria-current] small { color:inherit }
 .outline-entry[data-level=chapter] .outline-link { font-weight:650; color:var(--ink) }
 .article-text { min-width:0; min-height:0; display:flex; flex-direction:column }
 .article-text>.markdown-scroll { flex:1 }

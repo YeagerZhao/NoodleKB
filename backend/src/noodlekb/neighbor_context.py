@@ -99,20 +99,24 @@ def adjacent_candidates(service, hit, actor, cache, rank):
     return records, reason
 
 
-def passage_candidates(service, hit, actor, cache, rank):
+def passage_candidates(service, hit, actor, cache, rank, *, include_page=False):
     """Recover touched complete units only; budgets are applied by the caller.
 
-    No parent chapter or neighboring material is guessed. Positions always refer
-    to the same saved view, so the extended text remains exactly readable.
+    Optional slide context stops at the next heading on the same saved page.
     """
     document = _document(service, hit, actor, cache)
     loc = hit["locator"]
     if "page" in loc:
-        blocks, headings, indices, _, _, reason = _pdf_anchor(hit, document)
+        blocks, headings, indices, _, end, reason = _pdf_anchor(hit, document)
         if reason:
             return [], reason
         selected = [({"page": loc["page"], "block_id": blocks[i]["block_id"]}, blocks[i]["text"])
                     for i in indices if blocks[i]["block_id"] not in headings and blocks[i]["text"].strip()]
+        # A repeated slide label alone cannot distinguish the worked steps.
+        # Offer complete blocks in reading order until the existing budget fills.
+        if include_page:
+            selected.extend(({"page": loc["page"], "block_id": b["block_id"]}, b["text"])
+                            for b in blocks[max(indices)+1:end] if b["text"].strip())
     else:
         lines, units, touched, reason = _markdown_anchor(hit, document)
         if reason:

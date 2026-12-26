@@ -50,3 +50,5 @@ def test_generated_directory_is_historical_after_edit(quality_generation):
     [updated] = catalog(service, source_revision_id=source["revision_id"])["items"]
     assert updated["generation"] == generated and updated["version"] == 2
     assert updated["note_revision_id"] != generated["note_revision_id"]
+    assert updated["title"] == "Revised"
+    assert catalog(service, title="Revised")["items"] == [updated]

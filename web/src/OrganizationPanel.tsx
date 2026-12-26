@@ -9,8 +9,10 @@ const states={COMPLETED:'已归位',CONFLICT:'冲突',NEEDS_REVIEW:'需核对',P
 const folders:Record<string,string>={'sources/courses':'课程','sources/papers':'论文','sources/books':'书籍','sources/projects':'项目'}
 const directory=(item:PlanItem)=>item.to_path?.split('/').slice(0,-1).join('/') || ''
 
-function Row({item,index,state,plan,disabled}:{
-  item:PlanItem;index:number;state:Organization;plan:Plan;disabled:boolean
+type Classify=(item:PlanItem)=>void
+
+function Row({item,index,state,plan,disabled,classify}:{
+  item:PlanItem;index:number;state:Organization;plan:Plan;disabled:boolean;classify?:Classify
 }) {
   const target=directory(item)
   const suggested=item.status==='suggested'
@@ -46,7 +48,13 @@ function Row({item,index,state,plan,disabled}:{
     {item.to_path && <div className="organize-target"><Icon name="arrow" size={14}/><span>
       {item.create_folder && !op && !rejected && <strong>将新建目录 · </strong>}{item.to_path}
     </span></div>}
-    <p>{item.reason}</p>
+    {!op && <p>{item.code==='not_prepared'&&classify?'仅凭文件名还不能确定归属。':item.reason}</p>}
+    {classify && !op && !rejected && !item.child_plan_id && item.code==='not_prepared' && item.revision_id && /\.pdf$/i.test(item.from_path) &&
+      <div className="organize-agent">
+        <button type="button" className="primary" disabled={disabled} title={item.from_path}
+          onClick={()=>classify(item)}>按内容分类</button>
+        <p>解析并建索引，确认后才移动。</p>
+      </div>}
     {op?.error_code && <p className="error">{op.error_code}</p>}
     {item.share_client_id && item.status==='ready' && <div className="organize-share">
       <strong>{op?.state==='COMPLETED'?'已共享给':rejected?'已放弃共享给':'拟共享给'} {item.share_client_id}</strong>
@@ -57,10 +65,10 @@ function Row({item,index,state,plan,disabled}:{
     {item.child_plan_id && <button type="button"
       disabled={!!state.busy || (!!state.hold && !(state.childPending && op?.state==='PREPARED'))}
       onClick={()=>void state.recover(item.child_plan_id!)}>查看单项计划</button>}
-    {item.status!=='ready' && changeTarget}
+    {item.status!=='ready' && item.code!=='not_prepared' && changeTarget}
     <details>
-      <summary>{op ? '查看操作回执' : item.status==='ready' && changeTarget ? '调整目标与查看依据' : '查看依据与版本'}</summary>
-      {item.status==='ready' && changeTarget}
+      <summary>{op ? '查看操作回执' : (item.status==='ready'||item.code==='not_prepared') && changeTarget ? '调整目标与查看依据' : '查看依据与版本'}</summary>
+      {(item.status==='ready'||item.code==='not_prepared') && changeTarget}
       {op && <p>操作号 {op.operation_id}</p>}
       {item.rule_id && <p>规则 {item.rule_id}</p>}
       <p>原文修订 {item.revision_id || '未核实'}</p>
@@ -69,8 +77,8 @@ function Row({item,index,state,plan,disabled}:{
   </li>
 }
 
-function Result({state,plan,cloud,continueBatch}:{
-  state:Organization;plan:Plan;cloud:boolean;continueBatch:()=>void
+function Result({state,plan,cloud,continueBatch,classify}:{
+  state:Organization;plan:Plan;cloud:boolean;continueBatch:()=>void;classify?:Classify
 }) {
   const [client,setClient]=useState('')
   const {busy,preview,execute,reject,pending,childPending}=state
@@ -89,12 +97,11 @@ function Result({state,plan,cloud,continueBatch}:{
   return <>
     {plan.skill_version && <p>本机整理规则 v{plan.skill_version}</p>}
     {!items.length ? <p>这里没有已登记的原件。请检查目录或从首页同步资料。</p> :
-      completed ? <p>已归位 {done} 份，未完成 {items.length-done} 份。</p> :
-      !plan.rejected && <p>可归位 {ready.length} 份，尚未移动文件。</p>}
+      completed ? <p>已归位 {done} 份{done!==items.length?'，未完成 '+(items.length-done)+' 份':''}。</p> :
+      !plan.rejected && ready.length>0 && <p>可归位 {ready.length} 份，尚未移动文件。</p>}
     {!plan.rejected && !pending.length && toCreate>0 &&
       <p>执行时将按需新建 {toCreate} 个目录。</p>}
-    {!plan.rejected && toPrepare>0 &&
-      <p>有 {toPrepare} 份资料待准备。请在资料列表点“准备”，完成后再预览。</p>}
+    {!plan.rejected && toPrepare>0 && (!cloud||!classify) && <p>需进一步判断 {toPrepare} 份资料的归属，也可以指定目标目录。</p>}
     {trace?.stop && <p role="status" className="organize-share">本批分类暂停 · {trace.stop}</p>}
     {!!pending.length && <p className="organize-share">有 {pending.length} 份已受理，需从原计划核对进度。</p>}
     {items.some(i=>i.operation?.state==='NEEDS_REVIEW') &&
@@ -118,13 +125,13 @@ function Result({state,plan,cloud,continueBatch}:{
       {plan.next_plan_id && <button type="button" disabled={!!busy || !!state.hold}
         onClick={()=>void state.recover(plan.next_plan_id!)}>查看下一批</button>}
     </div>}
-    {cloud && !plan.autonomous && !plan.manual && !plan.rejected && !requestedShare && !completed && !!items.length &&
+    {cloud && !toPrepare && !plan.autonomous && !plan.manual && !plan.rejected && !requestedShare && !completed && !!items.length &&
       <div className="organize-agent">
         <button type="button" disabled={locked} onClick={()=>void preview(plan.prefix,{intelligent:true},items)}>让 Agent 按内容整理</button>
         <p>先预览。模型可读取目录名、标题和必要片段，归位时保留原名。</p>
       </div>}
     <ul>{items.map((item,index)=><Row key={item.file_id} item={item} index={index} state={state} plan={plan}
-      disabled={locked || !!state.hold || requestedShare}/>)}</ul>
+      classify={cloud&&!requestedShare&&!plan.manual?classify:undefined} disabled={locked || !!state.hold || requestedShare}/>)}</ul>
     {!plan.rejected && requestedShare && (!!unresolved.length || !!pending.length) && <div className="organize-decide">
       {share ? <>
         <p>确认后将处理 {eligible.length} 份原件，指定客户端将获得对应原文和关联笔记的读取权限。</p>
@@ -155,8 +162,8 @@ function Result({state,plan,cloud,continueBatch}:{
   </>
 }
 
-export function OrganizationPanel({state,cloud,blocked,inline=false,compact=false,continueBatch}:{
-  state:Organization;cloud:boolean;blocked:boolean;inline?:boolean;compact?:boolean;continueBatch?:()=>void
+export function OrganizationPanel({state,cloud,blocked,inline=false,compact=false,continueBatch,classify}:{
+  state:Organization;cloud:boolean;blocked:boolean;inline?:boolean;compact?:boolean;continueBatch?:()=>void;classify?:Classify
 }) {
   const {prefix,plan,busy,error,message,unknown,close,preview}=state
   const title=plan?.rejected?'计划已取消':plan?.items.some(i=>i.operation)?'整理结果':plan?.manual?'指定目标确认':
@@ -171,7 +178,7 @@ export function OrganizationPanel({state,cloud,blocked,inline=false,compact=fals
     {unknown && <button type="button" disabled={!!busy} onClick={()=>void state.recover(unknown)}>重新查询</button>}
     {plan && <details key={plan.plan_id} className="organize-items" open={!!state.hold || (!compact && plan.items.length<=3)}>
       <summary>{title} · {plan.items.length} 份原件</summary>
-      <Result state={state} plan={plan} cloud={cloud} continueBatch={continueBatch ?? state.continueBatch}/>
+      <Result state={state} plan={plan} cloud={cloud} classify={classify} continueBatch={continueBatch ?? state.continueBatch}/>
       {!inline && !unknown && !plan.parent_plan_id && !plan.previous_plan_id && !plan.next_plan_id && canOrganize(prefix) &&
         <button type="button" disabled={!!busy || !!state.hold} onClick={()=>void preview(prefix,
           cloud && plan.autonomous?{intelligent:true}:{},plan.items.length ? plan.items : undefined)}>重新预览</button>}

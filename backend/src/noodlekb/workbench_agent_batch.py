@@ -41,7 +41,7 @@ def confirm_batch(engine, actor, body):
 def batch_receipts(db, turn_id, refs):
     keys = {f"batch:{turn_id}:{ref['file_id']}": ref for ref in refs}
     if not keys:
-        return {}, []
+        return {}, [], []
     jobs, saved = {}, []
     for key, job_id, inputs, status, result in db.execute(select(
             GenerationJob.idempotency_key, GenerationJob.job_id, GenerationJob.input,
@@ -49,11 +49,15 @@ def batch_receipts(db, turn_id, refs):
         ref = keys[key]
         if not all(ref[k] == inputs[k] for k in ("file_id", "revision_id", "view_id")):
             continue
+        # The first confirmation may have hit a path conflict. Only the
+        # accepted job can attest the actual destination after correction.
+        ref = keys[key] = dict(ref, confirmed_path=inputs["relative_path"],
+                               confirmed_kind=inputs.get("document_kind", "auto"))
         jobs[job_id] = status
         if status == "COMPLETED" and result and result.get("note_id") and result.get("revision_id"):
             saved.append(dict(ref, note_id=result["note_id"], note_revision_id=result["revision_id"],
                               title=inputs["title"]))
-    return jobs, saved
+    return jobs, saved, list(keys.values())
 
 
 def reconcile_batch(engine, turn_id):
@@ -65,7 +69,7 @@ def reconcile_batch(engine, turn_id):
         if not row or not row.agent or not row.agent.get("batch"):
             return
         refs = row.result["batch_sources"]
-        jobs, saved = batch_receipts(db, turn_id, refs)
+        jobs, saved, _ = batch_receipts(db, turn_id, refs)
     if len(jobs) == len(refs):
         complete_pending(engine, turn_id, "batch", turn_id, jobs=sorted(jobs))
         if len(saved) == len(refs):

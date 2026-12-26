@@ -1,7 +1,7 @@
 """Workbench search/QA adapter; use the same retrieval and fixed evidence checks."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
@@ -73,7 +73,8 @@ def install_workbench_discovery(app, require_actor):
     router=APIRouter(prefix="/v1/workbench")
 
     @router.get("/generation-history")
-    def generation_history(actor: Annotated[Actor, Depends(require_actor)], project_id: str | None = None):
+    def generation_history(actor: Annotated[Actor, Depends(require_actor)], project_id: str | None = None,
+                           offset: int = Query(0, ge=0), limit: int = Query(12, ge=1, le=50)):
         from .generation_book_runner import BOOK_PARENT, book_progress
         if not actor.is_owner:
             raise KnowledgeError("OWNER_REQUIRED", "生成任务记录只对本人开放。", 403)
@@ -94,7 +95,7 @@ def install_workbench_discovery(app, require_actor):
                 .where(*filters, GenerationJob.input["parent_job_id"].as_string().is_(None),
                        GenerationJob.input["kind"].as_string().is_(None) |
                        GenerationJob.input["kind"].as_string().in_(("lecture-v1", BOOK_PARENT)))
-                .order_by(GenerationJob.updated_at.desc(),GenerationJob.job_id).limit(12)).mappings()
+                .order_by(GenerationJob.updated_at.desc(),GenerationJob.job_id).offset(offset).limit(limit)).mappings()
             data=[]
             for row in rows:
                 inputs=row["input"]

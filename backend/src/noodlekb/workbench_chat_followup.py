@@ -44,7 +44,7 @@ def source_pages(task, note, head):
     return tuple(sorted(pages)) if len(pages) <= 2 else ()
 
 
-def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
+def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted, by_heading=False):
     """Called under the thread lock, after checking the request's idempotency key."""
     def stop(reason):
         return scope, {"reason": reason}
@@ -116,6 +116,6 @@ def bind_edit(session, actor, thread_id, scope, number, *, browse, permitted):
     if not scope and last_focus(session, actor, thread_id) != refs:
         return stop("CHAT_CONTINUE_SCOPE")
     authorized(session, actor, refs)
-    if number < 0 and not task["previous_line"]:
+    if number < 0 and not task["previous_line"] and not by_heading:
         return stop("CHAT_EDIT_SECTION")
     return refs, task

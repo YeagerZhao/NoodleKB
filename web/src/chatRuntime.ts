@@ -12,13 +12,13 @@ export function chatRetrieval(enabled:boolean, preset:ChatPreset) {
 }
 
 // A preference can change after sending. Describe the recorded search, not the current selection.
-export function retrievalLabel({mode,status,complete,reason}:RetrievalReceipt, hasCitations=false) {
+export function retrievalLabel({mode,status,complete,reason}:RetrievalReceipt, hasCitations=false, supplementCited=false) {
   if (mode==='overview') return '片段概述 · 只读 PDF 首页或 Markdown 开头。请按引用核对覆盖了哪些资料。'
   if (mode==='hybrid') return complete ? '混合检索：关键词和向量' : '混合检索：部分资料还没有向量索引'
   if (mode==='lexical') return reason==='rewritten_query_local' ? '本次追问使用本地关键词检索' : '向量不可用，本次使用本地关键词检索'
   const evidence={
     matched:mode==='fast' ? '命中相关片段' : '筛选结果支持各个问题',
-    partial:'证据仅支持部分问题',
+    partial:supplementCited?'首次检索只覆盖部分问题，回答已引用补查的原文':'首次检索只覆盖部分问题',
     no_results:hasCitations ? '本次检索未命中 · 回答另有原文引用' : '本次检索未命中',
   }
   return [mode==='fast' ? 'Fast · 纯向量检索' : 'Enhanced · 双语混合检索与证据筛选',
@@ -36,7 +36,7 @@ const terminationReasons:Record<Termination,string> = {
 type Trace = NonNullable<NonNullable<ChatTurn['result']>['trace']>
 export function traceEnding({control,termination}:Trace, fallback:string) {
   const parts=control?.map(({action,selected_by})=>(selected_by==='model'?'模型':'程序')+
-    {resume:'从保存回执恢复',rebind_saved:'按已保存版本重新接续',retain:'保留已有回答',clarify:'请求澄清',finish:'选择结束'}[action]) || []
+    {correct_step:'请求模型修正工具参数',reject_step:'停止执行不合规的工具调用',resume:'从保存回执恢复',rebind_saved:'按已保存版本重新接续',retain:'保留已有回答',clarify:'请求澄清',finish:'选择结束'}[action]) || []
   const reason=termination && terminationReasons[termination]
   if (!(termination==='clarification' && control?.at(-1)?.action==='clarify')) parts.push(reason || fallback)
   return parts.join(' · ')
@@ -131,14 +131,15 @@ export function resumeReadiness(job:Generation, jobId:string, source:FixedSource
   return job.state==='QUEUED' || job.state==='RUNNING' ? 'waiting' : 'stopped'
 }
 
-// Only the current file already validated by the reader may follow navigation.
+// In projects a validated reader is context. Only an explicit pin narrows search.
 export function conversationScope(selected:FixedSource[],browse:ChatInput['browse_scope'],
-    folder:string,following:boolean,edit?:FixedSource) {
+    folder:string,following:boolean,edit?:FixedSource,projectReading?:FixedSource) {
   if (edit) return {selected_sources:[edit]}
   return {
     selected_sources:selected,
     browse_scope:browse,
     current_folder:folder || undefined,
+    reading_source:!selected.length && !browse ? projectReading : undefined,
     following_source:following && selected.length===1 && !browse ? true : undefined,
   }
 }

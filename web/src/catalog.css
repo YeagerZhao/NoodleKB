@@ -1,19 +1,55 @@
 .note-catalog {
-  width:min(760px,94vw); max-height:85dvh; padding:22px; border:1px solid var(--line);
-  color:var(--ink); background:var(--paper); border-radius:12px; overflow-wrap:anywhere
+  flex:1; min-height:0; min-width:0; overflow:auto; container-type:inline-size;
+  color:var(--ink); background:var(--paper); overflow-wrap:anywhere; font-size:.875rem
 }
-.note-catalog::backdrop { background:rgb(20 45 64 / 40%) }
-.note-catalog :is(header,form,footer) { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
-.note-catalog header { justify-content:space-between }
-.note-catalog h2 { font-size:19px; margin:0 }
-.note-catalog form { margin:16px 0 }
-.note-catalog :is(input,select) { min-width:0; padding:7px; font-size:14px; border:1px solid var(--line); border-radius:6px }
-.note-catalog input { flex:1 1 120px }
-.note-catalog article { border-top:1px solid var(--line); padding:14px 0; font-size:14px }
-.note-catalog .catalog-link { text-align:left; color:var(--accent-strong); font-weight:600; padding:4px 0; background:none; border:none }
-.note-catalog .catalog-link:hover { text-decoration:underline }
-.note-catalog p { margin:4px 0 }
-.note-catalog strong { color:var(--warning) }
-.note-catalog small { display:block; margin:4px 0; color:var(--quiet) }
-.note-catalog summary { cursor:pointer; padding:6px 0; color:var(--accent-strong) }
-.note-catalog footer { justify-content:center }
+.catalog-inner { max-width:1184px; margin:auto; padding:18px var(--gutter) 40px }
+.note-catalog :is(form,footer,.catalog-filters) { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.note-catalog form { margin-bottom:16px }
+.catalog-search { flex:1; position:relative; min-width:0; color:var(--quiet) }
+.catalog-search svg { position:absolute; top:50%; left:12px; transform:translateY(-50%); pointer-events:none }
+.note-catalog .catalog-search input[type=search] { width:100%; padding-left:38px; color:var(--ink) }
+.note-catalog form :is(button,input,select) { min-height:38px }
+.note-catalog form button[aria-expanded=true] { color:var(--accent-strong); background:var(--accent-soft) }
+.catalog-filters { flex-basis:100% }
+.catalog-filters input { flex:2 1 170px }
+.catalog-filters select { flex:1 1 120px }
+.catalog-row {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:stretch;
+  border-top:1px solid var(--line)
+}
+.note-catalog .catalog-link {
+  display:flex; align-items:flex-start; justify-content:flex-start; gap:10px; min-width:0;
+  padding:15px 8px; text-align:left; border:0; line-height:1.5
+}
+.catalog-link > svg { margin-top:3px; color:var(--accent) }
+.catalog-copy { display:grid; gap:4px; min-width:0 }
+.catalog-name { font-size:1rem; font-weight:600 }
+.catalog-name small { margin-left:4px; white-space:nowrap; font-size:.8rem; font-weight:400; color:var(--quiet) }
+.catalog-source,.catalog-topics { display:flex; gap:3px 12px; flex-wrap:wrap; font-size:.82rem; color:var(--quiet) }
+.catalog-source strong { font-weight:500; color:var(--warning) }
+.catalog-topics { color:var(--accent-strong) }
+.catalog-actions { display:flex; align-items:center; justify-content:center; gap:4px; padding-block:6px }
+.catalog-actions:empty { display:none }
+.catalog-actions button {
+  color:var(--accent-strong); padding:7px; border:0; font-size:.82rem; white-space:nowrap; gap:4px
+}
+.catalog-actions button[aria-expanded=true] svg { transform:rotate(180deg) }
+.catalog-row ol {
+  grid-column:1/-1; color:var(--quiet); margin:0 0 14px 36px; padding:8px 12px 8px 32px;
+  background:var(--surface); border-left:2px solid var(--line); line-height:1.9
+}
+.note-catalog footer { justify-content:center; margin-top:16px; gap:16px }
+.note-catalog p { color:var(--quiet); padding-block:18px; text-align:center }
+.note-catalog p[role=alert] { color:var(--error) }
+
+@container (max-width:640px) {
+  .catalog-inner { padding:12px 14px 32px }
+  .catalog-actions { flex-direction:column; align-items:flex-end; gap:0 }
+  .catalog-link > svg { display:none }
+  .catalog-row ol { margin-left:8px }
+}
+@container (max-width:410px) {
+  .catalog-actions { grid-column:1/-1; flex-direction:row; justify-content:flex-start; padding:0 0 6px }
+  .note-catalog .catalog-link { padding:12px 6px 8px }
+  .catalog-filters input { flex-basis:100% }
+}

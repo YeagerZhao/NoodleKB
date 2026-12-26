@@ -100,7 +100,9 @@ def _classification_receipt(service, plan):
                          status="rejected" if plan["rejected"] else "assigned")
 
 
-def _check_plan(service, plan):
+def _check_plan(service, plan, *, project_id=None):
+    if plan.get("project_approval") != project_id:
+        _fail("SCOPE", "请从原对话核对项目整理方案，不能单独更改或执行。")
     if plan["rejected"]:
         _fail("REJECTED", "该计划已取消，请重新预览。")
     if plan["rule_digest"] != current_rule_digest(service):
@@ -121,6 +123,38 @@ def _impact(service, item, client_id):
         item["affected_notes"] = snapshot["affected_notes"]
         if item["status"] == "ready":
             item["reason"] = "仅在确认后移动并向指定客户端授权此修订及关联笔记。"
+
+
+def adopt_project_suggestion(service, project, turn_id, origin, suggestion):
+    """Freeze checked destinations from the prior owner's turn, without another classification."""
+    from .organization_graph import _source
+    from .project_scope import within
+
+    prefix = project["prefix"]
+    if suggestion.get("project_prefix") != prefix or suggestion["prefix"] != prefix:
+        _fail("SCOPE", "整理建议不属于当前项目，请重新查看建议。")
+
+    def build():
+        _check_plan(service, dict(suggestion, rejected=False))
+        items = []
+        for item in suggestion["items"]:
+            if not within(item["from_path"], prefix) or item.get("share_client_id"):
+                _fail("SCOPE", "原件范围或共享状态已变化，请重新查看建议。")
+            _source(service, item)
+            if item["status"] == "suggested" and item["code"] == "agent_classified":
+                folder = item["to_path"].rsplit("/", 1)[0]
+                if not within(folder, prefix):
+                    _fail("SCOPE", "分类目标超出当前项目，请重新查看建议。")
+                checked = check_destination(service, item, folder, dynamic=True,
+                                            create_folder=item["create_folder"])
+                if checked["status"] == "ready":
+                    checked["code"] = item["code"]
+                    _impact(service, checked, None)
+                item = checked
+            items.append(item)
+        return dict(suggestion, items=items, project_approval=project["id"], suggestion_turn_id=origin)
+
+    return reserve_plan(service, turn_id, ["adopt_project", project["id"], origin], build)
 
 
 def _owner_access(request):
@@ -227,7 +261,9 @@ def _assigned(service, plan_id, body):
     return result
 
 
-def _execute(service, plan, file_ids, confirm_share=False, *, guard=None):
+def _execute(service, plan, file_ids, confirm_share=False, *, guard=None, project_id=None):
+    if plan.get("project_approval") != project_id:
+        _fail("SCOPE", "请从原对话确认项目整理方案，不能单独执行。")
     selected = set(file_ids)
     items = [i for i in plan["items"] if i["file_id"] in selected]
     if len(items) != len(selected) or any(i["status"] != "ready" for i in items):
@@ -265,6 +301,11 @@ def _execute(service, plan, file_ids, confirm_share=False, *, guard=None):
         if (project_for_prefix(service, item["from_path"]) != plan.get("project_prefix")
                 or project_for_prefix(service, item["to_path"]) != plan.get("project_prefix")):
             _fail("SCOPE", "来源或目标的项目范围已变，请在项目内重新预览。")
+        if project_id and not moves.get_operation(service, OWNER, _key(plan, item)):
+            # A prior move may have reached disk already. Only check the old
+            # location on fresh writes; accepted moves reconcile their receipt.
+            from .organization_graph import _source
+            _source(service, item)
         moves.execute_move(service, OWNER, {**item, "rule_digest": plan["rule_digest"]},
                            idempotency_key=_key(plan, item), confirm_share=confirm_share)
     return _public(service, plan)

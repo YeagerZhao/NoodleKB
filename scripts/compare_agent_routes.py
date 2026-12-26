@@ -97,8 +97,8 @@ class History:
     def last_plan(self, actor, thread):
         return (PLAN, MOVED) if self.prior else None
 
-    def model_history(self, actor, thread, turn, scope):
-        if scope == PDF:
+    def model_history(self, actor, thread, turn, scope, *, root_id=None):
+        if root_id is None and scope == PDF:
             return [{"question": "移动私有文件等于共享吗？", "answer": "移动文件不会自动共享。"}]
         return []
 

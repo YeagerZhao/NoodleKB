@@ -70,6 +70,20 @@ def test_pdf_uses_same_page_heading_occurrence_and_whole_neighbor_blocks():
     parts = [p for u in context["units"] for p in u["citation"]["locator"]["parts"]]
     assert {p["block_id"] for p in parts} == {"b2", "b3", "b4"}
 
+    title = dict(hit, locator={"page": 1, "block_id": "h1"}, text="Same")
+    basic = build_context(service, [title], OWNER, len, expansion="passage")
+    assert text_of(basic) == "Same"
+    assert text_of(build_context(service, [title], OWNER, len, expansion="passage", include_page=True)) == "Same"
+    other = dict(title, locator={"page": 3, "block_id": "h3"}, chunk_id="slide3")
+    service.blocks.append({"block_id": "h3", "page": 3, "type": "text", "text": "Same"})
+    grouped = build_context(service, [title, other], OWNER, len, expansion="passage", include_page=True)
+    assert "After full block" in text_of(grouped) and "Forbidden" not in text_of(grouped)
+    assert [p["block_id"] for p in grouped["units"][0]["citation"]["locator"]["parts"]] == ["h1","b2","b3","b4"]
+    service.blocks[2]["text"] = "long" * 1000
+    bounded = build_context(service, [title, other], OWNER, len, expansion="passage", include_page=True)
+    assert "Before full block" in text_of(bounded)
+    assert "long" not in text_of(bounded) and "After full block" not in text_of(bounded)
+
 
 def test_original_over_single_hit_limit_stays_exact_and_skips_expansion():
     service = SourceService("Before.\n\n" + "X"*1900 + "\n\nAfter.\n")

@@ -18,6 +18,8 @@ export function useSidebar(breakpoint: number) {
 }
 
 const paths = {
+  graph: <><circle cx="6" cy="6" r="3"/><circle cx="18" cy="10" r="3"/><circle cx="8" cy="19" r="3"/><path d="m9 7 6 2M7 9l1 7m2 1 6-5"/></>,
+  history: <><path d="M3 12a9 9 0 1 0 2-6L3 8m0-5v5h5M12 7v5l4 2"/></>,
   chevronLeft: <path d="m15 6-6 6 6 6"/>,
   chevronRight: <path d="m9 6 6 6-6 6"/>,
   rightPanel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></>,

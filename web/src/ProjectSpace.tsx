@@ -5,12 +5,11 @@ import type {Evidence} from './discoveryTransport'
 import {projectsApi,failureText,type Project,type Thread} from './projectService'
 import {pastedFolder} from './projectLocations'
 import {ProjectRuns} from './ProjectRuns'
-import {ProjectGraph} from './ProjectGraph'
 import {ProjectFiles} from './ProjectFiles'
 import {BatchGeneration} from './BatchGeneration'
 import {HostActivity} from './HostActivity'
 
-export type SpacePanel='create'|'runs'|'graph'|'files'|{sources:Evidence[];turn:string}
+export type SpacePanel='create'|'runs'|'files'|{sources:Evidence[];turn:string}
 export type ProjectsState={
   list:Project[];current?:Project;error:string
   choose(project?:Project):void
@@ -40,9 +39,9 @@ export function ProjectThreads({project,thread,epoch,choose,disabled}:{
   </div>
 }
 
-export function SpaceRail({projects,show,slot,library,signOut,restrictSession,cloud,collapse,disabled,open,refresh,hidden}:{
-  projects:ProjectsState;show(panel:SpacePanel):void;slot(node:HTMLElement|null):void;library():void;signOut():void;cloud:boolean
-  restrictSession():void;collapse():void;disabled:boolean;open(item:Evidence):void;refresh():void;hidden:boolean
+export function SpaceRail({shortcuts,projects,show,slot,library,signOut,restrictSession,cloud,collapse,currentProject,disabled,open,refresh,hidden}:{
+  shortcuts:React.ReactNode;projects:ProjectsState;show(panel:SpacePanel):void;slot(node:HTMLElement|null):void;library():void;signOut():void;cloud:boolean
+  restrictSession():void;collapse():void;currentProject():void;disabled:boolean;open(item:Evidence):void;refresh():void;hidden:boolean
 }){
   const {current,list}=projects
   const nameCounts=new Map<string,number>()
@@ -55,6 +54,7 @@ export function SpaceRail({projects,show,slot,library,signOut,restrictSession,cl
       <button className="quiet-button" aria-label="收起项目栏" onClick={collapse}><Icon name="panel"/></button>
     </div>
     <button className="rail-shortcut" onClick={library} disabled={disabled}><Icon name="book"/>资料库</button>
+    {shortcuts}
     <div className="rail-heading">项目
       <button className="quiet-button" title="新建项目" aria-label="新建项目" onClick={()=>show('create')} disabled={disabled}><Icon name="plus"/></button>
     </div>
@@ -62,7 +62,7 @@ export function SpaceRail({projects,show,slot,library,signOut,restrictSession,cl
     {list.length>0 ? <div className="rail-projects">
       {list.map(p=><button className="rail-shortcut" key={p.id} disabled={disabled}
         aria-current={p.id===current?.id?'true':undefined} title={p.path||p.prefix}
-        onClick={()=>p.id===current?.id?collapse():projects.choose(p)}>
+        onClick={()=>p.id===current?.id?currentProject():projects.choose(p)}>
         <Icon name="folder"/><span>{p.name}
           {(nameCounts.get(p.name.toLowerCase())??0)>1&&<small>{p.path||p.prefix}</small>}
         </span>
@@ -141,37 +141,34 @@ function ProjectLocation({project,update}:{project:Project;update(next:Project):
   </div>
 }
 
-function Modal({children,title,wide,hidden,close}:{children:ReactNode;title:string;wide:boolean;hidden:boolean;close():void}){
+function Modal({children,title,hidden,close}:{children:ReactNode;title:string;hidden:boolean;close():void}){
   const ref=useRef<HTMLDialogElement>(null)
-  const returning=useRef(false)
   useLayoutEffect(()=>{
     const dialog=ref.current!
-    if(hidden){returning.current=true;return}
+    if(hidden)return
     dialog.showModal()
-    if(returning.current)dialog.querySelector<HTMLButtonElement>('.constellation-window [aria-current=true]')?.focus()
     return ()=>dialog.close()
   },[hidden])
-  return <dialog className={'project-dialog'+(wide?' is-wide':'')} ref={ref} aria-label={title}
+  return <dialog className="project-dialog" ref={ref} aria-label={title}
     onCancel={e=>{e.preventDefault();close()}}>
     <header><h2>{title}</h2><button type="button" className="quiet-button" aria-label="关闭窗口" onClick={close}><Icon name="close"/></button></header>
     <div className="project-body">{children}</div>
   </dialog>
 }
 
-export function SpaceDialog({panel,projects,close,hidden,open,files,cloud,refresh,epoch,show,read,more,busy,loadMore,notesChanged}:{
+export function SpaceDialog({panel,projects,close,hidden,open,files,cloud,refresh,show,read,more,busy,loadMore,notesChanged}:{
   panel:SpacePanel;projects:ProjectsState;close():void;hidden:boolean;open(item:Evidence):void
-  files:SourceFile[];cloud:boolean;refresh():void;epoch:number;show(p:SpacePanel):void;read(file:SourceFile):void
+  files:SourceFile[];cloud:boolean;refresh():void;show(p:SpacePanel):void;read(file:SourceFile):void
   more:boolean;busy:boolean;loadMore():void;notesChanged():void
 }){
   const project=projects.current
-  const title=typeof panel==='object'?'批量生成笔记':({create:'新建项目',runs:'资料准备',files:'项目文件',graph:'项目图谱'})[panel]
-  return <Modal title={title+(project&&panel!=='create'?' · '+project.name:'')} hidden={hidden} close={close} wide={panel==='graph'}>
+  const title=typeof panel==='object'?'生成笔记':({create:'新建项目',runs:'资料准备',files:'项目文件'})[panel]
+  return <Modal title={title+(project&&panel!=='create'?' · '+project.name:'')} hidden={hidden} close={close}>
     {panel==='create'&&<ProjectCreate projects={projects} close={close}/>}
     {project&&(panel==='runs'||panel==='files')&&<ProjectLocation project={project} update={projects.update}/>}
     {project&&panel==='runs'&&<ProjectRuns project={project} cloud={cloud} refresh={refresh}/>}
     {project&&panel==='files'&&<ProjectFiles project={project} cloud={cloud} refresh={refresh} read={read} files={files}
       more={more} busy={busy} loadMore={loadMore} batch={sources=>show({sources,turn:'manual:'+project.id+':'+crypto.randomUUID()})}/>}
-    {project&&panel==='graph'&&<ProjectGraph key={project.id} project={project} cloud={cloud} open={open} epoch={epoch}/>}
     {typeof panel==='object'&&<BatchGeneration key={panel.turn} sources={panel.sources} turn={panel.turn} open={open} changed={notesChanged} cloud={cloud}/>}
   </Modal>
 }

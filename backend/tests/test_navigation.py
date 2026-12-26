@@ -57,11 +57,17 @@ def test_private_grant_is_not_shared_and_routes_honor_web_session(database, root
             markdown="---\ntopics: [private-standalone]\n---\n[[First]]")
         reader = create_client(client, "reader")
         grant(client, "reader", first)
+        private_graph = "/v1/workbench/library/graph"
+        assert client.get(private_graph, headers=reader).status_code == 403
         assert graph(client, reader) == graph(client) == {"nodes": [], "edges": []}
         assert share(client, first, headers=reader).status_code == 403
         assert client.post(URL + "/rebuild", headers=reader).status_code == 403
         assert client.get(URL + "?manage=true", headers=reader).status_code == 403
         assert login(client, OWNER_KEY).status_code == 200
+        library = client.get(private_graph, headers=SAME).json()
+        assert {item["title"] for item in library["nodes"] if item["kind"] == "note"} == {"First", "Hidden note"}
+        assert len([edge for edge in library["edges"] if edge["relation"] == "source"]) == 2
+        assert graph(client, reader) == {"nodes": [], "edges": []}
         assert share(client, first, headers=OTHER).status_code == 403
         choices = client.get(URL + "?manage=true", headers=SAME).json()["choices"]
         assert {row["path"]: row["notes"] for row in choices} == {

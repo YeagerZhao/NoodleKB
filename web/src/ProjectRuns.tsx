@@ -1,14 +1,87 @@
 import {useEffect,useEffectEvent,useRef,useState} from 'react'
 import { Icon, Status } from './ui'
 import { ApiError } from './api'
-import {failureText, projectsApi, type Project, type ProjectRun} from './projectService'
-import {projectLocation} from './projectLocations'
+import {failureText, projectsApi, type Project, type ProjectPlan, type ProjectRun, type RunItem} from './projectService'
 
 const states:Record<string,string>={running:'执行中',completed:'已结束',partial:'部分完成',interrupted:'已中断',failed:'失败'}
 const stages:Record<string,string>={queued:'排队',scan:'扫描目录',parse:'解析',organize:'整理',index:'建立索引',finished:'完成'}
 const disposition:Record<string,string>={moved:'已归位',unchanged:'原位',pending:'待确认',unresolved:'未确定',skipped:'跳过'}
 
 type Props={project:Project;cloud:boolean;refresh():void}
+
+const filename=(path:string)=>path.split('/').at(-1)!
+const relative=(project:Project,path:string)=>path.startsWith(project.prefix+'/')?path.slice(project.prefix.length+1):path
+
+export function ProjectPlanPreview({plan}:{plan:ProjectPlan}) {
+  const groups=new Map<string|undefined,ProjectPlan['items']>()
+  const names=new Set<string>(),duplicates=new Set<string>()
+  for(const item of plan.items){
+    const name=filename(item.path)
+    if(names.has(name))duplicates.add(name)
+    names.add(name)
+    if(!groups.has(item.folder))groups.set(item.folder,[])
+    groups.get(item.folder)!.push(item)
+  }
+  const kept=groups.get(undefined)
+  groups.delete(undefined)
+  const count=groups.size
+  if(kept)groups.set(undefined,kept)
+  const confirm=plan.phase==='confirm'
+  return <section className="project-plan" aria-label={confirm?'待确认的整理计划':'分类建议'}>
+    <p>{count ? `${confirm?'待确认':'建议'}将 ${plan.items.length-(kept?.length||0)} 份资料归入 ${count} 个目录` : '本次没有可归位的资料'}
+      {kept&&count>0&&`，另有 ${kept.length} 份保留原位`}。{confirm?'确认后只处理下列资料并建立索引，不包含新增文件。':'本次只看方案，未移动原件或改动索引。'}</p>
+    {plan.notices.map((notice,i)=><div className="project-warning" key={i}>{notice}</div>)}
+    <dl className="project-destinations">
+      {[...groups].map(([folder,items])=><div key={folder||''}>
+        <dt><Icon name={folder?'folder':'file'} size={16}/><span>{folder||'保留原位'}</span><small>{items.length} 份</small></dt>
+        <dd>{items.map(item=>{
+          const name=filename(item.path)
+          return <details key={item.path}>
+            <summary title={item.path}>{duplicates.has(name)?item.path:name}</summary>
+            <div className="project-rationale">{item.path!==name&&<div>原位置　{item.path}</div>}{item.reason}</div>
+          </details>
+        })}</dd>
+      </div>)}
+    </dl>
+    {plan.inventory&&<details className="project-inventory-note"><summary>查看原始盘点说明</summary><p>{plan.inventory}</p></details>}
+  </section>
+}
+
+function pendingReason(item:RunItem,organize:boolean) {
+  if(item.message||item.code)return item.message||item.code
+  if(item.parse!=='parsed')return '尚未解析'
+  if(organize&&['unresolved','pending'].includes(item.organization))return '归属待确认'
+  if(!item.indexed||!item.chunks)return '尚未建立本地索引'
+  if(item.vectors!==item.chunks)return '向量索引未就绪'
+}
+
+function ProjectOutcome({run,project}:{run:ProjectRun;project:Project}) {
+  const {summary:s}=run
+  const folders=new Map<string,number>()
+  let kept=0
+  for(const item of run.items){
+    if(item.organization==='unchanged')kept++
+    if(item.organization!=='moved')continue
+    const path=relative(project,item.path)
+    const folder=path.includes('/')?path.slice(0,path.lastIndexOf('/')):'项目根目录'
+    folders.set(folder,(folders.get(folder)||0)+1)
+  }
+  const destinations=[...folders].slice(0,3).map(([name,n])=>`「${name}」${n} 份`).join('、')
+  const pending=run.items.filter(item=>pendingReason(item,run.organize))
+  return <div role="status" className="project-outcome">
+    {!!s.total&&run.organize&&<div>
+      {folders.size ? `已将 ${s.moved} 份资料归入 ${folders.size} 个目录，${destinations}${folders.size>3?' 等':''}` : '本次未移动原件'}
+      {!!kept&&`，${kept} 份保留原位`}。
+    </div>}
+    {s.total ? <div>{s.indexed===s.total&&s.ready===s.total ?
+      `${s.total} 份资料均可本地搜索，向量索引已就绪。` :
+      `本批 ${s.total} 份资料中，${s.indexed} 份可本地搜索，${s.ready} 份向量索引已就绪。`}</div> :
+      <div>{run.state==='completed'?'本次未发现可处理的资料。':'尚未核实资料清单。'}</div>}
+    {!!s.pending&&<div className="project-warning">还有 {s.pending} 份待处理。{pending.slice(0,2).map(item=>
+      <div key={item.path}>{filename(item.path)} · {pendingReason(item,run.organize)}</div>)}
+      {pending.length>2&&'其余项目请查看明细。'}</div>}
+  </div>
+}
 
 export function ProjectReport({project,cloud,refresh,initial,compact=false}:{initial:ProjectRun;compact?:boolean}&Props) {
   const [run,setRun]=useState(initial)
@@ -51,34 +124,37 @@ export function ProjectReport({project,cloud,refresh,initial,compact=false}:{ini
   const {summary:s}=run
   const preview=run.action==='preview'
   const working=run.state==='running'
-  const unresolved=run.items.filter(row=>row.organization==='pending'||row.organization==='unresolved').length
   const timings=['scan','parse','organize','index'].flatMap(key=>{
     const seconds=run.stage_seconds?.[key]
     return seconds==null?[]:[stages[key]+' '+seconds.toFixed(1)+' 秒']
   })
   return <section className="project-report" aria-label="项目处理报告">
-    <div className="project-flex"><strong>{preview?'盘点目录':'资料准备'}</strong>
+    <div className="project-flex"><strong>{preview?'文件清单':run.organize?'整理与索引':'资料索引'}</strong>
       <Status tone={working?'active':run.state==='completed'?'success':'warning'}>
         {states[run.state]||run.state}{working&&run.stage?' · '+(stages[run.stage]||run.stage):''}
       </Status>
-      <small title={run.id}>任务 {run.id.slice(0,8)}</small>
     </div>
-    <p role="status">{s.total} 份资料{preview ? ' · 仅按文件名盘点，未读取正文或移动原件' :
-      <>，已解析 {s.parsed}，已归位 {s.moved}，归属未定 {unresolved}，本地可搜 {s.indexed}，向量就绪 {s.ready}，待处理 {s.pending}</>}</p>
-    {timings.length>0&&<p><small>阶段累计用时　{timings.join(' · ')}</small></p>}
+    {preview||working ? <p role="status">{s.total} 份资料{preview ? ' · 只查看了文件名' :
+      <>，{s.indexed} 份可本地搜索{!!s.moved&&'，已归位 '+s.moved+' 份'}</>}</p> :
+      <ProjectOutcome run={run} project={project}/>}
     {!!run.unsupported&&<p>另有 {run.unsupported} 份不支持的文件，保留原样。</p>}
     {!!run.withdrawn?.length&&<details><summary>已撤回 {run.withdrawn.length} 个旧路径</summary>
       {run.withdrawn.map(row=><p key={row.file_id}>{row.relative_path}</p>)}</details>}
     {run.errors.map((err,i)=><p className="error" key={i}>{err.relative_path&&err.relative_path+' · '}{err.message || err.code}</p>)}
     {run.items.length>0 && <details open={compact?undefined:true}>
-      <summary>逐份查看 · {project.name}</summary>
+      <summary>{preview?'查看文件':'查看明细'}</summary>
+      {!preview&&<p><small>已解析 {s.parsed} · 本地可搜 {s.indexed} · 向量就绪 {s.ready}</small></p>}
+      {timings.length>0&&<p><small>{timings.join(' · ')}</small></p>}
       <ul className="project-inventory">
         {run.items.map((item,i)=><li key={item.path+i}>
-          <div>{item.from_path && item.from_path!==item.path && <small>{projectLocation(project,item.from_path)} → </small>}{projectLocation(project,item.path)}</div>
-          {!preview && <small>{disposition[item.organization]||item.organization} · {item.parse==='parsed'?'已解析':'待解析'}
+          <div>{relative(project,item.path)}</div>
+          {!preview && <small>{run.organize && (working&&item.organization==='pending'?'待整理':disposition[item.organization]||item.organization)+' · '}{item.parse==='parsed'?'已解析':'待解析'}
             {' · '}{item.indexed?'切片 '+item.chunks+'，向量 '+item.vectors:'待建本地索引'}</small>}
-          {item.suggestion&&<small>建议目录 · {projectLocation(project,item.suggestion)}</small>}
-          {item.reason&&<small>{item.reason}</small>}
+          {item.suggestion&&<small>建议目录 · {relative(project,item.suggestion)}</small>}
+          {(item.reason||item.from_path)&&<details><summary>{item.from_path?'原位置与依据':'查看依据'}</summary>
+            {item.from_path&&<small>{relative(project,item.from_path)}</small>}
+            {item.reason&&<small>{item.reason}</small>}
+          </details>}
           {(item.code||item.message) && <small className="project-warning"> {item.message||item.code}</small>}
         </li>)}
       </ul>

@@ -144,7 +144,7 @@ def _work(app, project, run_id, report):
 
 
 def start_run(app, project_id, *, request_id, action="prepare", run_id=None, allow_cloud=False,
-              organize=True, only_file_id=None, only_revision_id=None):
+              organize=True, only_file_id=None, only_revision_id=None, plan_id=None):
     """Called only after checking owner and this request's external-service consent."""
     service, runner = app.state.service, app.state.project_runner
     project = get_project(service, project_id)
@@ -158,6 +158,10 @@ def start_run(app, project_id, *, request_id, action="prepare", run_id=None, all
         organize = False
     request_id = str(request_id)
     body = dict(project_id=project_id, action=action, run_id=run_id, allow_cloud=allow_cloud, organize=organize)
+    if plan_id is not None:
+        if action != "prepare" or not organize or request_id != "chat-" + plan_id:
+            raise KnowledgeError("PROJECT_RUN_INVALID", "请从原对话确认项目整理方案。", 409)
+        body["plan_id"] = plan_id
     if only_file_id is not None:
         body["only_file_id"] = only_file_id
         if only_revision_id:
@@ -195,6 +199,9 @@ def start_run(app, project_id, *, request_id, action="prepare", run_id=None, all
                 db.execute(update(runs).where(runs.c.id == run_id).values(state="running", report=report))
             else:
                 run_id = str(uuid4())
+                if plan_id is not None:
+                    from .project_preparation import bind_plan
+                    bind_plan(service, project, plan_id, report)
                 if only_file_id is not None:
                     from .project_preparation import _item
                     file = db.execute(select(SourceFile.relative_path, SourceFile.observed_revision_id).where(

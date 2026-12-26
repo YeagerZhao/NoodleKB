@@ -9,7 +9,7 @@ from .errors import KnowledgeError
 from .generation_api import public_job
 from .generation_models import GenerationJob
 from .note_contracts import prepare_input
-from .workbench_chat_edit import section_parts
+from .workbench_chat_edit import proposal_edit
 from .workbench_chat_evidence import SOURCE_KEYS
 from .workbench_chat_store import CHAT_GENERATION_PREFIX, authorized, last_focus, owner, turns
 
@@ -170,12 +170,9 @@ def edit_status(notes, actor, proposal):
         # The public note API accepts client keys too. Match the original write,
         # not just the key, before attributing an operation to this preview.
         note = notes.read_note(proposal["note_id"], proposal["base_revision"], actor=actor)
-        left, before, right, _ = section_parts(note["markdown"], proposal["section"])
-        _, _, expected = prepare_input(notes.service, note_id=proposal["note_id"],
-            idempotency_key="chat-edit:" + proposal["digest"], base_revision_id=proposal["base_revision"],
-            markdown=left + proposal["after"] + right,
-            **{k: note[k] for k in ("relative_path", "title", "source_file_id", "source_revision_id",
-                                    "source_view_id", "source_scope")})
-        if before == proposal["before"] and notes.operations.load(operation["operation_id"])["request_digest"] == expected:
-            return _receipt(operation["result"]) | dict(state="receipt_pending", message="修改已保存，对话回执待同步。")
+        edit = proposal_edit(note, proposal)
+        if edit is not None:
+            _, _, expected = prepare_input(notes.service, **edit)
+            if notes.operations.load(operation["operation_id"])["request_digest"] == expected:
+                return _receipt(operation["result"]) | dict(state="receipt_pending", message="修改已保存，对话回执待同步。")
     return dict(state="unknown", message="修改操作已受理，保存结果待核对。")

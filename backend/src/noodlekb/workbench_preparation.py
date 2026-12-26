@@ -119,6 +119,9 @@ def install_preparation(app, require_owner):
                 job = state["parse"]
                 if not job or not state["parser"] or state["view_id"]:
                     raise KnowledgeError("PDF_NOT_AVAILABLE", "请检查解析配置和当前 PDF 状态。", 409)
+                # Do not authorize upload of a stale snapshot after an external
+                # replacement that a folder sync has not observed yet.
+                app.state.generation._confirm_source(file_id)
                 if body.action == "retry":
                     retry_pdf_job(service, job["job_id"], source=source)
                 elif job["status"] == "QUEUED":

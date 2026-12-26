@@ -170,7 +170,7 @@ export function StandaloneNotes({onClose,draft}:{onClose:()=>void;draft:{title:s
         <small className="personal-path" title={path}>{path}</small>
         <div className="personal-actions">
           <span role="status">{busy ? '处理中…' : historical ? '历史版本 v'+saved?.version :
-            dirty ? '尚未保存' : saved ? '已保存 v'+saved.version : '新笔记'}</span>
+            dirty ? '尚未保存' : saved ? '已保存' : '新笔记'}</span>
           {saved && !filter.historyOf && <button disabled={busy} onClick={()=>setFilter({q:'',historyOf:saved.note_id,offset:0})}>历史版本</button>}
           {historical && saved ? <button disabled={busy} onClick={()=>open(saved.note_id)}>打开最新版</button> :
             readOnly ? <small>当前环境只支持新建和阅读</small> :

@@ -126,6 +126,26 @@ def test_content_suggestions_use_only_frozen_project_sources_without_preparing_o
     assert len(service.list_files(prefix=project["prefix"])) == 1
     assert not client.get(f"{URL}/{project['id']}/runs", headers=AUTH).json()["runs"]
 
+    # A common course cover is not a useful topic. Reconsider the two
+    # grounded recommendations together without ever making a move plan.
+    (folder / "恒星光谱.md").write_text("# 第二讲\n\n星云与恒星光谱。", encoding="utf8")
+    other = service.sync_markdown(project["prefix"] + "/恒星光谱.md")
+    runtime.scope.append(tuple(other[k] for k in ("file_id", "revision_id", "view_id")))
+
+    def review(self, task, data, *, guard):
+        if task != "review":
+            return classify(self, task, data, guard=guard)
+        guard()
+        docs = data["documents"]
+        assert {d["filename"] for d in docs} == {"01.md", "恒星光谱.md"}
+        return {"changes": [{"ids": [d["id"] for d in docs], "topic": "光谱分析"}]}, {}
+
+    monkeypatch.setattr("noodlekb.organization_graph.OrganizationModel.invoke", review)
+    result = turn.selected(runtime, {"action": "prepare_project", "mode": "suggest"})["outcome"]
+    assert result["project_message"].count("→ 光谱分析") == 2
+    assert sorted(p.name for p in folder.iterdir()) == ["01.md", "02.md", "恒星光谱.md"]
+    assert not client.get(f"{URL}/{project['id']}/runs", headers=AUTH).json()["runs"]
+
 
 def test_content_move_replay_and_index_recovery(desk, monkeypatch):
     client, service, root = desk
@@ -166,6 +186,38 @@ def test_content_move_replay_and_index_recovery(desk, monkeypatch):
     assert service.list_files(prefix=b["prefix"])[0]["file_id"] == b_ref["file_id"]
     with pytest.raises(KnowledgeError, match="独立项目"):
         build_plan(service, OWNER, prefix="sources")
+
+
+def test_project_suggestion_grounds_a_topic_beyond_the_cover_and_recap(desk, monkeypatch):
+    from types import SimpleNamespace
+    from noodlekb.project_preparation import suggest_project
+
+    client, service, root = desk
+    project = create(client, "研讨课")
+    prefix = project["prefix"]
+    path = prefix + "/lecture.pdf"
+    (root / path).write_bytes((FIXTURES / "source/reading-guide.pdf").read_bytes())
+    doc = service.sync_pdf(path, allow_cloud=True)
+    doc["view_id"] = complete(service, FakeParser(), doc["job_id"])["view_id"]
+
+    def read(*, page, actor, **identity):
+        return dict(identity, page=page, page_count=12,
+                    text={1: "课程总览", 2: "上周回顾", 5: "恒星演化", 9: "光谱分析"}[page] * 200)
+
+    def classify(self, task, data, *, guard):
+        guard()
+        assert len(data["excerpt"]) <= 900
+        assert "光谱分析" in data["excerpt"]
+        return dict(action="place", folder_id=0, new_folder="天体物理", signal="光谱分析"), {}
+
+    monkeypatch.setattr(service, "read_revision", read)
+    monkeypatch.setattr("noodlekb.organization_graph.OrganizationModel.invoke", classify)
+    runtime = SimpleNamespace(service=service, actor=OWNER, guard=lambda: None, allow_cloud=True,
+                              scope=[tuple(doc[k] for k in ("file_id", "revision_id", "view_id"))],
+                              observe=lambda *args: None, meter={"sends": 0})
+    result = suggest_project(runtime, prefix, "这门课按内容怎么整理比较好？")
+    assert "lecture.pdf → 天体物理" in result and "第 9 页" in result
+    assert (root / path).is_file() and not (root / prefix / "天体物理").exists()
 
 
 @pytest.mark.parametrize("category", ["历史", None, "../外部"])

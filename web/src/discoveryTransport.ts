@@ -3,10 +3,11 @@ import { request } from './api'
 
 export type Scope = ({kind:'source'} & FixedSource) | {kind:'folder';folder:string} | {kind:'all'}
 export type Tier = 'local' | 'fast' | 'enhanced'
-export type Locator = {page?:number; line_start?:number; line_end?:number}
+export type Locator = {page?:number; line_start?:number; line_end?:number; note_line?:number}
 export type Evidence = FixedSource & {
+  openCurrent?:boolean
   locator?:Locator; title?:string; relative_path?:string; text?:string; kind?:'PDF'|'MARKDOWN';
-  source_stale?:boolean; note_id?:string;note_revision_id?:string;citation_id?:string
+  source_stale?:boolean; note_id?:string;note_revision_id?:string;heading?:string;citation_id?:string
 }
 export type DiscoverRequest = {query:string; scope:Scope; tier:Tier; target:'sources'|'notes';
   allow_query_cloud:boolean;allow_rerank_cloud:boolean;allow_generation_cloud?:boolean}

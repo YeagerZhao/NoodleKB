@@ -1,6 +1,12 @@
 import { request } from './api'
 
 export type Project = {id:string;workspace:string;name:string;prefix:string;path?:string;allow_moves?:boolean}
+export type ProjectPlan = {
+  phase:'suggest'|'confirm'
+  items:{path:string;folder?:string;reason:string}[]
+  notices:string[]
+  inventory?:string
+}
 export type Thread = {thread_id:string;title:string;updated_at:string}
 export type RunItem = {
   path:string;file_id?:string;revision_id?:string;view_id?:string;from_path?:string
@@ -8,7 +14,7 @@ export type RunItem = {
   suggestion?:string;reason?:string;message?:string
 }
 export type ProjectRun = {
-  id:string;project_id:string;state:string;stage:string;action:string;items:RunItem[]
+  id:string;project_id:string;state:string;stage:string;action:string;organize:boolean;items:RunItem[]
   summary:{total:number;moved:number;ready:number;indexed:number;parsed:number;pending:number}
   errors:{code:string;message:string;relative_path?:string}[];unsupported?:number
   withdrawn?:{file_id:string;relative_path:string}[]

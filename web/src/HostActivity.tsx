@@ -104,7 +104,7 @@ function HostDialog({projectId,open,close,access}:Props&{close:()=>void;access:(
     if(!task.saved_ref||!open||!task.source)return
     close()
     open({...task.source,kind:'PDF',relative_path:task.path,note_id:task.saved_ref.note_id,
-      note_revision_id:task.saved_ref.revision_id})
+      note_revision_id:task.saved_ref.revision_id,openCurrent:true})
   }
   return <dialog className="host-dialog" aria-label="外部任务" ref={dialog} onClose={close}>
     {review?<Review task={review} back={msg=>{setReport(msg||'');setReview(undefined);setRefresh(v=>v+1)}}/>:<>
@@ -125,7 +125,7 @@ function HostDialog({projectId,open,close,access}:Props&{close:()=>void;access:(
             {task.error_code&&<p>{task.error_code}</p>}
             {task.issues?.length?<p>待核对 · {task.issues.join('、')}</p>:null}
             {task.state==='review'&&<button onClick={()=>setReview(task)}>核对配图</button>}
-            {task.saved_ref&&open&&<button onClick={()=>read(task)}>打开已保存笔记</button>}
+            {task.saved_ref&&open&&<button onClick={()=>read(task)}>打开笔记</button>}
             {task.state==='ready'&&<p>请让原客户端使用同一任务和目标重新获取交付摘要，再提交发布。</p>}
             <details><summary>查看回执 · {new Date(task.updated_at).toLocaleString()}</summary>
               <p>任务 {task.id}</p>

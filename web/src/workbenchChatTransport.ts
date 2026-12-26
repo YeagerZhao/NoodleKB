@@ -22,6 +22,7 @@ export type ChatInput = {
   preset?: ChatPreset
   allow_rerank_cloud?: boolean
   edit_target?: {note_id:string; revision_id:string; section_line?:number}
+  reading_source?: FixedSource
   reading_note?: {note_id:string; revision_id:string; section_line?:number}
   browse_scope?: {kind:'folder';folder:string} | {kind:'all'}
   current_folder?: string
@@ -30,7 +31,7 @@ export type ChatInput = {
   continuation_turn_id?: string
   resume_turn_id?: string
 }
-export type ChatEvidence = FixedSource & {evidence_id: string; quote: string; locator?: Locator}
+export type ChatEvidence = Evidence & {evidence_id:string; quote:string}
 export type EditDecision = 'confirm'|'reject'|'recover'
 export type EditProposal = {digest:string; title:string; heading:string; before:string; after:string;
   expires_at:string; state:'pending'|'rejected'|'saved'; receipt?:{note_id:string;revision_id:string;version:number;operation_id?:string}}
@@ -54,10 +55,13 @@ export type ChatTurn = {
   thread_id: string; turn_id: string; sequence: number; stage: string; status: string
   question: string | null; source_count?: number; resumable?:boolean
   result: null | {
-    project_run?:ProjectRun;project_message?:string;batch_sources?:Evidence[];saved_notes?:Evidence[]
+    project_plan?:import('./projectService').ProjectPlan;project_run?:ProjectRun;project_message?:string;batch_sources?:Evidence[];saved_notes?:Evidence[]
+    batch_active?:boolean;batch_accepted?:number
+    prepare_sources?:{file_id:string;revision_id:string;relative_path:string;view_id?:string}[]
     project_proposal?:{project_id:string;action:"prepare"|"resume";organize:boolean;allow_cloud:boolean}
     manage_project_files?:boolean;after_project?:"batch"
     retrieval?: RetrievalReceipt
+    limitations?:string[];supplement_cited?:boolean
     proposal?: EditProposal
     organization?: {action:string;message:string;plan_id?:string;plan?:Plan;position?:number}
     task?: {from_turn_id?:string; job_id?:string|null}
@@ -70,8 +74,10 @@ export type ChatTurn = {
       outer_steps?:number;outer_limit?:number;edit_limit?:number|null
       goals?:TraceGoal[];termination?:Termination
       organization?:{model_steps:number;model_sends:number;usage:Record<string,number>|'unknown';seconds:number}
-      decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain'|'resume'|'rebind_saved';selected_by:'model'|'runtime'}[]}
+      decisions?:ToolStep[];tools:ToolStep[];control?:{action:'finish'|'clarify'|'retain'|'resume'|'rebind_saved'|'correct_step'|'reject_step';reason?:string;selected_by:'model'|'runtime'}[]}
     generation?: GenerationIntent
+    index?: {source:FixedSource;label:string}
+    preparation?: {action:'generate'|'index';source:Pick<FixedSource,'file_id'|'revision_id'>;label:string}
     matches?: Evidence[]
     reason?: string; paragraphs?: {text: string; evidence_ids: string[]}[]
     evidence?: ChatEvidence[]; page_only?: boolean; physical_page?: number; source?: FixedSource
@@ -105,6 +111,24 @@ export function trackChat(value: Tracking,project?:string) {
     }
   } catch { /* private browser mode */ }
 }
+// Restore pins only in their own thread. Never persist filenames or partial scopes.
+export function rememberChatSources(thread:string,selected:FixedSource[]){
+  try{
+    const storageKey=key+':scope:'+thread
+    if(!selected.length)sessionStorage.removeItem(storageKey)
+    else sessionStorage.setItem(storageKey,JSON.stringify(selected.map(({file_id,revision_id,view_id})=>({file_id,revision_id,view_id}))))
+  }catch{ /* The tab can still use the active selection. */ }
+}
+export function pinnedChatSources(thread:string):FixedSource[]{
+  try{
+    const ids=JSON.parse(sessionStorage.getItem(key+':scope:'+thread)||'[]')
+    if(Array.isArray(ids) && ids.length<=20 && ids.every(r=>validId(r?.file_id)&&validId(r?.revision_id)&&validId(r?.view_id))){
+      return ids.map(({file_id,revision_id,view_id}:FixedSource)=>({file_id,revision_id,view_id}))
+    }
+  }catch{ /* Ignore malformed storage. */ }
+  return []
+}
+
 export function clearChatTracking() {
   try {
     for(const k of Object.keys(sessionStorage)) {
@@ -118,6 +142,12 @@ export const submitChat = (body: ChatInput, signal: AbortSignal) => request<Chat
   {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
 export const resumeAgent = (id:string, action:'resume'|'continue-project'|'confirm-project', signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/' + action, {...opts(signal), method:'POST'})
+export const classifyForTurn = (turn:string,body:FixedSource & {plan_id:string;request_id:string},signal:AbortSignal) =>
+  request<ChatTurn>(base + '/turns/' + encodeURIComponent(turn) + '/classification',
+    {signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+export const prepareGenerationSource = (turnId:string, viewId:string, signal:AbortSignal) =>
+  request<ChatTurn>(base + '/turns/' + encodeURIComponent(turnId) + '/generation-source',
+    {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({view_id:viewId})})
 export const decideEdit = (id:string, digest:string, decision:EditDecision, signal:AbortSignal) =>
   request<ChatTurn>(base + '/turns/' + encodeURIComponent(id) + '/edit-decision',
     {...opts(signal), method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({digest,decision})})

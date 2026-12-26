@@ -18,12 +18,14 @@ def counter_identity_for(counter):
             or getattr(counter, "__module__", "injected") + "." + getattr(counter, "__qualname__", "reference-counter"))
 
 
-def context_profile_hash(expansion="none", counter_identity="unspecified-reference"):
+def context_profile_hash(expansion="none", counter_identity="unspecified-reference", *, include_page=False):
     validate_expansion(expansion)
     profile = {"schema": CONTEXT_SCHEMA_VERSION, "expansion": expansion, "max_hit_reference_tokens": MAX_HIT_REFERENCE_TOKENS,
                "max_context_reference_tokens": MAX_CONTEXT_REFERENCE_TOKENS, "neighbor_each_side": 1,
                "boundary": "saved-heading-occurrence;pdf-same-page", "budget": "originals-first;whole-units",
                "counter_identity": counter_identity, "counter_is_provider_exact": False}
+    if include_page:
+        profile["pdf_section"] = "repeated-label-same-page"
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
 
@@ -165,7 +167,7 @@ def _size(counter, units):
     return count_tokens(counter, "\n".join(u["rendered"] for u in units))
 
 
-def assemble_context_before_budget(service, matches, actor, counter, *, expansion="none"):
+def assemble_context_before_budget(service, matches, actor, counter, *, expansion="none", include_page=False):
     """Internal trace surface; unbudgeted source text must never be returned by tools."""
     validate_expansion(expansion)
     from .neighbor_context import adjacent_candidates, passage_candidates
@@ -179,8 +181,15 @@ def assemble_context_before_budget(service, matches, actor, counter, *, expansio
             if _size(counter, own) > MAX_HIT_REFERENCE_TOKENS:
                 skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": "original_over_hit_budget"})
                 continue
-            expand = passage_candidates if expansion == "passage" else adjacent_candidates
-            neighbors, reason = expand(service, hit, actor, cache, rank)
+            if expansion == "passage":
+                page = hit["locator"].get("page")
+                repeated = include_page and page is not None and any(
+                    other["locator"].get("page") != page and
+                    all(other[k] == hit[k] for k in ("file_id", "revision_id", "view_id", "text"))
+                    for other in matches)
+                neighbors, reason = passage_candidates(service, hit, actor, cache, rank, include_page=repeated)
+            else:
+                neighbors, reason = adjacent_candidates(service, hit, actor, cache, rank)
             if reason:
                 skipped.append({"origin_chunk_id": hit["chunk_id"], "reason": reason})
             for neighbor in neighbors:
@@ -191,16 +200,19 @@ def assemble_context_before_budget(service, matches, actor, counter, *, expansio
                               for c in affected)
                 if exceeds:
                     skipped.append({"origin_chunk_id": hit["chunk_id"], "side": neighbor["_role"], "reason": "hit_budget"})
+                    if expansion == "passage" and repeated:
+                        break
                 else:
                     records.append(neighbor)
     return {"original_units": original, "expanded_units": assemble_units(service, records, actor, cache),
             "records": records, "skipped": skipped}
 
 
-def build_context(service, matches, actor, counter, budget=None, *, expansion="none", counter_identity=None, trace=None):
+def build_context(service, matches, actor, counter, budget=None, *, expansion="none", counter_identity=None, trace=None,
+                  include_page=False):
     if budget is not None and (type(budget) is not int or budget < 0):
         raise KnowledgeError("INVALID_CONTEXT_BUDGET", "上下文预算须为空或非负整数。", 422)
-    stages = assemble_context_before_budget(service, matches, actor, counter, expansion=expansion)
+    stages = assemble_context_before_budget(service, matches, actor, counter, expansion=expansion, include_page=include_page)
     original, expanded = stages["original_units"], stages["expanded_units"]
     included, dropped, skipped = list(original), [], list(stages["skipped"])
     while budget is not None and included and _size(counter, included) > budget:
@@ -223,7 +235,8 @@ def build_context(service, matches, actor, counter, budget=None, *, expansion="n
         for name, units in (("original_before_budget", original), ("expanded_before_budget", expanded), ("after_budget", included)):
             trace(name, units)
     return {"units": included, "audit": {"budget_reference_tokens": budget,
-            "context_schema_version": CONTEXT_SCHEMA_VERSION, "context_profile_hash": context_profile_hash(expansion, identity),
+            "context_schema_version": CONTEXT_SCHEMA_VERSION,
+            "context_profile_hash": context_profile_hash(expansion, identity, include_page=include_page),
             "counter_identity": identity, "counter_is_provider_exact": False, "expansion": expansion,
             "max_hit_reference_tokens": MAX_HIT_REFERENCE_TOKENS, "reference_tokens_before_budget": _size(counter, original),
             "reference_tokens_original_before_budget": _size(counter, original),

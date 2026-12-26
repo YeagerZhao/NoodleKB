@@ -35,6 +35,26 @@
 .rail { display:flex; flex-direction:column; min-height:0; min-width:0; position:relative;
   background:var(--paper); border-right:1px solid var(--line); padding:16px 0 0; color:var(--ink) }
 .rail button { border:0; background:none; justify-content:flex-start; text-align:left; min-width:0; padding:8px; gap:8px; border-radius:3px; font-size:14px }
+.library-shortcuts { display:flex; align-items:center; gap:3px; flex-wrap:wrap }
+.rail .library-shortcuts,.space-rail .library-shortcuts { flex-direction:column; align-items:stretch }
+.rail .library-shortcuts,.rail-project-links { margin:0 12px 12px; padding-bottom:12px; border-bottom:1px solid var(--line) }
+.library-shortcuts button,.rail-project-links button {
+  border:0; background:transparent; padding:9px; font-size:14px; display:flex; align-items:center;
+  justify-content:flex-start; gap:10px; font-weight:550; white-space:nowrap; color:var(--ink)
+}
+.library-shortcuts button:hover,.rail-project-links button:hover { background:var(--accent-soft); color:var(--accent-strong) }
+.library-shortcuts svg { color:var(--accent-strong) }
+.rail-project-links { max-height:18dvh; flex:none; overflow:auto }
+.rail-project-links button { white-space:normal; overflow-wrap:anywhere; width:100% }
+.rail-project-links button svg { flex:none }
+.preparing-file {
+  background:var(--accent-soft); border-left:3px solid var(--accent); margin:10px 0; padding:12px;
+  color:var(--ink); font-size:14px; display:flex; align-items:center; gap:8px; overflow-wrap:anywhere
+}
+.preparing-file div { margin-right:auto; min-width:0 }
+.preparing-file button { flex:none }
+.preparing-file[role=alert] { background:var(--error-soft); border-color:var(--error) }
+.library-table .library-actions button[title^="生成笔记"] { color:var(--accent-strong); font-weight:600 }
 .filter-files { display:flex; align-items:center; color:var(--muted); gap:8px;
   border-bottom:1px solid var(--line); margin:0 14px 14px; padding:0 4px 8px }
 .filter-files input { padding:4px 0; min-width:0; width:100%; font-size:13px; background:transparent; border:0 }
@@ -154,6 +174,13 @@
   .account { padding-inline:8px }
 }
 @media(max-width:820px) {
+  .rail .library-shortcuts { flex-direction:row; padding:0; margin-bottom:6px }
+  .project-toolbar:has(.library-shortcuts) { flex-wrap:wrap }
+  .project-toolbar .library-shortcuts { order:3; width:100% }
+  .rail { overflow:auto }
+  .rail .folder-rail { flex:none; overflow:visible }
+  .library-shortcuts button { font-size:13px; padding:6px; gap:5px }
+  .account .library-shortcuts { order:3; width:100%; border-top:1px solid var(--line); justify-content:space-around }
   .desk { grid-template-columns:minmax(0,1fr) }
   .desk:has(.rail:not([hidden])) { grid-template-rows:auto auto minmax(0,1fr) }
   .top { display:flex; flex-wrap:wrap; padding:4px 10px; border-bottom:1px solid var(--line) }

@@ -18,11 +18,12 @@ from .workbench_agent import Runtime, stop
 from .workbench_agent_tasks import TaskRequest, bind_task, edit_status, generation_status, local_only
 from .workbench_agent_loop import ACTION_LIMIT, enabled
 from .workbench_chat_edit import MAX_TOOLS, Target, check_current_source, decide_proposal
-from .workbench_chat_evidence import MAX_SOURCES, SOURCE_KEYS, snapshot_scope
+from .workbench_chat_evidence import MAX_SOURCES, SOURCE_KEYS, generation_source, snapshot_scope
 from .workbench_discovery import Scope
-from .project_chat import ProjectTurn, batch_scope, project_scope, project_threads
+from .project_chat import ProjectTurn, generation_scopes, check_project_scope, project_scope, project_threads
 from .workbench_chat_graph import AnswerClientModel, Contract
 from .workbench_organization import get_plan
+from .workbench_reading import associated_notes
 from .workbench_chat_store import ACTIVE, CHAT_GENERATION_PREFIX, ChatStore, ExecutionEnded
 from .workbench_session import require_model_permission
 
@@ -45,6 +46,7 @@ class Submit(Contract):
     allow_rerank_cloud: bool = False
     browse_scope: Scope | None = None
     edit_target: Target | None = None
+    reading_source: Source | None = None
     reading_note: Target | None = None
     current_folder: str | None = Field(default=None, min_length=1, max_length=4096)
     following_source: bool = False
@@ -69,6 +71,20 @@ class Submit(Contract):
 class EditDecision(Contract):
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     decision: Literal["confirm", "reject", "recover"]
+
+
+class ParsedSource(Contract):
+    view_id: str = Field(min_length=1, max_length=36, pattern=r"^[a-zA-Z0-9_-]+$")
+
+
+class Classification(Source):
+    plan_id: str
+    request_id: str
+
+    @field_validator("plan_id", "request_id")
+    @classmethod
+    def canonical(cls, value):
+        return str(UUID(value))
 
 
 def _usage(value):
@@ -112,24 +128,35 @@ def _termination(outcome, runtime):
     if status == "task_status":
         # A project turn returns a live report reference, a file picker or a
         # batch preview. It does not carry a single-note job's task_status.
-        if outcome.get("project_proposal") or outcome.get("project_run") or outcome.get("batch_sources") or outcome.get("manage_project_files"):
+        if any(outcome.get(key) for key in ("project_proposal", "project_run", "prepare_sources",
+                                            "batch_sources", "manage_project_files")):
             return "waiting"
         state = outcome.get("task_status", {}).get("state")
         if state in {"prepared", "queued", "running", "pending", "candidate", "receipt_pending"}:
             return "waiting"
         if state in {"failed", "expired", "draft", "unknown", "save_failed"}:
             return "blocked"
-    if status in {"generation_ready", "edit_preview"}:
+    if status in {"generation_ready", "index_ready", "preparation_ready", "edit_preview"}:
         return "waiting"
     if status == "partial" or (runtime and any(s in {"partial", "pending"} for s in runtime.goals.values())):
         return "partial"
     return "no_progress" if status == "insufficient" else "completed"
 
 
+def _check_reader(service, actor, folder, source, note):
+    """The reader needs a current, authorized view in this folder, not a search index."""
+    check_current_source(service, actor, (source,))
+    with Session(service.engine) as session:
+        check_project_scope(session, folder, (source,))
+        if note and not any(n["note_id"] == note.note_id and n["revision_id"] == note.revision_id
+                            for n in associated_notes(session, actor, *source)):
+            raise KnowledgeError("NOTE_VERSION_CONFLICT", "笔记与当前原件不匹配或已更新，请重新打开。", 409)
+
+
 def execute_turn(store, service, actor, handle, execution_id, question, model, followup, browse_scope=False,
                  notes=None, edit_target=None, authorized_preset=None, *, folder=None, following=False,
                  allow_cloud=False, session_guard=None, expected_plan=None, generation=None, project=None,
-                 project_turn=None, reading_note=None, watch=None):
+                 project_turn=None, reading_source=None, reading_note=None, watch=None):
     from langsmith import tracing_context
 
     turn_id = handle["turn_id"]
@@ -176,6 +203,8 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
     try:
         guard()
         scope = store.execution_scope(actor, turn_id)
+        if handle.get("recovering") and project_turn and reading_source:
+            _check_reader(service, actor, folder, reading_source, reading_note)
         if task and not task.get("reason"):
             edit_target = Target(note_id=task["note_id"], revision_id=task["revision_id"])
             guard()
@@ -197,6 +226,7 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                                   browse=browse_scope, preset=authorized_preset, folder=folder,
                                   following=following, allow_cloud=allow_cloud, expected_plan=expected_plan)
                 runtime.meter = meter
+                runtime.reading_source = reading_source
                 runtime.reading_note = reading_note
                 runtime.recovering = handle.get("recovering", False)
                 runtime.project = project
@@ -222,6 +252,9 @@ def execute_turn(store, service, actor, handle, execution_id, question, model, f
                     # Both decision and editing must see that the user has since continued.
                     goal += "\n本轮用户已确认继续准备修改预览，等待条件已满足。保存修改仍需另行确认。"
                 outcome = runtime.invoke(goal)
+                if project_turn and project_turn.scope_notice:
+                    outcome["project_message"] = (outcome.get("project_message", "") + "\n"
+                                                  + project_turn.scope_notice).strip()
                 if runtime.task:
                     task, edit_target = runtime.task, runtime.edit_target
                     guard()
@@ -356,23 +389,33 @@ def install_workbench_chat(app, require_actor, model):
         if actor.is_owner and sources:
             from .workbench_agent_batch import batch_receipts
             with app.state.service.engine.connect() as conn:
-                jobs, saved = batch_receipts(conn, turn["turn_id"], sources)
+                jobs, saved, confirmed = batch_receipts(conn, turn["turn_id"], sources)
             if jobs:
                 result = turn["result"]
-                result["project_message"] = f"本批共 {len(sources)} 份，已受理 {len(jobs)} 份，正式保存 {len(saved)} 份。"
+                result["batch_sources"] = confirmed
+                result["batch_accepted"] = len(jobs)
+                result["batch_active"] = any(state in {"RUNNING", "QUEUED"} for state in jobs.values())
+                if len(sources) == 1:
+                    state = next(iter(jobs.values()))
+                    name = sources[0]["relative_path"].split("/")[-1]
+                    label = "笔记已保存" if saved else {"QUEUED": "排队中", "RUNNING": "正在生成笔记",
+                        "FAILED": "未完成", "CANCELLED": "已取消"}.get(state, "保存待核实")
+                    result["project_message"] = f"{name} · {label}"
+                else:
+                    result["project_message"] = f"共 {len(sources)} 份，已受理 {len(jobs)} 份，已保存 {len(saved)} 份。"
                 result["saved_notes"] = saved
                 failed = sum(state == "FAILED" for state in jobs.values())
                 unverified = sum(state == "COMPLETED" for state in jobs.values()) - len(saved)
-                if failed:
-                    result["project_message"] += f"生成失败 {failed} 份，请查看任务记录。"
-                if unverified:
+                if failed and len(sources) > 1:
+                    result["project_message"] += f"生成失败 {failed} 份，请查看生成记录。"
+                if unverified and len(sources) > 1:
                     result["project_message"] += f"另有 {unverified} 份未核实正式保存回执。"
                 if trace := result.get("trace"):
                     # A read of the live ledger must not consume a pending publication
                     # checkpoint. A later successful retry can still reconcile it.
                     if len(saved) == len(sources):
                         trace["termination"] = "completed"
-                    elif (failed or unverified) and not any(s in {"RUNNING", "QUEUED"} for s in jobs.values()):
+                    elif (failed or unverified or "CANCELLED" in jobs.values()) and not result["batch_active"]:
                         trace["termination"] = "partial" if saved else "blocked"
                     else:
                         trace["termination"] = "waiting"
@@ -492,28 +535,45 @@ def install_workbench_chat(app, require_actor, model):
             if len(scope) != 1:
                 raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "跟随阅读只接受一份已打开的原件。", 422)
             context_key["following"] = True
+        reading_source = None
+        if body.reading_source:
+            if not project_turn or selector is None or scope:
+                raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "阅读提示仅适用于未固定资料的项目对话。", 422)
+            reading_source = tuple(getattr(body.reading_source, key) for key in SOURCE_KEYS)
+            context_key["reading_source"] = reading_source
         if body.reading_note:
-            if not body.following_source or body.edit_target:
+            if not (body.following_source or reading_source) or body.edit_target:
                 raise KnowledgeError("WORKBENCH_SCOPE_INVALID", "仅跟随阅读时可以定位笔记。", 422)
             context_key["reading_note"] = body.reading_note.model_dump(exclude_none=True)
+
         def resolve_read_scope():
+            # Validate the reader after idempotent replay, independently of both
+            # snapshots. An unindexed reader is never added to the evidence set.
+            if reading_source:
+                _check_reader(service, actor, selector.folder_retrieval, reading_source, body.reading_note)
             if project_turn:
                 # Parsed PDFs can be eligible before embeddings exist. Never use
                 # the generation snapshot as the search scope, or the converse.
                 try:
-                    project_turn.batch_refs = batch_scope(service, selector)
+                    project_turn.batch_refs, project_turn.prepare_refs = generation_scopes(service, selector)
                 except KnowledgeError as exc:
                     if exc.code != "CHAT_SCOPE_TOO_LARGE":
                         raise
                     project_turn.batch_refs = ()
+                    project_turn.scope_notice = exc.message
             try:
-                return snapshot_scope(service, actor, selector)
+                snapshot = snapshot_scope(service, actor, selector)
             except KnowledgeError as exc:
                 if exc.code != "CHAT_SCOPE_TOO_LARGE" or not project_turn:
                     raise
                 # Never substitute a partial or wider scope. Inventory and status
                 # remain available even when a read requires a smaller selection.
-                return ()
+                snapshot = ()
+                project_turn.scope_notice = exc.message
+            else:
+                if reading_source and reading_source not in snapshot:
+                    project_turn.scope_notice += "当前阅读资料的索引未就绪，不能据此回答。可先查项目状态或准备索引。"
+            return snapshot
 
         handle, execution_id = store.submit(actor, body.thread_id, body.client_turn_id, body.text, scope,
             body.allow_generation_cloud, browse_scope=browse_key, authorized_preset=authorized_preset,
@@ -538,11 +598,12 @@ def install_workbench_chat(app, require_actor, model):
 
             background.add_task(execute_turn, store, app.state.service, actor, handle, execution_id,
                                 body.text, selected_model, body.thread_id is not None, selector is not None,
-                                app.state.notes, body.edit_target, authorized_preset, folder=body.current_folder,
+                                app.state.notes, body.edit_target, authorized_preset,
+                                folder=selector.folder_retrieval if reading_source else body.current_folder,
                                 following=body.following_source, allow_cloud=body.allow_generation_cloud,
                                 session_guard=session_guard, expected_plan=context_key.get("expected_plan"),
                                 generation=app.state.generation, project=project, project_turn=project_turn,
-                                reading_note=body.reading_note, watch=watch)
+                                reading_source=reading_source, reading_note=body.reading_note, watch=watch)
         return JSONResponse(present(actor, handle), status_code=202, headers={"Cache-Control": "no-store"})
 
 
@@ -573,6 +634,8 @@ def install_workbench_chat(app, require_actor, model):
             bound = ProjectTurn(app, project, intent, handle["question"]) if intent else None
             if bound and "batch_refs" in spec:
                 bound.batch_refs = tuple(map(tuple, spec["batch_refs"]))
+                bound.prepare_refs = tuple(spec.get("prepare_refs", ()))
+                bound.scope_notice = spec.get("scope_notice", "")
             target = Target.model_validate(spec["edit"]) if spec["edit"] else None
             private = dict(handle, result={"task": spec["binding"]}, recovering=True)
             background.add_task(execute_turn, store, service, actor, private, execution_id, handle["question"],
@@ -580,6 +643,7 @@ def install_workbench_chat(app, require_actor, model):
                 folder=spec["folder"], following=spec["following"], allow_cloud=True,
                 session_guard=session_guard, expected_plan=spec["expected_plan"], generation=app.state.generation,
                 project=project, project_turn=bound,
+                reading_source=tuple(spec["reading_source"]) if spec.get("reading_source") else None,
                 reading_note=Target.model_validate(spec["reading_note"]) if spec.get("reading_note") else None)
         return JSONResponse(present(actor, handle), status_code=202, headers={"Cache-Control": "no-store"})
 
@@ -620,8 +684,8 @@ def install_workbench_chat(app, require_actor, model):
     def continue_project(turn_id: UUID, actor: Annotated[Actor, Depends(require_actor)]):
         from sqlalchemy import select, update
         from sqlalchemy.orm import Session
-        from .project_chat import batch_after_project
-        from .workbench_chat_store import authorize_turn, missing, owner, turns
+        from .project_chat import batch_after_preparation, batch_after_project
+        from .workbench_chat_store import authorize_turn, missing, owner, threads, turns
         from .workbench_agent_execution import complete_pending
 
         if not actor.is_owner:
@@ -631,20 +695,108 @@ def install_workbench_chat(app, require_actor, model):
         with Session(service.engine) as session, session.begin():
             row = session.execute(select(turns).where(turns.c.turn_id == key,
                 turns.c.owner_id == owner(actor)).with_for_update()).mappings().first()
-            if not row or row.status != "task_status" or not row.result.get("project_run"):
+            if not row or row.status != "task_status":
                 raise missing()
             authorize_turn(session, actor, row)
-            if row.result.get("after_project") == "batch":
-                run = row.result["project_run"]
-                result, scope = batch_after_project(service, actor, key, run["project_id"], run["id"])
+            if row.result.get("prepare_sources") or row.result.get("after_project") == "batch":
+                if row.result.get("prepare_sources"):
+                    project_id = session.scalar(select(threads.c.project_id).where(threads.c.thread_id == row.thread_id))
+                    result, scope = batch_after_preparation(service, actor, project_id, row.result)
+                    original = key
+                else:
+                    run = row.result["project_run"]
+                    original = run["id"]
+                    result, scope = batch_after_project(service, actor, key, run["project_id"], original)
                 batch = bool(result["batch_sources"])
-                complete_pending(service.engine, key, "project", run["id"], batch=key if batch else None)
+                complete_pending(service.engine, key, "project", original, batch=key if batch else None)
                 trace = dict(row.result["trace"], termination="waiting" if batch else "completed")
                 session.execute(update(turns).where(turns.c.turn_id == key).values(
                     scope=scope, result=dict(result, trace=trace), sequence=row.sequence + 1,
                     agent={"waiting": "batch" if batch else None}))
             elif "batch_sources" not in row.result:
                 raise missing()
+        return JSONResponse(present(actor, db().read(actor, key)), headers={"Cache-Control": "no-store"})
+
+    @router.post("/turns/{turn_id}/classification")
+    def classify_source(request: Request, turn_id: UUID, body: Classification,
+                        actor: Annotated[Actor, Depends(require_actor)]):
+        """Preview the one previously unread PDF in place. No synthetic user turn, no move."""
+        from sqlalchemy import update
+        from .workbench_chat_store import missing, owner, turns
+        from .workbench_organization import Preview, _model_access, _preview
+
+        if not actor.is_owner:
+            raise missing()
+        _model_access(request)
+        service, key = app.state.service, str(turn_id)
+        turn = db().read(actor, key)
+        result = turn.get("result") or {}
+        info = result.get("organization", {})
+        conflict = KnowledgeError("CHAT_PLAN_CHANGED", "整理计划或原件已变化，请重新预览。", 409)
+        if turn["status"] != "organization" or not info.get("plan_id"):
+            raise missing()
+        source = (body.file_id, body.revision_id, body.view_id)
+        if info["plan_id"] == body.request_id:
+            plan = get_plan(service, actor, body.request_id)
+            if (info.get("replaces_plan_id") != body.plan_id or len(plan["items"]) != 1
+                    or tuple(plan["items"][0].get(k) for k in SOURCE_KEYS) != source):
+                raise conflict
+            return JSONResponse(present(actor, turn), headers={"Cache-Control": "no-store"})
+        if info["plan_id"] != body.plan_id:
+            raise conflict
+        previous = get_plan(service, actor, body.plan_id)
+        if len(previous["items"]) != 1 or previous["rejected"] or previous.get("project_prefix"):
+            raise conflict
+        item = previous["items"][0]
+        if (item.get("operation") or item.get("child_plan_id") or item.get("share_client_id") or item["view_id"]
+                or not item["from_path"].lower().endswith(".pdf")
+                or (item["file_id"], item["revision_id"]) != (body.file_id, body.revision_id)):
+            raise conflict
+        check_current_source(service, actor, (source,))
+        proposal = Preview(request_id=body.request_id, prefix=previous["prefix"], intelligent=True)
+        plan = _preview(service, proposal, lambda: _model_access(request), selected=(source,), goal="按内容归类")
+        _model_access(request)
+        updated = dict(action="preview", plan_id=plan["plan_id"], replaces_plan_id=body.plan_id,
+                       message="已根据正文重新分类，请核对归属。")
+        with service.engine.begin() as conn:
+            conn.execute(update(turns).where(turns.c.turn_id == key, turns.c.owner_id == owner(actor),
+                turns.c.sequence == turn["sequence"], turns.c.status == "organization").values(
+                    result=dict(result, organization=updated), sequence=turn["sequence"] + 1))
+        current = db().read(actor, key)
+        if ((current.get("result") or {}).get("organization") or {}).get("plan_id") != body.request_id:
+            raise conflict
+        return JSONResponse(present(actor, current), headers={"Cache-Control": "no-store"})
+
+    @router.post("/turns/{turn_id}/generation-source")
+    def prepare_source(turn_id: UUID, body: ParsedSource, actor: Annotated[Actor, Depends(require_actor)]):
+        """Attach the newly parsed view to the original receipt. Never submit a generation job here."""
+        from sqlalchemy import select, update
+        from .workbench_chat_store import authorize_turn, missing, owner, turns
+
+        if not actor.is_owner:
+            raise missing()
+        service, key = app.state.service, str(turn_id)
+        with Session(service.engine) as session, session.begin():
+            row = session.execute(select(turns).where(
+                turns.c.turn_id == key, turns.c.owner_id == owner(actor)).with_for_update()).mappings().first()
+            if not row or row.status not in {"preparation_ready", "generation_ready"}:
+                raise missing()
+            authorize_turn(session, actor, row)
+            if row.status == "preparation_ready":
+                prep = row.result["preparation"]
+                if prep["action"] != "generate":
+                    raise missing()
+                ref = (prep["source"]["file_id"], prep["source"]["revision_id"], body.view_id)
+                intent = generation_source(service, actor, (ref,))
+                if not intent:
+                    raise KnowledgeError("CHAT_GENERATION_MISMATCH", "请核对这份 PDF 的版本。", 409)
+                result = dict(row.result, status="generation_ready", generation=intent)
+                del result["preparation"]
+                session.execute(update(turns).where(turns.c.turn_id == key).values(
+                    scope=[list(ref)], status="generation_ready", stage="generation_ready",
+                    result=result, sequence=row.sequence + 1))
+            elif row.result["generation"]["source"]["view_id"] != body.view_id:
+                raise KnowledgeError("CHAT_GENERATION_MISMATCH", "资料的解析版本已变化，请重新选择。", 409)
         return JSONResponse(present(actor, db().read(actor, key)), headers={"Cache-Control": "no-store"})
 
     @router.post("/turns/{turn_id}/edit-decision")

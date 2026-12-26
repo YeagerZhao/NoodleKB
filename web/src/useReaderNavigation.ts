@@ -6,7 +6,7 @@ import type { Locator } from './discoveryTransport'
 type Edition = { source: FixedSource; note: NoteDigest; section?: {line?:number;title:string} }
 type Page = {
   file: SourceFile
-  preferred?: Edition
+  preferred?: Edition & {openCurrent?:boolean}
   fixed?: FixedSource
   mode?: 'source'|'note'|'compare'
   locator?: Locator

@@ -9,18 +9,18 @@ const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&l
   .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 function formula(display: boolean) {
   const rule = display ? /^(?:\$\$[ \t]*\n?([\s\S]+?)\$\$[ \t]*(?:\n|$)|\\\[([\s\S]+?)\\\][ \t]*(?:\n|$))/ :
-    /^(?:\$(?![\s$])([^$\n]+?)\$(?![$\d])|\\\((.+?)\\\))/
+    /^(?:\$(?![\s$])([^$\n]+?)\$(?![$\d])|\\\((.+?)\\\)|\$\$([^\n]+?)\$\$|\\\[(.+?)\\\])/
   const name = display ? 'mathBlock' : 'mathInline'
   return {
     name, level: display ? 'block' as const : 'inline' as const,
     tokenizer(input: string) {
       const match = rule.exec(input)
-      return match ? {type: name, raw: match[0], expression: (match[1] || match[2]).trim()} : undefined
+      return match ? {type: name, raw: match[0], expression: (match[1] || match[2] || match[3] || match[4]).trim()} : undefined
     },
     renderer(token: Token) {
       const expression = (token as Formula).expression
       return expression.length > 5000 ? escape(expression) : katex.renderToString(expression, {
-        displayMode: display, output: 'mathml', throwOnError: false, trust: false, maxExpand: 200, maxSize: 12,
+        displayMode: display || token.raw.startsWith('$$') || token.raw.startsWith('\\['), output: 'mathml', throwOnError: false, trust: false, maxExpand: 200, maxSize: 12,
       })
     },
   }
@@ -30,7 +30,13 @@ export function renderMarkdown(markdown: string, imageUrl?: (asset: string) => s
   let n = 0
   const marker = new Marked({gfm: true, async: false})
   marker.use({
-    extensions: [formula(true), {...formula(false), start: (input: string) => input.search(/\$|\\\(/)}],
+    extensions: [
+      {...formula(true), start: (input: string) => {
+        const index=input.search(/\n(?:\$\$|\\\[)/)
+        return index<0 ? undefined : index+1
+      }},
+      {...formula(false), start: (input: string) => input.search(/\$|\\[([]/)},
+    ],
     renderer: {
       html: () => '',
       heading(token) {

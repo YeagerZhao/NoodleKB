@@ -5,14 +5,13 @@ import { api, ApiError } from './api'
 import { OutlineControls } from './OutlineControls'
 import { ArticlePane } from './ArticlePane'
 import type { ArticleJump, ArticleReference } from './ArticlePane'
-import { Icon, Segmented, Status } from './ui'
+import { Icon, Segmented } from './ui'
 import type { Locator } from './discoveryTransport'
-import { sameSource, uniqueBack } from './readerModel'
-import type { Mapping, Link, FixedSource } from './readerModel'
+import { noteLabel, pdfDirectory, sameSource, uniqueBack } from './readerModel'
+import type { Mapping, Heading, FixedSource } from './readerModel'
 
 const PdfPane = lazy(() => import('./PdfPane').then(module => ({default:module.PdfPane})))
 type ReadingMode = 'note'|'source'|'compare'
-type Heading = {id:string; title:string; line?:number; refs: Link[]}
 export function Reader({onSource, initialMode, positions, backLabel, cloud, onNoteChange, onNotesChanged, leftOpen, setLeftOpen, file, local, close, preferred, owner, fixed, locator, onEditing, onOpenDiscovery, onProposeEdit}: {
   onNotesChanged():void
   initialMode?:ReadingMode; positions?:Map<string,number>; cloud?:boolean; backLabel:string
@@ -20,14 +19,14 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
   onNoteChange?(note?:NoteDigest,source?:FixedSource,mode?:ReadingMode,section?:Heading):void
   leftOpen:boolean; setLeftOpen(open:boolean):void
   file?: SourceFile; local?: {name:string; markdown:string}; close(): void; owner?:boolean;
-  preferred?:{source:FixedSource; note:NoteDigest}; fixed?:FixedSource; locator?:Locator; onEditing?(edit:boolean):void; onOpenDiscovery?():void;
+  preferred?:{source:FixedSource; note:NoteDigest; openCurrent?:boolean}; fixed?:FixedSource; locator?:Locator; onEditing?(edit:boolean):void; onOpenDiscovery?():void;
   onProposeEdit?(note:NoteDigest, source:FixedSource, section?:Heading):void
 }) {
   const [source,setSource] = useState<FixedRead>()
   const [notes,setNotes] = useState<NoteDigest[]>([])
   const [note,setNote] = useState<SavedNote>()
   const [noteId,setNoteId] = useState(preferred?.note.note_id || '')
-  const [revision,setRevision] = useState(preferred?.note.revision_id || '')
+  const [revision,setRevision] = useState(preferred?.openCurrent ? '' : preferred?.note.revision_id || '')
   const [query,setQuery] = useState('')
   const [canEdit,setCanEdit] = useState<boolean>()
   const [history,setHistory] = useState<Revision[]>([])
@@ -47,7 +46,7 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
   const dirty = edit!==undefined && edit!==note?.markdown
   const [lineRequest,setLineRequest] = useState<{start:number; end:number; serial:number}>()
   const [excerpt,setExcerpt] = useState<{start:number; end:number; text:string}>()
-  const [mode,setMode] = useState<ReadingMode>(initialMode ?? (locator || !preferred ? 'source' : 'note'))
+  const [mode,setMode] = useState<ReadingMode>(initialMode ?? (preferred && (!locator || locator.note_line) ? 'note' : 'source'))
   const [optionsOpen,setOptionsOpen] = useState(false)
   const [headings,setHeadings] = useState<Heading[]>([])
   const [sourceHeadings,setSourceHeadings] = useState<Heading[]>([])
@@ -94,20 +93,23 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
     return () => cancel.abort()
   }, [file, isPdf, preferred, reload, fixed,onSource, locator])
   useEffect(() => {
-    const current = notes.find(item => item.note_id === noteId)
-    const target = current || (noteId === preferred?.note.note_id ? preferred.note : undefined)
-    const selected = target && { ...target, revision_id: revision || target.revision_id }
     setNote(undefined); setHeadings([]); setNotice(''); setNoteJump(undefined); setManualMap({}); setActiveHeading('')
-    if (!selected || !source) return
+    if (!noteId || !source) return
     const cancel = new AbortController()
-    api.savedNote(selected, cancel.signal).then(result => {
+    // Only citations and explicitly chosen history pin a revision. The saved
+    // note ID stays stable even if this source has several independent notes.
+    api.savedNote({note_id:noteId,revision_id:revision}, cancel.signal).then(result => {
       if (cancel.signal.aborted) return
       if (!sameSource(source,{file_id:result.source_file_id, revision_id:result.source_revision_id,
         view_id:result.source_view_id})) { setNotice('笔记和原文的修订不一致，无法对照。'); return }
       setNote(result)
+      if (locator?.note_line && !initialMode && preferred?.note.note_id===result.note_id &&
+          preferred.note.revision_id===result.revision_id) {
+        setNoteJump({line:locator.note_line,serial:++sequence.current})
+      }
     }).catch(error => { if (!cancel.signal.aborted) setNotice(error instanceof ApiError ? error.message : '暂时无法打开笔记。') })
     return () => cancel.abort()
-  }, [noteId, notes, source, revision, preferred])
+  }, [noteId, source, revision, preferred, locator, initialMode])
   const reportNote=useRef(onNoteChange)
   reportNote.current=onNoteChange
   useEffect(()=>{
@@ -232,15 +234,28 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
     return [...pages]
   }
   const mapping: Mapping = {}
+  const pdfPages: Record<string,number[]> = {}
   const byPosition = new Map<number, number>()
   if (note && source) for (const heading of headings) {
     const pinned=manualMap[heading.id]
     const candidates = typeof pinned==='number' && valid(pinned) ? [pinned] : !heading.refs.length ? manifestPage(heading) : [...new Set(heading.refs.filter(r => sameSource(source,r.scope) &&
       r.kind === (isPdf ? 'page' : 'line') && valid(r.value)).map(r => r.value))]
+    if(isPdf){
+      const verified=heading.line&&note.pdf_outline?.[heading.line]
+      pdfPages[heading.id]=pinned||heading.refs.length||!verified?candidates:verified.filter(valid)
+    }
     for (const value of candidates) byPosition.set(value, (byPosition.get(value) || 0) + 1)
     if (candidates.length === 1) mapping[heading.id] = candidates[0]
   }
-  for (const [id, value] of Object.entries(mapping)) if (byPosition.get(value) !== 1) delete mapping[id]
+  const directory=isPdf&&note ? pdfDirectory(headings,pdfPages) : undefined
+  if(directory){
+    // The chapter and its subsection often share a page. Use the same
+    // unambiguous subsection as the PDF outline for two-way scrolling.
+    for(const [id,pages] of Object.entries(pdfPages)){
+      if(pages.length===1 && directory.active(pages[0])===id) mapping[id]=pages[0]
+      else delete mapping[id]
+    }
+  }else for (const [id, value] of Object.entries(mapping)) if (byPosition.get(value) !== 1) delete mapping[id]
   function toSource(value: number) {
     if (!valid(value)) return
     if (isPdf) setPdfJump({page:value,serial:++sequence.current})
@@ -277,16 +292,22 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
     <header className="reader-top">
       <button className="reader-back" aria-label={backLabel} title={backLabel} disabled={saving} onClick={()=>{if(leaveEdit())close()}}><Icon name="back" /></button>
       {(local || source) && <OutlineControls id="reader-outline" open={leftOpen} onToggle={()=>setLeftOpen(!leftOpen)}
-        label={isPdf && !showNote?'页码':'目录'}/>}
-      <h1 title={showNote ? note?.title+' · '+title : title}>{showNote && note?.title || title?.split('/').at(-1)}</h1>
-      {showNote && note && <span className={'version-label'+(historical?' historical':'')} role="status">
-        {historical?'历史版本 · ':savedRevision===note.revision_id?'已保存 · ':''}第 {note.version} 版
-        {historical && <button type="button" onClick={()=>setRevision('')}>回到最新版</button>}
+        label={isPdf && !showNote&&!directory?'页码':'目录'}/>}
+      <h1 title={showNote && note?.title ? noteLabel(note.title)+' · '+title : title}>{showNote && note?.title ? noteLabel(note.title) : title?.split('/').at(-1)}</h1>
+      {showNote && note && (historical || savedRevision===note.revision_id) && <span className={'version-label'+(historical?' historical':'')} role="status">
+        {historical ? <>历史版本 · 第 {note.version} 版 <button type="button" onClick={()=>setRevision('')}>回到最新版</button></> : '已保存'}
       </span>}
       {notes.length>1 && <button type="button" className="choose-note" aria-expanded={optionsOpen}
         onClick={()=>setOptionsOpen(value=>!value)}>{note?'切换笔记':'选择笔记'}<Icon name="down" size={13}/></button>}
       {note && <Segmented<'note'|'source'|'compare'> className="reader-mode" label="阅读视图" value={mode}
-        onChange={next=>{setMode(next);setFinding(false)}} options={[{value:'note',label:'笔记'},{value:'source',label:isPdf?'PDF':'原文'},{value:'compare',label:'对照'}]} />}
+        onChange={next=>{
+          // The start of a multi-page section is useful for opening a PDF,
+          // but is not a one-to-one scroll binding.
+          const anchor=directory?.targets[activeHeading]
+          if(mode==='note' && anchor && (next==='source'||(next==='compare'&&sync)))toSource(anchor.page)
+          setMode(next)
+          setFinding(false)
+        }} options={[{value:'note',label:'笔记'},{value:'source',label:isPdf?'PDF':'原文'},{value:'compare',label:'对照'}]} />}
       {showSource && isPdf && count>0 && <PageJump current={position} count={count} jump={page=>{
         toSource(page);sourceMoved(page,true)
       }}/>}
@@ -319,7 +340,6 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
         setManualMap(items=>({...items,[activeHeading]:position}))
       }} title="只在当前阅读会话生效">绑定当前小节</button>}
       {Object.keys(manualMap).length>0 && <button onClick={()=>setManualMap({})}>清除本次手动绑定</button>}
-      <Status tone="success">已保存 · 第 {note.version} 版</Status>
       {isPdf && note.assembly_manifest?.source_pages?.some(valid) && <label>出处页
         <select value="" onChange={e=>{if (mode !== 'compare') setMode('source');toSource(Number(e.target.value))}}>
           <option value="">跳到原文</option>
@@ -343,7 +363,7 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
     </div>}
     {edit!==undefined && <form ref={editForm} className="note-edit" onSubmit={event=>{event.preventDefault();void saveEdit()}}>
       <label>编辑 Markdown 正文 · {note?.title}<textarea autoFocus value={edit} onChange={e=>setEdit(e.target.value)} disabled={saving} rows={13}/></label>
-      <button className="primary" disabled={saving || !edit.trim() || edit===note?.markdown} title="Ctrl+S 或 ⌘S">{saving?'保存中…':'保存新版本'}</button>
+      <button className="primary" disabled={saving || !edit.trim() || edit===note?.markdown} title="Ctrl+S 或 ⌘S">{saving?'保存中…':'保存'}</button>
       <button type="button" disabled={saving} onClick={leaveEdit}>不保存并退出编辑</button>
       <span role="status">{dirty && !saving?'有未保存的修改 · Ctrl+S 保存':''}</span>
     </form>}
@@ -363,7 +383,7 @@ export function Reader({onSource, initialMode, positions, backLabel, cloud, onNo
             if (sync && mode === 'compare' && manual && mapping[heading.id]) toSource(mapping[heading.id])
           }} />}
         {isPdf ? <Suspense fallback={showSource && <p role="status">正在打开 PDF…</p>}>
-          <PdfPane positions={positions} positionKey={sourceKey} navOpen={leftOpen} setNavOpen={setLeftOpen} hidden={!showSource} showOutline={!showNote} key={source.view_id} url={api.pdf(source)} jump={pdfJump} onCurrent={sourceMoved} onCount={setCount} />
+          <PdfPane directory={directory} positions={positions} positionKey={sourceKey} navOpen={leftOpen} setNavOpen={setLeftOpen} hidden={!showSource} showOutline={!showNote} key={source.view_id} url={api.pdf(source)} jump={pdfJump} onCurrent={sourceMoved} onCount={setCount} />
         </Suspense>
           : <ArticlePane {...findProps} finding={finding && !showNote} positions={positions} positionKey={sourceKey} navOpen={leftOpen} setNavOpen={setLeftOpen} hidden={!showSource} showOutline={!showNote} key={source.view_id} label="Markdown 原文" markdown={source.text}
             jump={sourceJump} onHeadings={setSourceHeadings} onReference={onReference}

@@ -171,6 +171,19 @@ test('an explicit note edit cannot inherit the folder, reading pane or a previou
   })
 })
 
+test('opening a citation in a project keeps the whole project searchable until the user pins a file', () => {
+  const folder='sources/courses'
+  assert.deepEqual(wire(conversationScope([], undefined, folder, true, undefined, reader)), {
+    selected_sources:[], current_folder:folder, reading_source:reader
+  })
+  assert.deepEqual(wire(conversationScope([pinned], undefined, folder, false, undefined, reader)), {
+    selected_sources:[pinned], current_folder:folder
+  })
+  assert.deepEqual(wire(conversationScope([], undefined, folder, true, pinned, reader)), {
+    selected_sources:[pinned]
+  })
+})
+
 test('a compound answer and a status check share one plan, while a new thread starts clean', () => {
   const initial={status:'organization',result:{organization:{plan_id:'old'}}}
   const check={status:'organization',result:{organization:{plan_id:'old'}}}

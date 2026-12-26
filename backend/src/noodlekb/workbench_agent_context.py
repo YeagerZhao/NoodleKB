@@ -31,7 +31,7 @@ class TurnContext:
     scanned: int
 
     @classmethod
-    def build(cls, scope, rows, question):
+    def build(cls, scope, rows, question, *, project=False):
         recent, older, anchors, previous = [], [], {}, []
         terms = _terms(question)
         # Keep the beginning of the window and the two most relevant old exchanges.
@@ -46,6 +46,16 @@ class TurnContext:
                 continue
             entry = {"question": _clip(row["question"], 120 if old else 240),
                      "answer": _clip(row["answer"], 140 if old else 320)}
+            # Only project browsing exposes source numbers to the decision model.
+            # The store has checked source versions and remapped any previous focus.
+            if project:
+                focus = [i for i in row.get("focus", ()) if type(i) is int and 1 <= i <= len(scope)]
+                if focus:
+                    entry["focus"] = focus
+                cited = {tuple(e.get(k) for k in SOURCE_KEYS) for e in row.get("evidence") or ()}
+                sources = [i for i, ref in enumerate(scope, 1) if ref in cited]
+                if sources or focus:
+                    entry["sources"] = sources or focus
             first, extra = {}, []
             for e in row.get("evidence") or ():
                 ref = tuple(e.get(k) for k in SOURCE_KEYS)
@@ -78,6 +88,29 @@ class TurnContext:
             (older if old else recent).append(entry)
         return cls(scope, recent, older, anchors, previous, len(rows))
 
+    def narrow(self, scope):
+        """Keep relevant turns and locator IDs without carrying outside evidence into a focused read."""
+        selected = {i for i, ref in enumerate(self.scope, 1) if ref in scope}
+        anchors = {key: hits for key, refs in self.anchors.items()
+                   if (hits := [ref for ref in refs if ref[0] in scope])}
+
+        def retain(rows):
+            kept = []
+            for row in rows:
+                sources = set(row.get("sources", ()))
+                if not sources & selected:
+                    continue
+                # A past answer may combine several documents. Only its question
+                # and the still eligible locators transfer to a smaller selection.
+                copy = {"question": row["question"], "answer": row["answer"] if sources <= selected else ""}
+                if row.get("anchor") in anchors:
+                    copy["anchor"] = row["anchor"]
+                kept.append(copy)
+            return kept
+
+        return TurnContext(scope, retain(self.recent), retain(self.older), anchors,
+                           [ref for ref in self.previous if ref[0] in scope], self.scanned)
+
     def decision(self, runtime):
         context = dict(selected_count=len(self.scope), following=runtime.following,
                        directory_scope=runtime.browse, previous_plan=bool(runtime.previous),
@@ -89,7 +122,8 @@ class TurnContext:
         return context
 
     def answer_history(self, anchor=None):
-        history = self.older + self.recent
+        # The answering model receives its own source numbers for current evidence.
+        history = [{k: v for k, v in row.items() if k not in {"focus", "sources"}} for row in self.older + self.recent]
         if anchor is None:
             return history
         # The chosen antecedent is retained longest under budget pressure.

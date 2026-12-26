@@ -17,7 +17,7 @@ export type Preparation = {revision_id:string;view_id:string|null;status:string;
   parse:{job_id:string;status:string;allowed:boolean;error:string|null;retryable:boolean}|null}
 export type NoteDigest = {note_id:string; revision_id:string; title:string}
 export type SavedNote = NoteDigest & {
-  source_stale?:boolean; assembly_manifest?:{source_pages?:number[]
+  source_stale?:boolean; pdf_outline?:Record<number,number[]>; assembly_manifest?:{source_pages?:number[]
     sections?:{title:string;atom_keys:string[]}[];atoms?:{atom_key:string;evidence_ids:string[]}[]}|null; relative_path:string; version:number; source_scope:Record<string, unknown>; markdown:string; source_file_id:string; source_revision_id:string; source_view_id:string
 }
 export type Kind = 'auto' | 'lecture' | 'paper'
@@ -85,8 +85,9 @@ export const api = {
     }),{signal}),
   sourceNotes: (source:FixedSource, signal:AbortSignal) => request<NoteDigest[]>(
     sourceBase(source)+'/notes?'+fixedParams(source), {signal}),
-  savedNote: (note:NoteDigest, signal:AbortSignal) => request<SavedNote>(
-    '/v1/notes/'+encodeURIComponent(note.note_id)+'?'+new URLSearchParams({revision_id:note.revision_id}), {signal}),
+  savedNote: (note:{note_id:string;revision_id?:string}, signal:AbortSignal) => request<SavedNote>(
+    '/v1/notes/'+encodeURIComponent(note.note_id)+'?'+new URLSearchParams({
+      ...(note.revision_id ? {revision_id:note.revision_id} : {}),include_outline:'true'}), {signal}),
   preview: (id:string, kind:Kind, signal:AbortSignal) => request<Preview>(generation+'/preview',
     {...json('POST',{source_file_id:id,document_kind:kind}),signal}),
   generate: (body:GenerationRequest) => request<Generation>(generation,{...json('POST',body),signal:AbortSignal.timeout(15000)}),
@@ -94,8 +95,9 @@ export const api = {
     json('POST',{turn,items,allow_visual_cloud:true,allow_text_cloud:true})),
   generationByKey: (key:string, signal:AbortSignal) => request<Generation>(
     generation+'?'+new URLSearchParams({idempotency_key:key}),{signal:pollSignal(signal)}),
-  generationHistory: (signal:AbortSignal,project?:string) => request<GenerationSummary[]>(
-    '/v1/workbench/generation-history'+(project?'?'+new URLSearchParams({project_id:project}):''),{signal}),
+  generationHistory: (signal:AbortSignal,project?:string,offset=0,limit=12) => request<GenerationSummary[]>(
+    '/v1/workbench/generation-history?'+new URLSearchParams({...(project?{project_id:project}:{}),
+      offset:String(offset),limit:String(limit)}),{signal}),
   generation: (id:string, signal:AbortSignal) => request<Generation>(task(id),{signal:pollSignal(signal)}),
   resume: (id:string, restart?:string) => request<Generation>(
     task(id)+'/resume'+(restart ? '?restart_blocked='+encodeURIComponent(restart) : ''),{method:'POST'}),

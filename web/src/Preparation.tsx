@@ -27,12 +27,12 @@ export function SyncLibrary({busy,refresh}:{busy:boolean;refresh():Promise<void>
     <dialog ref={dialog} className="sync-dialog" aria-label="同步资料目录"
       onCancel={e=>{if(running)e.preventDefault()}}>
       <h2>同步资料目录</h2>
-      {!report && !error && <p>扫描配置的整个资料目录及子目录，登记 Markdown 和 PDF 的新增与变更，核对移动和缺失文件。缺失的资料可能会从列表撤回。新 PDF 等待你启动解析，不会自动上传。</p>}
+      {!report && !error && <p>扫描配置的整个资料目录及子目录，登记 Markdown 和 PDF 的新增与变更，核对移动和缺失文件。缺失的资料可能会从列表撤回。点击生成笔记时会按需解析和建索引。</p>}
       {report && <div role="status">
         <strong>{report.status==='completed'&&!report.pending&&!report.failed?'同步完成':'部分资料需要检查'}</strong>
         <p>已处理 {report.success} 份 · 撤回 {report.withdrawn} 份 · 待确认 {report.pending} 份 · 失败 {report.failed} 份</p>
         {report.errors.map(item=><p key={item.path}>{item.path} · {item.code}</p>)}
-        <p>待处理资料可点击“准备”。已可阅读的资料可从“更多操作”检查索引。</p>
+        <p>新 PDF 可以直接生成笔记，或请右侧助手整理收件箱。</p>
       </div>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="prepare-actions">
@@ -44,12 +44,12 @@ export function SyncLibrary({busy,refresh}:{busy:boolean;refresh():Promise<void>
   </>
 }
 
-function parsing(state:Preparation) {
+export function parsing(state:Preparation) {
   const job=state.parse
   return job?.allowed && ['QUEUED','RESERVING','UPLOADING','POLLING'].includes(job.status) && state.parser
 }
 
-function nextAction(state:Preparation|undefined,cloud:boolean):PrepareAction|undefined {
+export function nextAction(state:Preparation|undefined,cloud:boolean):PrepareAction|undefined {
   if (!state) return
   if (!state.view_id) {
     if (!cloud || !state.parser || !state.parse) return

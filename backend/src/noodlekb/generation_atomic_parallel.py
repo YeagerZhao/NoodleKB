@@ -53,6 +53,11 @@ def read_outline(service, revision_id):
     return rows
 
 
+def reader_blocks(sections):
+    """Frozen subsection identities shared by the writer and the PDF reader."""
+    return {f"sub-{i:02}-{canonical_hash(v)[:12]}": v for i, v in enumerate(sections, 1)}
+
+
 def compile_outline(outline, material):
     """Derive one compatible execution task per Atomic and reader block labels."""
     if not isinstance(outline, dict):
@@ -66,7 +71,7 @@ def compile_outline(outline, material):
     rows, labels = [], {}
     for a in checked["atomics"]:
         key = a["atomic_key"]
-        children = {f"sub-{i:02}-{canonical_hash(v)[:12]}": v for i, v in enumerate(a["sections"], 1)}
+        children = reader_blocks(a["sections"])
         labels[key] = children
         task = {"atom_key": key, "title": a["title"], "block_keys": list(children) or ["body"],
                 "primary_unit_ids": a["primary_unit_ids"], "shared_unit_ids": a["shared_unit_ids"]}

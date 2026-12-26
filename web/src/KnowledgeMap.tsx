@@ -190,7 +190,7 @@ function MapDialog({owner,folder,selectedId,onOpen,close}:Props & {close:()=>voi
 export function KnowledgeMap(props:Props) {
   const [open,setOpen]=useState(false)
   return <>
-    <button type="button" className="quiet-button" aria-haspopup="dialog" onClick={()=>setOpen(true)}>知识导航</button>
+    <button type="button" className="quiet-button" aria-haspopup="dialog" onClick={()=>setOpen(true)}>共享导航</button>
     {open && createPortal(<MapDialog {...props} close={()=>setOpen(false)}/>,document.body)}
   </>
 }

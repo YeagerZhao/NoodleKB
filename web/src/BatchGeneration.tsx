@@ -7,13 +7,14 @@ import {failureText} from './projectService'
 import {DraftPreview,generationStages} from './GenerateBar'
 import {generationActions} from './generationActions'
 
-type Item = {source:Evidence;key:string;path:string;kind:Kind;preview?:Preview;job?:Generation;
+type Item = {source:BatchSource;key:string;path:string;kind:Kind;preview?:Preview;job?:Generation;
   existing?:number;error?:string;uncertain?:boolean;excluded?:boolean}
-type BatchSource=Evidence & {confirmed_kind?:Kind;confirmed_path?:string}
+type BatchSource=Evidence & {confirmed_kind?:Kind;confirmed_path?:string;generation_intent?:'missing'|'new';prior_note?:string}
 function batchItem(source:BatchSource,turn:string):Item {
   const title=fileName(source.relative_path || source.file_id).replace(/\.pdf$/i,'')
+  const suffix=source.generation_intent==='new'||source.prior_note ? '-'+turn.slice(0,8) : ''
   return {source,key:'batch:'+turn+':'+source.file_id,kind:source.confirmed_kind??'auto',
-    path:source.confirmed_path??('notes/'+title+'-学习笔记.md')}
+    path:source.confirmed_path??('notes/'+title+'-学习笔记'+suffix+'.md')}
 }
 
 function checkedJob(item:Item,job:Generation) {
@@ -41,8 +42,12 @@ async function inspect(item:Item,signal:AbortSignal):Promise<Item> {
     if(item.job)return checkedJob(item,await api.generation(item.job.job_id,signal))
     try {return checkedJob(item,await api.generationByKey(item.key,signal))}
     catch(e) {if(!(e instanceof ApiError && e.status===404))throw e}
-    const existing=await api.sourceNotes(item.source,signal)
-    if(existing.length)return {...item,existing:existing.length,error:undefined}
+    // A linked chapter is not a whole-PDF note. For explicit project requests
+    // the server checks coverage again under the source lock on submission.
+    if(!item.source.generation_intent){
+      const existing=await api.sourceNotes(item.source,signal)
+      if(existing.length)return {...item,existing:existing.length,error:undefined}
+    }
     const preview=await api.preview(item.source.file_id,item.kind,signal)
     if(!sameSource(item.source,preview.source))throw new Error('原文版本有变化，请重新选择。')
     return {...item,preview,error:undefined,uncertain:false}
@@ -58,6 +63,7 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
   const [update,setUpdate]=useState(0)
   const active=useRef(new AbortController())
   const savedCount=items.filter(row=>saved(row.job)).length
+  const intent=items[0]?.source.generation_intent
   useEffect(()=>{if(savedCount)changed()},[savedCount])
   // The preview is read-only. Reopening this panel never submits paid work.
   useEffect(()=>{
@@ -141,20 +147,21 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
   }
   if(draft)return <DraftPreview {...draft} close={()=>setDraft(undefined)}/>
   return <section className="batch-notes">
-    <p>清单共 {items.length} 份 PDF。可勾选本次要生成的资料，已有来源笔记的将跳过。确认后由后台逐份受理，可在任务记录中查看。生成会向已授权服务发送正文和必要页图。</p>
+    {targets.length>0 && <p>{intent==='new'?'另存新笔记，保留原稿。':
+      intent==='missing'?'仅补缺少整篇笔记的资料。':'已有笔记的资料会跳过。'}会使用已授权的模型处理正文和必要页图。</p>}
     <ul>{items.map(row=>{
       const {job,source}=row
       const label=fileName(source.relative_path||source.file_id)
       return <li key={row.key}>
-        {ready(row)?<label><input type="checkbox" checked={!row.excluded} disabled={busy}
+        {items.length>1&&ready(row)?<label><input type="checkbox" checked={!row.excluded} disabled={busy}
           onChange={e=>replace({...row,excluded:!e.currentTarget.checked})}/> <strong>{label}</strong></label>:<strong>{label}</strong>}
+        {source.prior_note&&!job&&<small>已有{source.prior_note}</small>}
         {row.existing ? <p>原版本已有 {row.existing} 篇笔记，跳过生成。</p> : job ? <>
           <p role="status">{jobLabel(job)}
-            {job.elapsed_seconds!=null && ' · '+job.elapsed_seconds.toFixed(1)+' 秒'}　任务 {job.job_id.slice(0,8)}</p>
+            {job.elapsed_seconds!=null && ' · '+job.elapsed_seconds.toFixed(1)+' 秒'}</p>
           {!!job.timing?.stages.length && <small>{job.timing.stages.map(s=>(generationStages[s.key]||s.key)+' '+s.seconds.toFixed(1)+' 秒').join(' · ')}</small>}
-          {saved(job)&&<button type="button" onClick={()=>open({...source,note_id:job.result!.note_id,note_revision_id:job.result!.revision_id})}>打开已保存笔记</button>}
+          {saved(job)&&<button type="button" onClick={()=>open({...source,note_id:job.result!.note_id,note_revision_id:job.result!.revision_id,openCurrent:true})}>打开笔记</button>}
           {generationActions(job).draft && <>
-            {job.diagnostics?.feedback.map((line,i)=><small key={i}>{line}</small>)}
             <button type="button" disabled={busy||!!row.error} onClick={()=>void readDraft(row,label)}>查看未保存草稿</button>
           </>}
           {generationActions(job).resume && <button type="button" disabled={busy||!cloud} onClick={()=>void resume(row)}>继续此任务</button>}
@@ -170,8 +177,10 @@ export function BatchGeneration({sources,turn,open,changed,cloud}:{
     })}</ul>
     {collision && <p role="alert" className="error">保存路径重复，请分别指定不同的路径。</p>}
     {!busy&&missing>0&&<p role="status">尚有 {missing} 份未通过核对，本次不提交这些资料。</p>}
-    <div className="project-flex"><button type="button" disabled={busy} onClick={()=>setUpdate(v=>v+1)}>{busy?'正在核对…':'重新核对'}</button>
+    <div className="project-flex">
+      {busy&&<span role="status">正在核对…</span>}
+      {items.some(row=>row.error || row.uncertain)&&<button type="button" disabled={busy} onClick={()=>setUpdate(v=>v+1)}>重新核对</button>}
       {targets.length>0 && <button type="button" className="primary" disabled={busy||!cloud||collision} onClick={()=>void submit()}>确认生成 {targets.length} 份</button>}
-      <span>已保存 {savedCount} 份</span></div>
+      {items.length>1 && savedCount>0 && <span>已保存 {savedCount} 份</span>}</div>
   </section>
 }

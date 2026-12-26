@@ -1,14 +1,15 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api, ApiError } from './api'
 import type { Generation, NoteDigest, SourceFile } from './api'
-import { asEvidence, chatTracking, recentChats, decideEdit, resumeAgent, status as getAgentTurn, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
-import type { ChatInput, ChatPreset, ChatTurn, GenerationIntent, EditDecision, EditProposal, ToolStep } from './workbenchChatTransport'
-import { generationStages } from './GenerateBar'
+import { asEvidence, classifyForTurn, pinnedChatSources, rememberChatSources, prepareGenerationSource, chatTracking, recentChats, decideEdit, resumeAgent, status as getAgentTurn, getReceipt, getThread, submitChat, trackChat, watchChat } from './workbenchChatTransport'
+import type { ChatInput, ChatPreset, ChatTurn, EditDecision, EditProposal, ToolStep } from './workbenchChatTransport'
+import { IndexAction, prepareFile } from './PrepareSource'
+import { GenerationCard, generationStages } from './GenerateBar'
 import type { FixedSource } from './readerModel'
-import { sameSource } from './readerModel'
+import { noteLabel, sameSource } from './readerModel'
 import type { Evidence } from './discoveryTransport'
-import { canOpen, fileName } from './LibraryHome'
-import type { Organization } from './organization'
+import { canOpen, fileName, isPdf } from './LibraryHome'
+import type { Organization, PlanItem } from './organization'
 import { inbox } from './organization'
 import { autoOrigin, chatRetrieval, citationText, continuationInput, conversationScope, decisionResult, entryLink, expectedPlanId,
   goalStates, lastPlanTurn, resumeReadiness, retrievalLabel, statusNoteLink, traceEnding, upsertChatTurn } from './chatRuntime'
@@ -16,25 +17,27 @@ import type { ReactNode } from 'react'
 import { OrganizationPanel } from './OrganizationPanel'
 import { Icon, Status } from './ui'
 import { createPortal } from 'react-dom'
-import { ProjectReport } from './ProjectRuns'
+import { ProjectPlanPreview, ProjectReport } from './ProjectRuns'
 import { ProjectThreads, type SpacePanel } from './ProjectSpace'
 import type { Project } from './projectService'
 
 const ChatMarkdown=lazy(()=>import('./ChatMarkdown'))
 
-const stages: Record<string,string> = {accepted:'已提交',resolving:'正在理解问题',searching:'正在检索选定资料',
+const stages: Record<string,string> = {accepted:'已提交',resolving:'正在理解问题',searching:'正在检索资料',
   reading:'正在回读固定原页',answering:'正在根据证据回答',planning_edit:'正在选择修改步骤',
   reading_section:'正在读取目标小节',preparing_edit:'正在生成改动预览',organizing:'正在核对并整理原件',
   checking_plan:'正在查询整理记录',selecting_sources:'正在确认本次资料'}
 const stepNames:Record<string,string>={accepted:'接收请求',resolving:'理解问题',searching:'检索资料',reading:'回读原文',
   answering:'生成回答',planning_edit:'选择工具',reading_section:'读取小节',preparing_edit:'准备预览',
   organizing:'整理原件',checking_plan:'查询计划',selecting_sources:'确认资料'}
-const states: Record<string,string> = {partial:'部分有据，尚未核对完整',insufficient:'选定资料没有足够证据',
+const states: Record<string,string> = {insufficient:'选定资料没有足够证据',
   needs_clarification:'请明确资料、问题或页码',unsupported:'暂不支持这个操作',
   no_matches:'没有找到匹配的资料或笔记。',
   forbidden:'这轮所用的资料已不可访问',interrupted:'本轮执行已中断，可发起新一轮',failed:'本轮未能完成'}
 const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改的单节或缺少有效证据，请说得更具体。',
   select_sources:'请先选择资料、文件夹或全库，再输入问题。',
+  select_page_source:'想看哪份 PDF？请告诉我课件名称和页码。',
+  invalid_page:'这份 PDF 没有这一页，请核对页码。',
   CHAT_PLAN_MISSING:'本对话没有可接续的整理计划。请先预览整理收件箱。',
   CHAT_PLAN_POSITION:'请按本次整理计划的编号指定原件。',
   CHAT_PLAN_SCOPE:'请核对当前资料范围和上一次整理的目录。',
@@ -51,18 +54,20 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
   CHAT_EDIT_FORMULA:'未能保留公式，请手动检查该节。原稿未改动。',
   CHAT_EDIT_LENGTH:'改写未满足篇幅或句数要求。原稿未改动，请重新提出修改要求。',
   CHAT_CONTINUE_SCOPE:'请清除目录、全库或多选范围，再指定一份原文。',
-  CHAT_CONTINUE_UNSAVED:'上次生成还没有保存回执，请先在底栏检查任务。',
+  CHAT_CONTINUE_UNSAVED:'笔记暂未保存，可在生成消息或「生成记录」里查看进度。',
   CHAT_CONTINUE_PENDING:'请先确认或拒绝上一次修改预览。',
-  CHAT_CONTINUE_MISSING:'本对话没有对应的已保存笔记。请打开目标笔记，从“更多”发起修改。',
-  CHAT_CONTINUE_AMBIGUOUS:'本对话有多篇候选。请打开目标笔记，从“更多”发起修改。',
+  CHAT_CONTINUE_MISSING:'暂时没找到对应的笔记。可以从项目笔记打开后继续。',
+  CHAT_CONTINUE_AMBIGUOUS:'这份资料有多篇笔记。请打开想看的那一篇，再接着问。',
   NOTE_EXTERNAL_CHANGE:'磁盘上的笔记已变化，请重新核对内容。',
-  select_generation_pdf:'请只加入一份已解析的 PDF，再发送“生成笔记”。',
+  select_generation_pdf:'请选择一份 PDF 后再试。',
   generation_owner_only:'只有资料库所有者可以发起笔记生成。',
-  CHAT_EDIT_SECTION:'请指定一个不含子节、图片或复杂块的正文小节。',
+  CHAT_EDIT_SECTION:'请指定要修改的正文标题或序号。',
+  CHAT_EDIT_STRUCTURE:'这一节包含无法安全改写的内容，请选中有普通正文的小节。图片和公式会保留原样。',
+  CHAT_EDIT_TOO_LONG:'这一节较长，请直接说出其中一个小标题再修改。',
   CHAT_EDIT_NO_CHANGE:'没有需要保存的改动。', CHAT_EDIT_BUDGET:'本轮已达到工具调用上限，没有修改笔记。',
   CHAT_EDIT_REPEAT:'工具动作重复，本轮已停止，没有修改笔记。',
   CHAT_EDIT_SOURCE:'请选择这份笔记对应的同版原文。',
-  CHAT_EDIT_PATCH:'小节或引用未通过校验，原稿未改动。请从笔记的“更多”重新发起，写明小节标题和原文页码。',
+  CHAT_EDIT_PATCH:'小节或引用未通过校验，原稿未改动。请指定一个更小的段落再试。',
   NOTE_VERSION_CONFLICT:'笔记版本已变，请重新打开后再生成预览。',scope_empty:'这个范围没有可检索的资料。',
   WORKBENCH_SCOPE_CHANGED:'范围或索引已变化，请重新选择后重试。',
   WORKBENCH_INDEX_NOT_READY:'选定的资料还没完成索引。',CHAT_MODEL_UNAVAILABLE:'问答模型未启用或未获得外发许可。',
@@ -72,15 +77,15 @@ const issues: Record<string,string> = {CHAT_EDIT_CLARIFY:'还不能确定要改�
   EVIDENCE_NOT_AUTHORIZED:'服务端尚未允许发送正文判断证据。',
   PLAN_NOT_CONFIGURED:'未配置问题规划服务。',RERANK_NOT_CONFIGURED:'未配置正文重排服务。',
   EVIDENCE_NOT_CONFIGURED:'未配置证据判断服务。',
-  CHAT_MODEL_FAILED:'模型服务未完成请求，请稍后重试。',CHAT_MODEL_CONTRACT:'无法验证模型返回的格式。',
+  CHAT_MODEL_FAILED:'模型服务未完成请求，请稍后重试。',CHAT_MODEL_CONTRACT:'助手没能给出可执行的下一步。请先核对本轮操作记录，再说明要处理的资料或小节。',
   CHAT_MODEL_TIMEOUT:'问答模型响应超时。',CHAT_MODEL_RATE_LIMITED:'问答模型暂时限流，请稍后重试。',
   CHAT_MODEL_INPUT_BUDGET:'本轮超出输入预算，请缩小范围。'}
 type Selected = { ref: FixedSource; label: string }
-const labels: Record<string,string> = {read_note_section:'读笔记小节',read_source_page:'读原页',
+const labels: Record<string,string> = {partial:'部分完成',read_note_section:'读笔记小节',read_source_page:'读原页',
   agent_step:'主助手决策',finish:'结束本轮',files:'列文件清单',notes:'查关联笔记',lookup:'查关键词',
-  filter:'筛选文件',overview:'概述资料开头',note:'阅读笔记',page:'打开原页',
+  filter:'筛选文件',overview:'概述资料开头',note:'阅读笔记',note_answer:'根据笔记回答',page:'打开原页',
   find_items:'查找资料和笔记',read_content:'读取正文',get_task_status:'查询任务状态',
-  prepare_generation:'准备笔记生成',plan_organization:'规划整理',task_status:'已查回任务状态',
+  prepare_index:'准备原文索引',index_ready:'可建索引',preparation_ready:'等待准备原文',prepare_generation:'准备笔记生成',plan_organization:'规划整理',task_status:'已查回任务状态',
   waiting:'等待正式保存',running:'正在执行',blocked:'暂时无法接续',cancelled:'已取消',saved:'已保存',
   cancel_continuation:'取消后续修改',receipt_pending:'保存回执待同步',prepared:'等待设置',queued:'排队中',
   candidate:'候选稿就绪',draft:'已生成草稿',save_failed:'保存失败',pending:'待确认',expired:'已过期',rejected:'已拒绝',
@@ -109,6 +114,26 @@ function CopyAnswer({text}:{text:string}) {
   }}>{result || '复制回答'}</button>
 }
 
+// Keep the changed passage in view. Unchanged media stays in the original note.
+function ChangedSection({before,after}:{before:string;after:string}){
+  const a=before.split(/\r?\n/), b=after.split(/\r?\n/)
+  let start=0,end=0
+  while(start<Math.min(a.length,b.length)&&a[start]===b[start])start++
+  while(end<Math.min(a.length,b.length)-start&&a[a.length-end-1]===b[b.length-end-1])end++
+  function excerpt(lines:string[]){
+    const text=lines.slice(start,lines.length-end).join('\n')
+      .replace(/!?\[([^\]\n]*)\]\(\.noodle-assets\/[^)]+\)/g,'〔$1 · 保留〕').trim()
+    return !text?<p>（此处删除）</p>:<Suspense fallback={<p>{text}</p>}><ChatMarkdown text={text}/></Suspense>
+  }
+  return <div className="section-changes">
+    <details><summary>查看修改前的段落</summary>{excerpt(a)}</details>
+    <p>修改后</p>{excerpt(b)}
+    <details><summary>核对完整 Markdown</summary>
+      <p>原小节</p><pre>{before}</pre><p>建议替换为</p><pre>{after}</pre>
+    </details>
+  </div>
+}
+
 function ProposalActions({proposal,blocked,decide}:{proposal:EditProposal;blocked:boolean;decide(action:EditDecision):void}) {
   const deadline=Date.parse(proposal.expires_at)
   const [expired,setExpired]=useState(()=>Date.now()>=deadline)
@@ -119,8 +144,7 @@ function ProposalActions({proposal,blocked,decide}:{proposal:EditProposal;blocke
   return <>
     <p role="status">{expired?'预览已过期。若已点过保存，可查回回执，不会再次写入。':
       '待确认 · 有效至 '+new Date(deadline).toLocaleTimeString('zh-CN')}</p>
-    <p>原小节</p><pre>{proposal.before}</pre>
-    <p>建议替换为</p><pre>{proposal.after}</pre>
+    <ChangedSection before={proposal.before} after={proposal.after}/>
     <div className="scope-actions">
       {expired ? <button type="button" disabled={blocked} onClick={()=>decide('recover')}>查回保存回执</button> :
         <button type="button" className="primary" disabled={blocked} onClick={()=>decide('confirm')}>确认保存这一节</button>}
@@ -170,7 +194,9 @@ function ToolSteps({steps}:{steps:ToolStep[]}) {
     {tool.remaining_before!=null && '（执行前剩 '+tool.remaining_before+' 步）'}</li>)}</ol>
 }
 
-function ReadResult({value,open,labelFor}:{value:NonNullable<ChatTurn['result']>;open(item:Evidence):void;labelFor(id:string):string}) {
+type ChooseFile=(source:SourceFile,view?:string)=>void
+
+function ReadResult({value,open,labelFor,choose}:{choose?:ChooseFile;value:NonNullable<ChatTurn['result']>;open(item:Evidence):void;labelFor(id:string):string}) {
   const {task_status:status,items,note_content:note}=value
   if (status) {
     const link=statusNoteLink(status)
@@ -179,9 +205,7 @@ function ReadResult({value,open,labelFor}:{value:NonNullable<ChatTurn['result']>
       {status.source && <div>{fileName(labelFor(status.source.file_id))}</div>}
       <p>{status.message}</p>
       {status.stage && generationStages[status.stage] && <div>阶段 · {generationStages[status.stage]}</div>}
-      {link && <button type="button" className="evidence-link" onClick={()=>open(link)}>
-        打开笔记{status.version ? ' · 第 '+status.version+' 版' : ''}
-      </button>}
+      {link && <button type="button" className="evidence-link" onClick={()=>open({...link,openCurrent:true})}>打开笔记</button>}
     </section>
   }
   if (items) return <section aria-label="目录内容">
@@ -190,37 +214,87 @@ function ReadResult({value,open,labelFor}:{value:NonNullable<ChatTurn['result']>
     <ol className="agent-matches">{items.entries.map((entry,i)=>{
       const link=entryLink(entry)
       const label=entry.title || entry.relative_path
+      const eligible=choose && entry.file_id && entry.revision_id && !entry.note_id && entry.kind==='PDF'
       return <li key={i}>{link ?
-        <button type="button" className="evidence-link" title={entry.relative_path} onClick={()=>open(link)}>{label}</button> :
-        <span>{label}</span>}</li>
+        <button type="button" className="evidence-link" title={entry.relative_path} onClick={()=>open({...link,openCurrent:true})}>{label}</button> :
+        <span>{label}</span>}
+        {eligible && <button className="quiet-button" type="button"
+          title={entry.relative_path}
+          onClick={()=>choose({file_id:entry.file_id,observed_revision_id:entry.revision_id!,
+            relative_path:entry.relative_path,status:link?'READY':'PENDING'},entry.view_id || undefined)}>
+          {link?'加入对话':'准备并加入对话'}</button>}</li>
     })}</ol>
+    {choose&&items.entries.some(e=>!e.view_id&&e.kind==='PDF'&&e.revision_id) &&
+      <p className="discover-hint">准备时会通过已授权的服务解析所选 PDF 并建立向量索引。</p>}
   </section>
   if (note) return <section className="answer-sources" aria-label="笔记正文">
-    <strong>{note.title}{note.version ? ' · 第 '+note.version+' 版' : ''}</strong>
-    <pre>{note.text}</pre>
+    <strong>{noteLabel(note.title || '笔记')}</strong>
+    <Suspense fallback={<p>{note.text}</p>}><ChatMarkdown text={note.text || ''}/></Suspense>
     {note.truncated && <p className="discover-hint">只展示了部分正文。</p>}
     {note.file_id && note.revision_id && note.view_id && note.note_id && note.note_revision_id &&
-      <button type="button" className="evidence-link" onClick={()=>open(note)}>打开这版笔记</button>}
+      <button type="button" className="evidence-link" onClick={()=>open({...note,openCurrent:true})}>打开笔记</button>}
   </section>
   return null
 }
 
-function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,children}:{turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;record?:RecordAnswer;children?:ReactNode;
-  decide(action:EditDecision):void;blocked:boolean;cloud:boolean;generate(intent:GenerationIntent):void;receipt?:string}) {
-  const [preview,setPreview]=useState<string>()
+function AnswerScope({limits=[]}:{limits?:string[]}) {
+  const notes = [
+    limits.includes('index_incomplete') && '有资料尚未建好索引，检索范围不完整。',
+    limits.includes('paragraph_filtered') && '已略去无法核对出处的段落。',
+    limits.includes('evidence_budget') && '本次只读到了部分原文。',
+    limits.includes('opening_only') && '部分资料只查阅了开头。'
+  ].filter(Boolean)
+  return notes.length ? <p className="coverage-note">{notes.join('')}</p> : null
+}
+
+function Reply({turn,files,open,decide,blocked,record,children,choose,planShown}:{planShown:boolean;choose?:ChooseFile;turn:ChatTurn;files:SourceFile[];open(e:Evidence):void;record?:RecordAnswer;children?:ReactNode;
+  decide(action:EditDecision):void;blocked:boolean}) {
   const value = turn.result
-  const intent=value?.generation
-  const jobId=intent?.job_id || receipt || null
   const evidence = value?.evidence || []
   const proposal = value?.proposal
-  const location = (e:Evidence) => e.locator?.page ? '第 '+e.locator.page+' 页' : e.locator?.line_start ?
+  const location = (e:Evidence) => e.note_id ? (e.heading ? '笔记 · '+e.heading :
+    e.locator?.note_line ? '笔记第 '+e.locator.note_line+' 行' : '打开笔记') :
+    e.locator?.page ? '第 '+e.locator.page+' 页' : e.locator?.line_start ?
     '第 '+e.locator.line_start+' 行' : '打开原文'
   function labelFor(id:string) {
     const file=files.find(row=>row.file_id===id)
     return file?.relative_path || '固定原文 '+id.slice(0,6)
   }
-  const sources=new Set(evidence.map(e=>e.file_id))
-  const readResult = value && <ReadResult value={value} open={open} labelFor={labelFor}/>
+  const referenceTitle=(e:Evidence)=>e.note_id ? noteLabel(e.title || '笔记') : labelFor(e.file_id)
+  const sources=new Set(evidence.map(e=>e.note_id || e.file_id))
+  const groupKey=(e:typeof evidence[number])=>[e.file_id,e.revision_id,e.view_id,e.note_id,e.note_revision_id,
+    e.locator?.note_line ?? e.locator?.page ?? e.locator?.line_start ?? e.evidence_id,e.locator?.line_end].join(':')
+  const groups=new Map<string,typeof evidence>()
+  for(const e of evidence){
+    const key=groupKey(e)
+    if(!groups.has(key))groups.set(key,[])
+    const entries=groups.get(key)!
+    if(!entries.some(existing=>existing.quote===e.quote))entries.push(e)
+  }
+  const references=new Map(evidence.map(e=>[e.evidence_id,e]))
+  const numbers=new Map(Array.from(groups.keys(),(key,index)=>[key,index+1]))
+  const cited=new Set<string>()
+  function citations(ids:string[]){
+    return ids.map(id=>{
+      const found=references.get(id)
+      if(!found)return null
+      const key=groupKey(found)
+      if(cited.has(key))return null
+      cited.add(key)
+      const ref=asEvidence(found)
+      const label=referenceTitle(ref)+' · '+location(ref)
+      return <button type="button" className="inline-cite" key={id} aria-label={'出处 '+label}
+        onClick={event=>{
+          const link=event.currentTarget
+          open(ref)
+          // Full-page chat reflows into a narrower column beside the source.
+          requestAnimationFrame(()=>link.scrollIntoView({block:'nearest'}))
+        }} title={label}>
+        {numbers.get(key)}
+      </button>
+    })
+  }
+  const readResult = value && <ReadResult value={value} choose={choose} open={open} labelFor={labelFor}/>
   const notesLast = value?.trace?.decisions?.[0]?.then === 'notes'
   function keepAnswer() {
     // Record an editable personal excerpt. Only server-resolved evidence supplies locators.
@@ -235,8 +309,10 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
           refs.set(id,number)
           const pos=e.locator?.page ? '?page='+e.locator.page : e.locator?.line_start ?
             '?line_start='+e.locator.line_start+'&line_end='+(e.locator.line_end ?? e.locator.line_start) : ''
-          lines.push('['+number+'] '+labelFor(e.file_id)+' · '+location(asEvidence(e))+
-            ' `noodlekb://sources/'+e.file_id+'/revisions/'+e.revision_id+'/views/'+e.view_id+pos+'`')
+          const ref=e.note_id && e.note_revision_id
+            ? '#note='+[e.file_id,e.revision_id,e.view_id,e.note_id,e.note_revision_id].join('/')
+            : 'noodlekb://sources/'+e.file_id+'/revisions/'+e.revision_id+'/views/'+e.view_id+pos
+          lines.push('['+number+'] '+referenceTitle(e)+' · '+location(e)+' `'+ref+'`')
         }
         return '['+refs.get(id)+']'
       }).join('')
@@ -250,30 +326,21 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       {turn.question==='继续' && value?.task?.from_turn_id && value.task.job_id
         ? <div className="discover-attribution">接续任务 · 保存后准备修改预览</div>
         : <div className="discover-question">{turn.question ?? '这轮内容不可见'}</div>}
-      {!!turn.source_count && !value?.organization && <div className="discover-attribution">{turn.source_count} 份固定资料</div>}
+
     </header>
-    <div className="discover-reply">
-      <div className="answer-head"><Icon name="spark" size={17}/>资料助手
-        {turn.status === 'running' && <span className="live-stage" role="status">{stages[turn.stage] || '正在核对结果'}</span>}
-        {value?.timing && <span>{value.timing.total_seconds.toFixed(2)} 秒</span>}
-      </div>
-      {value?.organization?.message && <p>{value.organization.message}</p>}
+    <div className="discover-reply" role="group" aria-label="助手回复">
+      {turn.status === 'running' && <div className="live-stage" role="status">{stages[turn.stage] || '正在核对结果'}</div>}
+      {value?.organization?.message && !planShown && <p>{value.organization.message}</p>}
       {!notesLast && readResult}
-      {states[turn.status] && !(value?.retrieval?.mode==='overview' && turn.status==='partial') &&
+      {states[turn.status] &&
         <p role="status">{value?.reason==='no_evidence' && value.retrieval?.mode==='fast'
           ? 'Fast 没有找到足够相关的片段。可切换到 Enhanced 双语混合检索后再问一次。'
           : turn.status==='insufficient' && ['model_found_no_support','no_evidence'].includes(value?.reason || '')
-            ? '本次在所选资料里没有找到能回答「'+turn.question+'」的依据。可打开原文或补充相关资料后再查。'
+            ? '这次没在资料里找到相关依据。'
+          : value?.reason==='CHAT_MODEL_CONTRACT' && value.trace?.tools.length===0 ? '助手没能确认操作参数，本轮还没有调用工具。可取回问题后补充说明。'
           : turn.resumable ? '本轮已中断。可从上个保存点继续，已完成的操作会先核对回执。'
           : issues[value?.reason || ''] || states[turn.status]}</p>}
       {value?.retrieval?.mode==='overview' && <p className="discover-hint retrieval-label">{retrievalLabel(value.retrieval)}</p>}
-      {intent && <div>
-        <p>{intent.label}</p>
-        <p role="status">{jobId ? '任务已受理。进度、草稿和保存结果见任务详情。' :
-          cloud ? '请在底栏确认预览和保存路径。' : '仅本地模式，尚未提交任务。启用云模型后可查看生成设置。'}</p>
-        {(jobId || cloud) && <button type="button" disabled={blocked} onClick={()=>generate({...intent,job_id:jobId})}>
-          {jobId?'查看生成任务':'查看生成设置'}</button>}
-      </div>}
       {children}
       {!!value?.matches?.length && <ul className="agent-matches" aria-label="查找结果">
         {value.matches.map((item,i)=><li key={item.note_revision_id || item.view_id+'-'+i}>
@@ -281,29 +348,25 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
             {item.title || item.relative_path || '查看命中'}{item.locator?.page ? ' · '+location(item) : ''}
           </button>
           {item.source_stale && <span className="discover-hint">原文已有新版</span>}
-          {item.text && <p>{item.text}</p>}
+          {item.text && <Suspense fallback={<p>{item.text}</p>}><ChatMarkdown text={item.text}/></Suspense>}
         </li>)}
       </ul>}
       {proposal && <section aria-label="小节修改预览" className="answer-sources">
-        <strong>{proposal.title} · {proposal.heading}</strong>
+        <strong title={proposal.title}>{proposal.heading}</strong>
         {proposal.state==='pending' ? <ProposalActions proposal={proposal} blocked={blocked} decide={decide}/> :
-          <p role="status">{proposal.state==='saved' ? '已保存第 '+proposal.receipt?.version+' 版' : '已拒绝，未改原稿'}</p>}
+          <p role="status">{proposal.state==='saved' ? '已保存' : '未采纳，原稿未变'}</p>}
         {proposal.receipt && evidence[0] && <button type="button" className="evidence-link" onClick={()=>{
           const ref=evidence[0]
           open({file_id:ref.file_id,revision_id:ref.revision_id,view_id:ref.view_id,title:proposal.title,
             kind:ref.locator?.page ? 'PDF' : 'MARKDOWN',
-            note_id:proposal.receipt!.note_id,note_revision_id:proposal.receipt!.revision_id})
-        }}>打开已保存笔记</button>}
+            note_id:proposal.receipt!.note_id,note_revision_id:proposal.receipt!.revision_id,openCurrent:true})
+        }}>打开笔记</button>}
       </section>}
       {value?.paragraphs?.map((item,i)=><div className="answer-part" key={i}>
         <Suspense fallback={<p>{item.text}</p>}><ChatMarkdown text={item.text}/></Suspense>
-        {item.evidence_ids.map(id=>{
-        const found = evidence.find(e=>e.evidence_id===id)
-        if (!found) return null
-        const ref = asEvidence(found)
-        return <button type="button" className="inline-cite" key={id} aria-label={'出处 '+(evidence.indexOf(found)+1)+' '+location(ref)} onClick={()=>open(ref)}
-          title={citationText(found.quote)}>{evidence.indexOf(found)+1}</button>
-      })}</div>)}
+        {citations(item.evidence_ids)}</div>)}
+      {turn.status==='partial' && !!value?.paragraphs?.length && value.retrieval?.mode!=='overview' &&
+        <AnswerScope limits={value.limitations}/>}
       {notesLast && readResult}
       {!!value?.paragraphs?.length && <>
         <CopyAnswer text={value.paragraphs.map(item=>item.text).join('\n\n')}/>
@@ -312,30 +375,33 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
       </>}
       {value?.page_only && value.source && <button type="button" className="evidence-link" onClick={()=>open({
           ...value.source!, locator:{page:value.physical_page}})}>打开第 {value.physical_page} 页</button>}
-      {evidence.length > 0 && !value?.page_only && <section className="evidence-cards" aria-label="引用出处">
-        <h3>引用出处 <span>{sources.size} 份资料</span></h3>
-        {evidence.map((item,i)=><div className="citation-group" key={item.evidence_id}>
-          <button className="citation" type="button"
-          title={labelFor(item.file_id)+' · '+location(asEvidence(item))+'\n'+citationText(item.quote)} onClick={()=>open(asEvidence(item))}>
-          <span className="cite-index">{i+1}</span>
-          <strong>{fileName(labelFor(item.file_id))}</strong><span>{location(asEvidence(item))}</span><Icon name="upRight" size={14}/>
-          <small>{citationText(item.quote)}</small>
-          </button>
-          <button type="button" className="quiet-button preview-toggle" aria-label={'预览引用 '+(i+1)}
-            aria-expanded={preview===item.evidence_id} onClick={()=>setPreview(preview===item.evidence_id?undefined:item.evidence_id)}>
-            {preview===item.evidence_id?'收起':'预览'}</button>
-          {preview===item.evidence_id && <div className="citation-preview">
-            <span>{labelFor(item.file_id)} · 修订 {item.revision_id.slice(0,8)}</span>
-            <blockquote>{citationText(item.quote)}</blockquote>
-            <button type="button" onClick={()=>open(asEvidence(item))}>打开原文 · {location(asEvidence(item))}</button>
-          </div>}
-        </div>)}
-      </section>}
-      {value?.retrieval && value.retrieval.mode!=='overview' && <p className="discover-hint retrieval-label">
-        {retrievalLabel(value.retrieval,evidence.length>0)}</p>}
+      {evidence.length>0 && !value?.page_only && <details className="evidence-list">
+        <summary>引用出处 · {sources.size} 份资料 · {groups.size} 处</summary>
+        <section className="evidence-cards" aria-label="引用出处">
+          {Array.from(groups,([key,items])=>{
+            const first=asEvidence(items[0])
+            return <div className="citation-group" key={key}>
+              <button className="citation" type="button" title={referenceTitle(first)+' · '+location(first)} onClick={()=>open(first)}>
+                <Icon name={first.note_id?'note':'file'} size={14}/><strong>{numbers.get(key)} · {fileName(referenceTitle(first))}</strong>
+                <span>{location(first)}</span><Icon name="upRight" size={14}/>
+              </button>
+              <details className="citation-preview">
+                <summary>展开 {items.length} 段{first.note_id?'笔记':'原文'}</summary>
+                {items.map((item,i)=><blockquote key={item.evidence_id}>
+                  {item.quote.includes('\uFFFD') && <p className="discover-hint">这段转录有乱码，请打开原页核对。</p>}
+                  <Suspense fallback={citationText(item.quote)}><ChatMarkdown text={citationText(item.quote)}/></Suspense>
+                </blockquote>)}
+              </details>
+            </div>
+          })}
+        </section>
+      </details>}
       {(value?.trace || !!value?.timing?.stages.length) &&
       <details className="answer-sources run-details">
         <summary>{value.trace?'本轮执行记录':value.timing?.stages.map(s=>stepNames[s.stage]||s.stage).join(' → ')}</summary>
+        {value.timing && <p>本轮用时 {value.timing.total_seconds.toFixed(2)} 秒</p>}
+        {value.retrieval && value.retrieval.mode!=='overview' &&
+          <p>{retrievalLabel(value.retrieval,evidence.length>0, value.supplement_cited)}</p>}
         {value.timing && <ul>{value.timing.stages.map((step,i)=><li key={i}>{stepNames[step.stage] || step.stage} <time>{step.seconds.toFixed(2)} 秒</time></li>)}</ul>}
         {value.trace && <>
         {!!value.trace.goals?.length && <p>{proposal?'生成预览时的进度':'本轮结束时的进度'} · {value.trace.goals.map((goal,i)=>
@@ -372,13 +438,14 @@ function Reply({turn,files,open,decide,blocked,cloud,generate,receipt,record,chi
   </article>
 }
 
-export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, readingNote, editTarget, clearEdit, editing, generate, receipts, observedJob, record,project,historySlot,home,refresh,show:showPanel,collapseRail,compare}:{
+export function AgentChat({organization,readFailed,visible, following, onSaved, files, source, fixed, folder, owner, cloud, open, readingNote, editTarget, clearEdit, editing, onReceipt, onNotesChanged, receipts, observedJob, record,project,historySlot,home,refresh,show:showPanel,returnToChat,batchPanel,collapseRail,compare}:{
+  returnToChat?:()=>void;batchPanel?:string
   compare(item:Evidence):void
   project?:Project;historySlot:HTMLElement|null;home:boolean;refresh():void;show(p:SpacePanel):void;collapseRail():void
   record?:RecordAnswer
   organization:Organization
   readFailed?:boolean; visible:boolean; following?:boolean; onSaved?:(note:NoteDigest)=>void; files:SourceFile[];cloud:boolean
-  generate(intent:GenerationIntent):void;receipts:Record<string,string>;observedJob?:Generation
+  onReceipt(turn?:string,job?:Generation):void;onNotesChanged():void;receipts:Record<string,string>;observedJob?:Generation
   source?:SourceFile;fixed?:FixedSource;folder:string;owner:boolean;open(item:Evidence):void;
   readingNote?:{note:NoteDigest;source:FixedSource;section?:{line?:number}}
   editTarget?:{note:NoteDigest;source:FixedSource;section?:{line?:number;title:string}};clearEdit():void;editing:boolean
@@ -397,7 +464,11 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     document.addEventListener('pointerdown',outside)
     return ()=>document.removeEventListener('pointerdown',outside)
   },[panel,visible])
-  const [scope,setScope]=useState<Selected[]>([])
+  const [picks,setScope]=useState<Selected[]>([])
+  const scope=picks.map(item=>{
+    const path=files.find(file=>file.file_id===item.ref.file_id && file.observed_revision_id===item.ref.revision_id)?.relative_path
+    return path ? {...item,label:path} : item
+  })
   const [browse,setBrowse]=useState<ChatInput['browse_scope']>()
   const [question,setQuestion]=useState('')
   const [instruction,setInstruction]=useState('')
@@ -408,6 +479,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   const queryCloud=cloud && !editTarget
   const [busy,setBusy]=useState(false)
   const [selecting,setSelecting]=useState(false)
+  const [progress,setProgress]=useState('')
+  const [warning,setWarning]=useState('')
   const [error,setError]=useState('')
   const op=useRef<AbortController|null>(null)
   const selectOp=useRef<AbortController|null>(null)
@@ -421,14 +494,56 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   },[visible,editTarget])
   const [canReconnect,setCanReconnect]=useState(Boolean(tracking.current.pending || tracking.current.thread))
 
+  function restoreSources(thread:string) {
+    setScope(pinnedChatSources(thread).map(ref=>({ref,label:'固定原文 '+ref.file_id.slice(0,6)})))
+  }
+  const currentThread=turns.at(-1)?.thread_id
+  useEffect(()=>{
+    if(currentThread)rememberChatSources(currentThread,picks.map(item=>item.ref))
+  },[picks,currentThread])
   function save(thread?:string,pending?:string) {
     tracking.current={thread,pending}; trackChat(tracking.current,project?.id);setCanReconnect(Boolean(thread||pending))
   }
+  // A batch belongs to its original chat turn. Fetch its receipt after the
+  // settings page closes, then follow only jobs still queued or running.
+  const lastPanel=useRef<string|undefined>(undefined)
+  const activeBatches=turns.filter(t=>t.result?.batch_active).map(t=>t.turn_id).join(',')
+  useEffect(()=>{
+    const closed=lastPanel.current
+    lastPanel.current=batchPanel
+    if(!visible||!project||batchPanel)return
+    const ids=new Set(activeBatches.split(',').filter(Boolean))
+    if(closed&&!closed.startsWith('manual:'))ids.add(closed)
+    const controller=new AbortController()
+    const {signal}=controller
+    const timers:number[]=[]
+    async function check(id:string){
+      try{
+        const receipt=await getAgentTurn(id,signal)
+        if(signal.aborted||receipt.thread_id!==tracking.current.thread)return
+        setTurns(items=>items.map(item=>item.turn_id===id?receipt:item))
+        if(receipt.result?.batch_active)timers.push(window.setTimeout(()=>void check(id),5000))
+        else if(receipt.result?.saved_notes?.length)onNotesChanged()
+      }catch(e){
+        if(signal.aborted)return
+        if(e instanceof ApiError&&[401,403,404].includes(e.status))setTurns(items=>items.filter(t=>t.turn_id!==id))
+        else setError('暂时无法核对任务，请查看生成记录。')
+      }
+    }
+    ids.forEach(id=>void check(id))
+    return ()=>{controller.abort();timers.forEach(id=>clearTimeout(id))}
+  },[visible,project?.id,currentThread,batchPanel,activeBatches])
   function show(turn:ChatTurn) {
+    if (!turns.some(item=>item.turn_id===turn.turn_id)) pinned.current=true
     const plan=turn.result?.organization?.plan
     const run=turn.result?.project_run
     if(run&&run.action!=='preview'&&run.state!=='running')refresh()
     if (plan) organization.fromChat(plan)
+    const target=turn.result?.generation || turn.result?.index
+    if(!project&&target&&!browse&&!following&&!editTarget&&!scope.length){
+      const linked=[{ref:target.source,label:target.label}]
+      setScope(linked)
+    }
     setTurns(items=>upsertChatTurn(items,turn))
   }
   async function operate(task:(signal:AbortSignal)=>Promise<void>) {
@@ -438,7 +553,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     catch (failure) {
       if (!controller.signal.aborted) {
         if (failure instanceof ApiError && [401,403].includes(failure.status)) setTurns([])
-        setError(errorText(failure))
+        setError(failure instanceof Error && failure.name==='Error'?failure.message:errorText(failure))
       }
     } finally { if (op.current===controller) {op.current=null;setBusy(false)} }
   }
@@ -457,7 +572,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     const threadId=current?.thread_id || thread
     if (threadId) {
       const history=await getThread(threadId,signal)
-      signal.throwIfAborted();setTurns(history.turns)
+      signal.throwIfAborted();restoreSources(threadId);setTurns(history.turns)
       // A refresh can race the outgoing request. Offer only an explicit
       // retry of that exact key, reconstructed from authorized history.
       if (!current && owner && cloud && pending?.startsWith('resume-')) {
@@ -484,15 +599,106 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[])
   useEffect(()=>{
-    if (visible && pinned.current && list.current) list.current.scrollTop=list.current.scrollHeight
-  },[turns,busy,visible,organization.plan,organization.error])
-  useEffect(()=>{selectOp.current?.abort();selectOp.current=null;setSelecting(false)},
+    const box=list.current
+    if(!visible || !pinned.current || !box)return
+    const last=box.querySelector<HTMLElement>('.discover-result:last-child')
+    // A long reply should enter at the question, never at its endnotes.
+    if(last && last.offsetHeight>box.clientHeight){
+      box.scrollTop+=last.getBoundingClientRect().top-box.getBoundingClientRect().top-12
+    }else box.scrollTop=box.scrollHeight
+  },[turns,visible,organization.plan,organization.error])
+  useEffect(()=>{selectOp.current?.abort();selectOp.current=null;setSelecting(false);setProgress('')},
     [source?.file_id,source?.observed_revision_id,fixed?.view_id])
 
+  function preparable(file:SourceFile) {
+    return owner && cloud && file.observed_revision_id && isPdf(file) && file.status!=='OBSERVATION_FAILED'
+  }
+  function classify(item:PlanItem,turn?:ChatTurn){
+    const plan=organization.plan
+    const revision=item.revision_id
+    if(!owner||!cloud||!plan||!revision||item.operation||plan.rejected||organization.hold)return
+    void operate(async signal=>{
+      const file={file_id:item.file_id,observed_revision_id:revision,relative_path:item.from_path,status:'PENDING'}
+      setWarning('')
+      try{
+        await prepareFile(file,signal,setProgress,setWarning)
+        const {file_id,revision_id,view_id}=await api.source(item.file_id,revision,true,signal)
+        signal.throwIfAborted()
+        refresh()
+        setProgress('正在根据原文重新判断归属…')
+        if(turn && plan.items.length===1){
+          const updated=await classifyForTurn(turn.turn_id,{
+            file_id,revision_id,view_id,plan_id:plan.plan_id,request_id:crypto.randomUUID()
+          },signal)
+          signal.throwIfAborted()
+          show(updated)
+        }else{
+          await organization.preview(plan.prefix,{intelligent:true},[item])
+        }
+        signal.throwIfAborted()
+        if(!project&&!browse&&!following&&!editTarget&&!scope.length)
+          setScope([{ref:{file_id,revision_id,view_id},label:item.from_path}])
+      }finally{setProgress('')}
+    })
+  }
+  function prepareProjectNotes(turn:ChatTurn){
+    const shown=turn.result?.prepare_sources
+    if(!owner||!cloud||!project||!shown?.length)return
+    void operate(async signal=>{
+      const current=await getAgentTurn(turn.turn_id,signal)
+      show(current)
+      if(current.result?.batch_sources)return
+      const sources=current.result?.prepare_sources
+      if(!sources||sources.length!==shown.length||sources.some((s,i)=>
+        s.file_id!==shown[i].file_id||s.revision_id!==shown[i].revision_id||
+        s.relative_path!==shown[i].relative_path||s.view_id!==shown[i].view_id)){
+        throw new Error('资料已变化，请重新核对生成范围。')
+      }
+      setWarning('')
+      try{
+        for(const source of sources){
+          if(source.view_id)continue
+          await prepareFile({file_id:source.file_id,observed_revision_id:source.revision_id,
+            relative_path:source.relative_path,status:'PENDING'},signal,
+            status=>setProgress(fileName(source.relative_path)+' · '+status),setWarning)
+        }
+        const next=await resumeAgent(turn.turn_id,'continue-project',signal)
+        signal.throwIfAborted()
+        show(next)
+        refresh()
+        if(next.result?.batch_sources?.length)showPanel({turn:turn.turn_id,sources:next.result.batch_sources})
+      }finally{setProgress('')}
+    })
+  }
+  function prepareTurn(turn:ChatTurn){
+    const request=turn.result?.preparation
+    if(!cloud || !owner || !request || request.action!=='generate')return
+    void operate(async signal=>{
+      const file={file_id:request.source.file_id,observed_revision_id:request.source.revision_id,
+        relative_path:request.label,status:'PENDING'}
+      setWarning('')
+      try{
+        await prepareFile(file,signal,setProgress,setWarning)
+        signal.throwIfAborted()
+        const source=await api.source(file.file_id,file.observed_revision_id,true,signal)
+        const updated=await prepareGenerationSource(turn.turn_id,source.view_id,signal)
+        signal.throwIfAborted()
+        show(updated)
+        refresh()
+      }finally{setProgress('')}
+    })
+  }
   async function addCurrent(source:SourceFile,view?:string) {
     if (!source?.observed_revision_id || selectOp.current) return
     const controller=new AbortController();selectOp.current=controller;setSelecting(true);setError('')
     try {
+      if(!canOpen(source) && preparable(source)) {
+        setChoosing(false)
+        setWarning('')
+        await prepareFile(source,controller.signal,setProgress,setWarning)
+        controller.signal.throwIfAborted()
+        refresh()
+      }
       const read=await api.source(source.file_id,source.observed_revision_id,
         source.relative_path.toLowerCase().endsWith('.pdf'),controller.signal,view)
       controller.signal.throwIfAborted()
@@ -500,8 +706,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       setBrowse(undefined);setChoosing(false)
       setScope(items=>[...items.filter(item=>item.ref.file_id!==file_id),{
         ref:{file_id,revision_id,view_id},label:source.relative_path}])
-    } catch (failure) { if (!controller.signal.aborted) setError(errorText(failure)) }
-    finally {if(selectOp.current===controller){selectOp.current=null;setSelecting(false)}}
+    } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error && failure.name==='Error'?failure.message:errorText(failure)) }
+    finally {if(selectOp.current===controller){selectOp.current=null;setSelecting(false);setProgress('')}}
   }
   const reading=following && source?.observed_revision_id ? source : undefined
   const auto=Boolean(reading && !editTarget && !scope.length && !browse)
@@ -509,20 +715,27 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   // read could select a different parse of the same revision.
   const current=reading && fixed && fixed.file_id===reading.file_id &&
     fixed.revision_id===reading.observed_revision_id ? {ref:fixed,label:reading.relative_path} : undefined
-  const selected=auto && current ? [current] : scope
+  const selected=!project && auto && current ? [current] : scope
+  const projectReading=project && auto ? current?.ref : undefined
+  const followingNote=Boolean(!editTarget && readingNote && current && (projectReading ||
+    (selected.length===1 && sameSource(current.ref,selected[0].ref))))
   const readingFolder=auto && reading ? reading.relative_path.split('/').slice(0,-1).join('/') : undefined
-  const canContinue=owner && cloud && !editing && !browse && scope.length<=1 && turns.some(turn=>
-    turn.result?.proposal?.state==='saved' || turn.result?.generation?.job_id || receipts[turn.turn_id])
   const latest=lastPlanTurn(turns)
   const latestId=expectedPlanId(tracking.current.thread,latest)
-  const active=organization.plan && lastPlanTurn(turns,organization.plan.plan_id)
+  // A confirmed child operation also appears in its parent's server receipt.
+  // Keep its result in the originating turn and release the composer when settled.
+  const child=!!latestId && organization.plan?.parent_plan_id===latestId
+  const active=child?latest:organization.plan && lastPlanTurn(turns,organization.plan.plan_id)
   // Folder buttons and manual corrections may show another plan. A text
   // action would still refer to the last plan bound to this thread on the server.
-  const separatePlan=!!organization.plan && organization.plan.plan_id!==latestId
+  const settled=organization.plan?.items.length===1 && organization.plan.items[0].operation?.state==='COMPLETED'
+  const separatePlan=!!organization.plan && organization.plan.plan_id!==latestId && !(settled && (child ||
+    (scope.length===1 && scope[0].ref.file_id===organization.plan.items[0].file_id &&
+      scope[0].ref.revision_id===organization.plan.items[0].revision_id)))
   const locked=busy || selecting || !!organization.busy || !!tracking.current.pending
   const requiresSource=!owner && !selected.length && !browse
   const blocked=locked || editing || separatePlan || !!organization.unknown || !!organization.hold ||
-    requiresSource || !cloud || (auto && !current)
+    requiresSource || !cloud || (auto && !current && !project)
   const disabled=blocked || !query.trim()
   async function send(input:ChatInput) {
     await operate(async signal=>{
@@ -540,8 +753,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       retry.current=null;save(turn.thread_id);show(turn)
       if (input.edit_target) clearEdit()
       if (!input.continuation_turn_id && !input.resume_turn_id) setQuery(value=>value.trim()===input.text?'':value)
-      const final=await watchChat(turn,signal,show)
-      if (final.result?.generation && owner && !editing && (cloud || final.result.generation.job_id)) generate(final.result.generation)
+      await watchChat(turn,signal,show)
     })
   }
 
@@ -590,7 +802,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   },[pending,jobId,target,tracked])
 
   function resetComposer() {
-    retry.current=null;setError('');setPanel(undefined);clearEdit();organization.close()
+    retry.current=null;setError('');setWarning('');setPanel(undefined);clearEdit();organization.close()
     setScope([]);setBrowse(undefined);setQuestion('');setInstruction('');pinned.current=true
   }
   function newThread() {
@@ -599,13 +811,15 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     resetComposer();save();setTurns([]);collapseRail()
   }
   function switchThread(id:string) {
+    if(returnToChat&&id===tracking.current.thread){returnToChat();return}
     if (query.trim() && !window.confirm('切换对话会清空未发送的内容。继续吗？')) return
+    returnToChat?.()
     collapseRail()
     setPanel(undefined)
     void operate(async signal=>{
       const history=await getThread(id,signal)
       signal.throwIfAborted()
-      resetComposer();save(id);setTurns(history.turns)
+      resetComposer();save(id);restoreSources(id);setTurns(history.turns)
       const plan=lastPlanTurn(history.turns)?.result?.organization?.plan
       if (plan) organization.fromChat(plan)
       const running=history.turns.find(turn=>turn.status==='running')
@@ -620,10 +834,10 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     await send({thread_id:tracking.current.thread ?? null,client_turn_id:crypto.randomUUID(),
       expected_plan_id:latestId,
       text:requestedText ?? query.trim(),
-      ...conversationScope(selected.map(item=>item.ref),browse,folder,auto,editTarget?.source),
+      ...conversationScope(selected.map(item=>item.ref),browse,folder,auto||followingNote,editTarget?.source,projectReading),
       allow_generation_cloud:cloud,
       ...chatRetrieval(queryCloud,tier),
-      reading_note:auto && readingNote && current && readingNote.source.file_id===current.ref.file_id &&
+      reading_note:followingNote && readingNote && current && readingNote.source.file_id===current.ref.file_id &&
         readingNote.source.revision_id===current.ref.revision_id && readingNote.source.view_id===current.ref.view_id
         ? {note_id:readingNote.note.note_id,revision_id:readingNote.note.revision_id,section_line:readingNote.section?.line} : undefined,
       edit_target:editTarget ? {note_id:editTarget.note.note_id,revision_id:editTarget.note.revision_id,section_line:editTarget.section?.line} : undefined})
@@ -644,7 +858,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     const message={cancelled:'已取消后续修改，原生成任务不受影响。',preview:'已产生修改预览。请到后续对话查看处理结果。',
       running:'正在按原要求准备修改预览。',blocked:'未能接续，请核对后续对话和保存结果。',
       waiting:!cloud?'启用模型后可继续准备修改预览。':
-        bound && unverified===bound ? '未核实正式保存，请先在底栏查看任务。':
+        bound && unverified===bound ? '请在「生成记录」核实保存结果。':
         automatic || task.auto && !bound ? '正式保存后，将在本对话按原要求自动准备差异。确认前不会写入。':
         '正式保存后，在本对话说「继续修改」即可查看差异。确认前不会写入。'}
     function cancelFollowup() {
@@ -665,9 +879,11 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
     const planId=result?.plan_id ?? result?.plan?.plan_id
     if (!planId) return
     if (turn===active) return <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing}
-      compact={turn.status!=='organization' || result?.action==='status' || result?.action==='execute'}
+      classify={turn===latest&&!child?item=>classify(item,turn):undefined}
+      compact={turn.status!=='organization' || result?.action==='execute'}
       inline continueBatch={turn===latest && !editTarget ? ()=>void submit('继续整理剩余资料') : undefined}/>
     const linked=organization.plan?.plan_id===planId ? organization.plan : undefined
+    if(linked && turn!==active)return <p>整理建议已更新，见下方最新结果。</p>
     return <button className="quiet-button" type="button" disabled={locked || !!organization.hold || !!organization.unknown}
       onClick={async()=>{
         await organization.recover(planId)
@@ -676,7 +892,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
   }
   const historyDisabled=locked||!!organization.hold||!!organization.unknown
   function recent(rail:boolean){
-    return owner ? <ProjectThreads project={project} thread={tracking.current.thread} epoch={turns.length} choose={switchThread} disabled={historyDisabled}/>
+    return owner ? <ProjectThreads project={project} thread={returnToChat?undefined:tracking.current.thread} epoch={turns.length} choose={switchThread} disabled={historyDisabled}/>
       : <RecentConversations key={turns.length} rail={rail} current={tracking.current.thread} choose={switchThread} disabled={historyDisabled}/>
   }
   function suggest(text:string){
@@ -696,7 +912,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       <div className="context-bar">
         {!editTarget && <button type="button" className="scope-trigger" aria-expanded={choosing}
           disabled={busy || selecting} onClick={()=>setChoosing(!choosing)}>
-          <Icon name="folder" size={15}/>{selecting?'核对中':auto?'跟随阅读':scope.length?'固定 '+scope.length+' 份':browse?'自定范围':project?'当前项目':'选择资料'}<Icon name="down" size={14}/>
+          <Icon name="folder" size={15}/>{selecting?'核对中':scope.length?'固定 '+scope.length+' 份':browse?'自定范围':project?
+            <span title={project.name}>{home?'当前项目':project.name}</span>:auto?'跟随阅读':'选择资料'}<Icon name="down" size={14}/>
         </button>}
         {editTarget && <strong>修改单节</strong>}
         {!historySlot&&<button type="button" className="quiet-button recent-trigger" aria-expanded={panel==='recent'}
@@ -708,42 +925,45 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
       {editTarget ? <div className="edit-subject"><span>{editTarget.section?.title || editTarget.note.title} · 修订 {editTarget.note.revision_id.slice(0,8)}</span>
         <button disabled={busy} onClick={clearEdit}>取消修改</button></div> :
       <ul className="agent-scope-list">
-        {auto && reading && <li><Icon name="file" size={15}/>
+        {auto && reading && <li>{project?<small>正在读</small>:<Icon name="file" size={15}/>}
           <span title={reading.relative_path}>{fileName(reading.relative_path)}</span>
-          {current ? <><small title={'原文修订 '+current.ref.revision_id}>原文 {current.ref.revision_id.slice(0,6)}</small>
+          {current ? !project && <>
             <button type="button" className="pin-reading" disabled={busy||selecting} title="切换文章时仍查这份资料"
               onClick={()=>setScope([current])}>固定</button></> : <small>{readFailed?'不可用':'核对中…'}</small>}
         </li>}
         {browse && <li><Icon name="folder" size={15}/><span>{browse.kind==='all'?'全部资料':browse.folder}</span>
           <button aria-label="清除范围" disabled={busy} onClick={()=>setBrowse(undefined)}><Icon name="close" size={14}/></button></li>}
         {scope.map(item=><li key={item.ref.file_id}><Icon name="file" size={15}/>
-          <span title={item.label+' · 修订 '+item.ref.revision_id}>{item.label}</span>
+          <span title={item.label+' · 修订 '+item.ref.revision_id}>{fileName(item.label)}</span>
           <button aria-label={'移除 '+item.label} disabled={busy}
             onClick={()=>setScope(items=>items.filter(other=>other!==item))}><Icon name="close" size={14}/></button></li>)}
       </ul>}
       {!project && readingFolder!==undefined && folder && folder!==readingFolder &&
         <p className="discover-hint">阅读目录「{readingFolder || '根目录'}」与列表「{folder}」不同。整理前请明确选择资料。</p>}
-      {auto && readFailed && <p role="alert" className="error">原文暂不可用，请重新打开或选择其他资料。</p>}
-      {reading && !editTarget && !auto && !panel && <button className="attach-current" type="button" disabled={busy||selecting}
+      {auto && readFailed && <p role="alert" className="error">{project?'当前原文暂不可用，仍可询问项目内其他资料。':'原文暂不可用，请重新打开或选择其他资料。'}</p>}
+      {!project && reading && !editTarget && !auto && !panel && <button className="attach-current" type="button" disabled={busy||selecting}
         title={reading.relative_path} onClick={()=>{setScope([]);setBrowse(undefined);setError('')}}>
         <Icon name="sync" size={15}/>改为跟随阅读 <span>{fileName(reading.relative_path)}</span></button>}
-      {!following && !editTarget && !scope.length && !browse && !panel && source?.observed_revision_id && canOpen(source) &&
+      {!project && !following && !editTarget && !scope.length && !browse && !panel && source?.observed_revision_id && canOpen(source) &&
         <button className="attach-current" type="button" disabled={selecting||busy} title={source.relative_path}
           onClick={()=>void addCurrent(source,fixed?.view_id)}><Icon name="plus" size={15}/>加入当前资料 <span>{fileName(source.relative_path)}</span></button>}
       {choosing && !editTarget && <div className="scope-menu">
-        {reading && !auto && <button type="button" disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse(undefined);setChoosing(false)}}>
+        {project && (scope.length>0 || browse) && <button type="button" disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse(undefined);setChoosing(false)}}>
+          <Icon name="folder"/>恢复整个项目</button>}
+        {!project && reading && !auto && <button type="button" disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse(undefined);setChoosing(false)}}>
           <Icon name="sync"/>跟随阅读 · {fileName(reading.relative_path)}</button>}
-        {source?.observed_revision_id && canOpen(source) && <button disabled={selecting||busy||scope.length>=20} onClick={()=>void addCurrent(source,fixed?.view_id)}>
+        {source?.observed_revision_id && (!project || reading) && canOpen(source) && <button disabled={selecting||busy||scope.length>=20} onClick={()=>void addCurrent(source,fixed?.view_id)}>
           <Icon name="plus" size={15}/>{auto?'固定当前资料':'加入当前资料'} · {fileName(source.relative_path)}</button>}
-        {folder && <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'folder',folder});setChoosing(false)}}>
+        {folder && folder!==project?.prefix && <button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'folder',folder});setChoosing(false)}}>
           <Icon name="folder"/>当前文件夹 · {folder}</button>}
         {!project&&<button disabled={busy||selecting} onClick={()=>{setScope([]);setBrowse({kind:'all'});setChoosing(false)}}><Icon name="book"/>选择全库</button>}
         {owner && !editing && !project && <button type="button" disabled={locked || !!organization.hold || !!organization.unknown}
           onClick={()=>{setPanel(undefined);pinned.current=true;void organization.preview(inbox)}}><Icon name="folder"/>预览整理收件箱</button>}
-        <p>{auto?'选择下方资料将切换为固定范围':'已加载的可读资料'}</p>
-        {files.filter(canOpen).map(file=><button key={file.file_id} disabled={busy||selecting||scope.length>=20||
+        <p>{project?'仅查指定资料（可选）':auto?'选择下方资料将切换为固定范围':'已加载的可读资料'}</p>
+        {files.some(file=>!canOpen(file)&&preparable(file))&&<p>选择待处理的 PDF 会使用已授权的服务解析原件、建立向量索引。</p>}
+        {files.filter(file=>canOpen(file)||preparable(file)).map(file=><button key={file.file_id} disabled={busy||selecting||scope.length>=20||
           scope.some(x=>x.ref.file_id===file.file_id && x.ref.revision_id===file.observed_revision_id)}
-          onClick={()=>void addCurrent(file)}><Icon name="file" size={15}/>{file.relative_path}</button>)}
+          onClick={()=>void addCurrent(file)}><Icon name="file" size={15}/>{file.relative_path}{!canOpen(file)&&' · 准备并加入'}</button>)}
       </div>}
     </section>
     <div className="discover-thread-area">
@@ -755,8 +975,8 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             <p>{owner?'如需与资料助手对话，请重新登录并授权模型。':'只读访问不支持模型对话。'}</p>
           </div> : home&&!editTarget&&!selected.length&&!browse?
           <div className="discover-empty conversation-start">
-            <h3>{project?'想从哪份资料开始？':'今天想查什么？'}</h3>
-            <p>{project?'只在「'+project.name+'」中查找。点击引用可回到笔记与原文。':'选定资料开始提问，或新建项目，集中整理一组文件。'}</p>
+            <h3>今天想查什么？</h3>
+            <p>{project?'直接提问，默认查整个项目。也可以在问题里提到文件名。':'选定资料开始提问，或新建项目，集中整理一组文件。'}</p>
             <div className="project-flex">
               {project?<><button onClick={()=>showPanel('files')}><Icon name="folder" size={16}/>添加资料</button>
                 <button disabled={busy||!!query.trim()} onClick={()=>suggest('帮我盘点这个项目，不要移动资料。')}>盘点项目</button>
@@ -765,15 +985,13 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
                   <button disabled={busy||!!query.trim()} onClick={()=>suggest('预览整理收件箱')}>预览整理收件箱</button></>}
             </div>
           </div>:<div className="discover-empty">
-          <h3>{editTarget?'想修改哪一节？':selected.length || browse?'想了解什么？':owner?'提问或整理资料':'从资料中找答案'}</h3>
-          <p>{editTarget?'说明改动要求，确认差异后才会保存。':selected.length || browse?'回答中的引用可以带你回到原文。':
-            owner?'选择资料后提问，或直接输入“预览整理收件箱”。':'在上方选择资料、文件夹或全库，再输入问题。'}</p>
-          {owner && !editTarget && <p>明确要求整理时可建目录并移动原件。{cloud && '模型可查看目录名、标题和必要片段。'}</p>}
-          {!editTarget && cloud && owner && selected.length===1 && /\.pdf$/i.test(selected[0].label) &&
-            <button disabled={busy||!!query.trim()} onClick={()=>{setQuery('帮我生成笔记');form.current?.querySelector('textarea')?.focus()}}>帮我生成笔记</button>}
+          <h3>{editTarget?'想修改哪一节？':selected.length || browse || project?'想了解什么？':owner?'提问或整理资料':'从资料中找答案'}</h3>
+          <p>{editTarget?'说明改动要求，确认差异后才会保存。':project && auto?'可以问正在读的内容，也可以对比项目中的其他资料。':selected.length || browse || project?'点击引用可回到笔记或原文。':
+            owner?'选一份资料提问，或说“帮我整理收件箱”。':'在上方选择资料、文件夹或全库，再输入问题。'}</p>
+
         </div>)}
-        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} record={record} cloud={cloud} blocked={locked || editing || !owner}
-          generate={generate} receipt={receipts[turn.turn_id]}
+        {turns.map(turn=><Reply files={files} key={turn.turn_id} turn={turn} open={open} record={record} planShown={!!turn.result?.organization?.plan_id&&turn.result.organization.plan_id===organization.plan?.plan_id} blocked={locked || editing || !owner}
+          choose={owner&&cloud&&!locked&&!editing&&!editTarget&&scope.length<20?addCurrent:undefined}
           decide={decision=>void operate(async signal=>{
             const proposal=turn.result?.proposal
             if (!proposal) return
@@ -783,6 +1001,21 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             const receipt=updated.result?.proposal?.receipt
             if (receipt) onSaved?.({note_id:receipt.note_id,revision_id:receipt.revision_id,title:proposal.title})
           })}>{planCard(turn)}{continuationCard(turn)}
+            {turn.question && turn.result?.reason==='CHAT_MODEL_CONTRACT' && turn.result.trace?.tools.length===0 && !editTarget &&
+              <button type="button" disabled={locked||editing||!!query.trim()} onClick={()=>suggest(turn.question!)}>取回问题</button>}
+            {owner && turn.result?.generation && <GenerationCard
+              intent={turn.result.generation} latest={turn===turns.at(-1)} project={project}
+              disabled={locked||editing} cloud={cloud} onReceipt={onReceipt} onNotesChanged={onNotesChanged}
+              openSaved={(ref,label,note)=>open({...ref,kind:'PDF',relative_path:label,
+                title:note.title,note_id:note.note_id,note_revision_id:note.revision_id,openCurrent:true})}/>}
+            {owner && cloud && turn.result?.index && <IndexAction source={turn.result.index.source}/>}
+            {owner && cloud && turn.result?.preparation && <section className="task-result">
+              <strong>{turn.result.preparation.label}</strong>
+              {turn.result.preparation.action==='index'?<IndexAction source={turn.result.preparation.source}/>:<>
+                <p>先按需解析这份 PDF 并建立向量索引，再确认笔记范围和保存位置。</p>
+                <button type="button" disabled={locked || editing} onClick={()=>prepareTurn(turn)}>准备生成笔记</button>
+              </>}
+            </section>}
             {turn.resumable && owner && <button type="button" disabled={locked || editing || !cloud}
               title={cloud ? undefined : '请先允许使用模型'}
               onClick={()=>void operate(async signal=>{
@@ -790,7 +1023,12 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
                 show(next)
                 await watchChat(next,signal,show)
               })}>恢复任务</button>}
-            {turn.result?.project_message&&<p>{turn.result.project_message}</p>}
+            {turn.result?.project_plan ? <ProjectPlanPreview plan={turn.result.project_plan}/> :
+              turn.result?.project_message&&(!turn.result.project_run || turn.result.project_run.action==='preview')&&
+              <p>{turn.result.project_message}</p>}
+            {project&&!!turn.result?.prepare_sources?.length&&<button type="button" className="primary"
+              disabled={locked||editing||!owner||!cloud} onClick={()=>prepareProjectNotes(turn)}>
+              准备并预览 {turn.result.prepare_sources.length} 份笔记</button>}
             {project && turn.result?.project_proposal?.project_id===project.id && turn===turns.at(-1) &&
               <button className="primary" type="button" disabled={locked || editing || !owner || (turn.result.project_proposal.allow_cloud && !cloud)}
                 onClick={()=>void operate(async signal=>show(await resumeAgent(turn.turn_id,'confirm-project',signal)))}>
@@ -802,24 +1040,26 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
             {project&&turn.result?.manage_project_files===true&&
               <button type="button" disabled={editing} onClick={()=>showPanel('files')}>管理项目文件</button>}
             {project&&turn.result?.saved_notes?.map(note=><div className="project-flex project-saved" key={note.note_id}>
-              <button type="button" disabled={editing} onClick={()=>open(note)}>打开笔记 · {note.title||fileName(note.relative_path||'')}</button>
-              <button type="button" disabled={editing} onClick={()=>compare(note)}>对照原文</button>
+              <button type="button" disabled={editing} onClick={()=>open({...note,openCurrent:true})}>打开笔记{turn.result!.saved_notes!.length>1 && ' · '+noteLabel(note.title||fileName(note.relative_path||''))}</button>
+              <button type="button" disabled={editing} onClick={()=>compare({...note,openCurrent:true})}>对照原文</button>
             </div>)}
             {project&&turn.result?.project_run&&<ProjectReport key={turn.result.project_run.id} initial={turn.result.project_run}
               project={project} cloud={cloud} refresh={refresh} compact/>}
-            {project&&!!turn.result?.batch_sources?.length&&<button type="button" disabled={locked||editing}
+            {project&&!!turn.result?.batch_sources?.length&&turn.result.saved_notes?.length!==turn.result.batch_sources.length&&<button type="button" disabled={locked||editing}
               onClick={()=>void operate(async signal=>{
                 const fresh=await getAgentTurn(turn.turn_id,signal)
                 show(fresh)
                 if(fresh.result?.batch_sources?.length)showPanel({turn:turn.turn_id,sources:fresh.result.batch_sources})
-              })}>预览 {turn.result.batch_sources.length} 份笔记</button>}
+              })}>{turn.result.batch_accepted?'查看生成任务':'预览 '+turn.result.batch_sources.length+' 份笔记'}</button>}
           </Reply>)}
-        {owner && organization.prefix && !active && <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing}/>}
+        {owner && organization.prefix && !active && <OrganizationPanel state={organization} cloud={cloud} blocked={busy || editing} classify={item=>classify(item)}/>}
       </div>
     </div>
     <form className="discover-form" ref={form} onSubmit={event=>{event.preventDefault();void submit()}}>
       {editing && <p className="discover-hint">请先保存或退出笔记编辑，再发送消息。</p>}
-      {!editTarget && canContinue && <p className="discover-hint">正式保存后可说“第二节改短”，确认后才会写入。</p>}
+
+      {progress&&<p role="status">{progress}</p>}
+      {warning&&<p role="status">{warning}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {organization.busy && <p role="status">{organization.busy}</p>}
       {organization.hold && <p role="status">{organization.hold}</p>}
@@ -846,7 +1086,7 @@ export function AgentChat({organization,readFailed,visible, following, onSaved, 
         </div>
       </div>
       <div className="scope-actions">
-        {busy ? <button type="button" onClick={()=>op.current?.abort()}>停止等待</button> :
+        {busy || selecting ? <button type="button" onClick={()=>{op.current?.abort();selectOp.current?.abort()}}>停止等待</button> :
           canReconnect && (error || tracking.current.pending || turns.some(t=>t.status==='running')) && <button type="button" onClick={()=>void operate(restore)}>重新连接</button>}
         {!busy && error && retry.current && !separatePlan && !organization.busy && !organization.hold && !organization.unknown && (!retry.current.allow_generation_cloud || cloud) && <button type="button" onClick={()=>{
           if(retry.current)void send(retry.current)

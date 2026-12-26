@@ -76,8 +76,10 @@ def install_note_routes(app, require_actor, require_owner):
         note_id: str,
         actor: Annotated[Actor, Depends(require_actor)],
         revision_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
+        include_outline: bool = False,
     ):
-        return _response(app.state.notes.read_note(note_id, revision_id=revision_id, actor=actor))
+        return _response(app.state.notes.read_note(note_id, revision_id=revision_id, actor=actor,
+                                                   include_outline=include_outline))
 
     @router.get("/note-operations", dependencies=[Depends(require_owner)])
     def find_operation(

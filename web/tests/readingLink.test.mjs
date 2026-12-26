@@ -1,7 +1,19 @@
 // node --test web/tests/readingLink.test.mjs (Node 24+)
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readingTarget } from '../src/readerModel.ts'
+import { pdfDirectory, readingTarget } from '../src/readerModel.ts'
+
+test('PDF uses actual chapter anchors and avoids guessing sibling pages',()=>{
+  const headings=[1,2,3,3,3].map((depth,i)=>({id:String(i),depth,title:String(i),refs:[]}))
+  assert.equal(pdfDirectory(headings,{}),undefined)
+  const nav=pdfDirectory(headings,{'1':[3,4,6],'2':[3,4],'3':[4,6]})
+  assert.equal(nav.targets[0].page,3)
+  assert.equal(nav.active(3),'2')
+  assert.equal(nav.active(4),'1')
+  assert.equal(nav.active(5),'')
+  assert.equal(nav.active(6),'3')
+  assert.deepEqual(nav.targets[4],{page:3,chapter:true})
+})
 
 const [file_id,revision_id,view_id,note_id,note_revision_id] = [1,2,3,4,5].map(
   n=>'12345678-abcd-4321-1234-00000000000'+n)
